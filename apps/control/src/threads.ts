@@ -2053,10 +2053,7 @@ async function threadStatus(id: string, db: Db, agent: User) {
     }).catch(() => null),
   ])
   const messages = list?.ok ? await list.json().catch(() => null) : null
-  const member =
-    Array.isArray(messages) && !messages.length
-      ? db.councilMemberBySession(agent.id, id)
-      : null
+  const member = db.councilMemberBySession?.(agent.id, id)
   const observed = sessionObservation(
     statusMap,
     id,
@@ -2079,7 +2076,7 @@ async function threadStatus(id: string, db: Db, agent: User) {
         : "session/status unavailable and no completed newest turn could be verified",
       ...stepCap,
     })
-  if (!statusMap?.[id] || observed.state === "idle") {
+  if (!statusMap?.[id] || statusMap[id]?.type === "idle") {
     // Absence from the status map is ambiguous: a just-created session has
     // not registered a turn yet, but opencode also drops the entry once a
     // turn ends (and loses the whole map on restart) — reading every absent

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import type { useEventStream } from "./hooks"
+import { recordSample } from "./record-sample"
 
 export type VaultAutomation = {
   parameters: string[]
@@ -31,6 +32,22 @@ function leaseDurationLabel(seconds: number) {
 }
 
 type Card = {
+  speechLanguage?: string
+  speechTest?: "stt" | "tts"
+  speechResult?: string
+  chat?: {
+    scope: "thread" | "default"
+    providerID: string
+    modelID: string
+  }
+  provider?: {
+    target: string
+    scope: "voice" | "keys"
+    account: boolean
+    configured: boolean
+    modelKind?: "stt" | "tts"
+    speaker?: string
+  }
   jsonBody?: string
   vault?: {
     mode: "store" | "link" | "revoke" | "use"
@@ -145,6 +162,7 @@ export function SecretCard(props: CardProps) {
 
 function RequestForm({ card, refresh, dismiss }: CardProps) {
   const field = useRef<HTMLInputElement>(null)
+  const account = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [automatic, setAutomatic] = useState(false)
@@ -157,6 +175,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
   )
   const binding = card.vault?.slot.binding
   const canAutomate = !!binding && card.vault?.mode === "store" && !card.plugin
+  const customSpeaker = card.provider?.speaker === "--custom"
   async function answer(action: "submit" | "decline", form?: HTMLFormElement) {
     if (busy) return
     let automation: VaultAutomation | undefined
@@ -192,8 +211,14 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
       action === "submit" && card.git && gitLeaseEnabled
         ? { durationSeconds: gitLeaseDuration }
         : undefined
-    const token = action === "submit" ? field.current?.value : undefined
+    const entered = action === "submit" ? field.current?.value : undefined
+    const provider = action === "submit" ? card.provider : undefined
+    const chat = action === "submit" ? card.chat : undefined
+    const accountId = provider?.account
+      ? account.current?.value.trim()
+      : undefined
     if (field.current) field.current.value = ""
+    if (account.current) account.current.value = ""
     setBusy(true)
     setError("")
     try {
@@ -204,7 +229,14 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           sessionId: card.sessionId,
-          token,
+          token: customSpeaker ? undefined : entered,
+          customVoice: customSpeaker ? entered?.trim() : undefined,
+          speechLanguage: action === "submit" ? card.speechLanguage : undefined,
+          speaker: provider?.speaker,
+          providerTarget: chat ? card.url : provider?.target,
+          chatScope: chat?.scope,
+          modelKind: provider?.modelKind,
+          accountId,
           automation,
           ...(gitLease ? { gitLease } : {}),
         }),
@@ -212,11 +244,17 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
       if (!res.ok)
         setError(
           res.status === 400
-            ? gitLease
-              ? "Check the git lease duration."
-              : automation
-                ? "Check the token and automation settings."
-                : "Check the token format."
+            ? card.speechLanguage
+              ? "Check the requested language in Voice settings."
+              : provider?.speaker
+                ? "Check the voice ID and playback settings."
+                : provider
+                  ? "Check the key and any required account ID."
+                  : gitLease
+                    ? "Check the git lease duration."
+                    : automation
+                      ? "Check the token and automation settings."
+                      : "Check the token format."
             : "Request unavailable. Check your session and connection.",
         )
     } catch {
@@ -231,6 +269,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
     <section
       aria-label="Secure request"
       data-ob-ui-protected="true"
+      data-ob-secret="true"
       style={{
         width: "min(var(--ob-chat-column,860px), 96%)",
         margin: "8px auto",
@@ -246,19 +285,29 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
       }}
     >
       <strong>🔒 {card.label}</strong> · {card.action}
-      {card.status === "pending" ? (
+      {card.speechTest ? (
+        <SpeechTestForm card={card} refresh={refresh} dismiss={dismiss} />
+      ) : card.status === "pending" ? (
         <>
           <div>
             <code>
-              {card.plugin
-                ? "Saving into:"
-                : card.git
-                  ? card.git.mode === "push"
-                    ? "Git push:"
-                    : "Git read:"
-                  : card.vault && card.vault.mode !== "use"
-                    ? "Destination:"
-                    : card.method}{" "}
+              {card.speechLanguage
+                ? "Language code"
+                : card.provider?.speaker
+                  ? "Playback through"
+                  : card.provider?.modelKind
+                    ? "Service/provider/model:"
+                    : card.chat
+                      ? "Provider/model:"
+                      : card.plugin || card.provider
+                        ? "Saving into:"
+                        : card.git
+                          ? card.git.mode === "push"
+                            ? "Git push:"
+                            : "Git read:"
+                          : card.vault && card.vault.mode !== "use"
+                            ? "Destination:"
+                            : card.method}{" "}
               {card.plugin
                 ? `${card.plugin.target.pluginId} · ${card.plugin.target.kind === "vault" ? "vault key" : "setting"} ${card.plugin.target.key}`
                 : card.url}
@@ -301,21 +350,35 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
             )}
           </div>
           <small>
-            {card.plugin
-              ? "Persistent change · Saved into the plugin's own configuration; the agent never sees the value"
-              : card.git
-                ? gitLeaseEnabled
-                  ? `Time-bounded lease (${leaseDurationLabel(gitLeaseDuration)}) · Revocable in Keys · Raw token stays in vault`
-                  : `One-time git ${card.git.mode} · Grant expires in 5 minutes · Raw token stays in vault`
-                : card.vault
-                  ? card.vault.mode === "use"
-                    ? `Use ${card.vault.slot.target} once`
-                    : card.vault.mode === "revoke"
-                      ? "Restarting automation requires a new authorization"
-                      : automatic
-                        ? "Automatic access · No per-request approval"
-                        : "Persistent change · Each use requires approval"
-                  : "One use"}{" "}
+            {card.speechLanguage
+              ? "This applies across your account. Your chat language, providers, models and playback voice stay the same."
+              : card.chat
+                ? "The selected provider may receive conversation history and charge for future turns."
+                : card.provider?.speaker
+                  ? "Only your voice preference changes. The provider, model and credentials stay the same."
+                  : card.provider?.modelKind
+                    ? card.provider.modelKind === "stt"
+                      ? "Future transcriptions may send audio to this provider and incur charges."
+                      : "Future playback may send text to this provider and incur charges."
+                    : card.provider
+                      ? card.provider.scope === "voice"
+                        ? "Saved in Voice for this service only. This does not add a desktop API key."
+                        : "Desktop tools, including the agent, can read this key. Services and authorized plugins that use it will receive the change."
+                      : card.plugin
+                        ? "Persistent change · Saved into the plugin's own configuration; the agent never sees the value"
+                        : card.git
+                          ? gitLeaseEnabled
+                            ? `Time-bounded lease (${leaseDurationLabel(gitLeaseDuration)}) · Revocable in Keys · Raw token stays in vault`
+                            : `One-time git ${card.git.mode} · Grant expires in 5 minutes · Raw token stays in vault`
+                          : card.vault
+                            ? card.vault.mode === "use"
+                              ? `Use ${card.vault.slot.target} once`
+                              : card.vault.mode === "revoke"
+                                ? "Restarting automation requires a new authorization"
+                                : automatic
+                                  ? "Automatic access · No per-request approval"
+                                  : "Persistent change · Each use requires approval"
+                            : "One use"}{" "}
             · Request expires {new Date(card.expiresAt).toLocaleTimeString()}.
             Only the result goes to chat.
           </small>
@@ -474,10 +537,36 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
                 )}
               </fieldset>
             )}
+            {secure && card.provider?.account && (
+              <input
+                ref={account}
+                aria-label="Cloudflare account ID"
+                placeholder="Cloudflare account ID"
+                autoComplete="off"
+                required
+                pattern="[a-fA-F0-9]{32}"
+                maxLength={32}
+                title="32 hexadecimal characters"
+                spellCheck={false}
+                disabled={busy}
+                style={{
+                  flex: "1 1 200px",
+                  minWidth: 0,
+                  fontSize: 16,
+                  padding: 8,
+                }}
+                onPaste={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+              />
+            )}
             {secure ? (
-              card.vault && card.vault.mode !== "store" ? null : (
+              card.chat ||
+              card.speechLanguage ||
+              (card.provider?.speaker && !customSpeaker) ||
+              (card.provider?.modelKind && card.provider.configured) ||
+              (card.vault && card.vault.mode !== "store") ? null : (
                 <input
-                  aria-label={card.label}
+                  aria-label={customSpeaker ? "Custom voice ID" : card.label}
                   ref={field}
                   style={{
                     flex: "1 1 200px",
@@ -487,9 +576,21 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
                   }}
                   type="password"
                   autoComplete="new-password"
-                  placeholder={card.label}
+                  placeholder={
+                    customSpeaker
+                      ? "Custom voice ID"
+                      : card.provider
+                        ? "API key or token"
+                        : card.label
+                  }
                   required
-                  maxLength={4096}
+                  minLength={
+                    !customSpeaker && card.provider?.scope === "voice"
+                      ? 20
+                      : undefined
+                  }
+                  maxLength={customSpeaker ? 256 : 4096}
+                  pattern={customSpeaker ? "[a-zA-Z0-9_.\\-]+" : undefined}
                   spellCheck={false}
                   disabled={busy}
                   onPaste={(e) => e.stopPropagation()}
@@ -510,31 +611,45 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
               <button type="submit" disabled={busy}>
                 {busy
                   ? "Sending…"
-                  : card.plugin
-                    ? "Save to plugin"
-                    : card.git
-                      ? card.git.mode === "push"
-                        ? gitLeaseEnabled
-                          ? "Approve git push lease"
-                          : "Approve git push once"
-                        : gitLeaseEnabled
-                          ? "Approve git read lease"
-                          : "Approve git read once"
-                      : card.vault && card.vault.mode !== "use"
-                        ? {
-                            store: automatic
-                              ? "Save and allow automatic requests"
-                              : "Save securely",
-                            link: "Enable API access",
-                            revoke: "Disable API access",
-                          }[card.vault.mode]
-                        : card.method === "POST"
-                          ? binding
-                            ? "Approve POST"
-                            : "Approve redeploy"
-                          : binding
-                            ? "Approve GET"
-                            : "Verify once"}
+                  : card.speechLanguage
+                    ? "Set speech language"
+                    : card.chat
+                      ? card.chat.scope === "default"
+                        ? "Set chat default"
+                        : "Switch this chat"
+                      : card.provider?.speaker
+                        ? "Set playback voice"
+                        : card.provider?.modelKind
+                          ? "Set speech model"
+                          : card.provider
+                            ? card.provider.scope === "voice"
+                              ? "Save voice settings"
+                              : "Save to API Keys"
+                            : card.plugin
+                              ? "Save to plugin"
+                              : card.git
+                                ? card.git.mode === "push"
+                                  ? gitLeaseEnabled
+                                    ? "Approve git push lease"
+                                    : "Approve git push once"
+                                  : gitLeaseEnabled
+                                    ? "Approve git read lease"
+                                    : "Approve git read once"
+                                : card.vault && card.vault.mode !== "use"
+                                  ? {
+                                      store: automatic
+                                        ? "Save and allow automatic requests"
+                                        : "Save securely",
+                                      link: "Enable API access",
+                                      revoke: "Disable API access",
+                                    }[card.vault.mode]
+                                  : card.method === "POST"
+                                    ? binding
+                                      ? "Approve POST"
+                                      : "Approve redeploy"
+                                    : binding
+                                      ? "Approve GET"
+                                      : "Verify once"}
               </button>
             )}
           </form>
@@ -552,5 +667,178 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         </output>
       )}
     </section>
+  )
+}
+
+// Keep the private result in this tab only. A status event may arrive before
+// the owner's response, so keep this component mounted across status changes.
+function SpeechTestForm({ card, refresh, dismiss }: CardProps) {
+  const current = useRef<AbortController | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState("")
+  const [sample, setSample] = useState("")
+  const secure = window.isSecureContext && window.top === window.self
+  const submitted = useRef(false)
+  const mic = card.speechTest === "stt"
+  const pending = card.status === "pending"
+  useEffect(() => () => current.current?.abort(), [])
+  useEffect(
+    () => () => {
+      if (sample) URL.revokeObjectURL(sample)
+    },
+    [sample],
+  )
+  useEffect(() => {
+    function stopRecording() {
+      if (!submitted.current && current.current) {
+        current.current.abort()
+        setMessage("")
+      }
+    }
+    if (!pending) {
+      stopRecording()
+      return
+    }
+    const timer = setTimeout(
+      stopRecording,
+      Math.max(0, card.expiresAt - Date.now()),
+    )
+    return () => clearTimeout(timer)
+  }, [pending, card.expiresAt])
+
+  async function test() {
+    if (current.current || !pending || !secure || Date.now() >= card.expiresAt)
+      return
+    const controller = new AbortController()
+    const { signal } = controller
+    current.current = controller
+    submitted.current = false
+    setBusy(true)
+    try {
+      let audio: Blob | undefined
+      if (mic) {
+        setMessage("Waiting for microphone permission…")
+        audio = await recordSample(signal, () =>
+          setMessage("Recording for 3 seconds. Speak now…"),
+        )
+        signal.throwIfAborted()
+        if (!audio.size || audio.size > 512 * 1024) {
+          setMessage("No usable recording. Check your microphone.")
+          return
+        }
+      }
+      submitted.current = true
+      setMessage(mic ? "Transcribing…" : "Generating voice sample…")
+      const response = await fetch(`${endpoint}/${card.id}/test`, {
+        method: "POST",
+        redirect: "error",
+        cache: "no-store",
+        signal,
+        headers: {
+          "X-Open-Bot-Session": card.sessionId,
+          "X-Open-Bot-Speech-Test": card.speechTest!,
+          ...(audio && { "Content-Type": audio.type || "audio/webm" }),
+        },
+        body: audio,
+      })
+      if (!response.ok) {
+        setMessage(
+          response.status === 422
+            ? "No speech detected."
+            : "Test unavailable or failed. Check Voice settings.",
+        )
+      } else if (mic) {
+        const { text } = await response.json()
+        if (!signal.aborted) setMessage(`Transcript: ${text}`)
+      } else {
+        const blob = await response.blob()
+        signal.throwIfAborted()
+        setSample(URL.createObjectURL(blob))
+        setMessage("Sample ready. Press play to listen.")
+      }
+    } catch {
+      if (!signal.aborted)
+        setMessage("Test interrupted. Check your permissions and connection.")
+    } finally {
+      if (current.current === controller) {
+        current.current = null
+        setBusy(false)
+        refresh()
+      }
+    }
+  }
+
+  return (
+    <div>
+      <div>
+        Provider and model · <code>{card.url}</code>
+      </div>
+      {pending && (
+        <>
+          <small>
+            Provider charges may apply. Only the test status goes to chat.{" "}
+            Expires {new Date(card.expiresAt).toLocaleTimeString()}.
+          </small>
+          {secure ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (e.isTrusted) void test()
+              }}
+            >
+              {!busy && (
+                <button type="submit">
+                  {mic ? "Record and test" : "Generate sample"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async (e) => {
+                  if (!e.isTrusted) return
+                  current.current?.abort()
+                  setMessage("")
+                  try {
+                    const res = await fetch(`${endpoint}/${card.id}/decline`, {
+                      method: "POST",
+                      redirect: "error",
+                      cache: "no-store",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ sessionId: card.sessionId }),
+                    })
+                    if (!res.ok) setMessage("Request no longer pending.")
+                  } catch {
+                    setMessage("Unable to decline. Check your connection.")
+                  } finally {
+                    refresh()
+                  }
+                }}
+              >
+                {busy ? "Cancel test" : "Decline"}
+              </button>
+            </form>
+          ) : (
+            <span> Open the dashboard directly over HTTPS.</span>
+          )}
+        </>
+      )}
+      <output style={{ display: "block" }}>
+        {message || card.speechResult || (!pending && card.status)}
+      </output>
+      {sample && (
+        // biome-ignore lint/a11y/useMediaCaption: the fixed phrase is shown on this card
+        <audio
+          aria-label="Voice sample"
+          controls
+          src={sample}
+          style={{ maxWidth: "100%" }}
+          onError={() => setMessage("The browser could not play this sample.")}
+        />
+      )}
+      {!pending && card.status !== "running" && (
+        <button type="button" onClick={dismiss}>
+          Dismiss
+        </button>
+      )}
+    </div>
   )
 }

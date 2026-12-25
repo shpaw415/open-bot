@@ -22,6 +22,8 @@ Read when you need extra `@open-bot/plugin-server` exports, harness options, run
 
 ## `ob-plugin dev` control & state endpoints
 
+For a receipt with `mode: "theme"`, use the [theme studio controls](../testing.md#test-a-theme-before-installation). The following endpoints are for the framed app simulator.
+
 - CLI flag: `ob-plugin dev DIR [--port N]`.
 - `GET <base>state`: returns `{ state, routes }`.
-- `POST <controlUrl>`: accepts `tab`, `path`, `actionId`, `reload`, `authMode` (`"owner"|"public"|"expired"`), `language`, `theme` (`"light"|"dark"`), `thread`, `viewport`, `stageOnly`, and `permissions` (`storage`, `database`, `modal`, `floating`, `vault`, `resources`, `media`, `presence` as `"allow"|"cancel"|"deny"`, plus `agent: "sent"|"queued"|"deny"`).
+- `POST <controlUrl>`: accepts `tab`, `path`, `actionId`, `reload`, `authMode` (`"owner"|"public"|"expired"`), `language`, `theme` (`"light"|"dark"`), `palette` (declared theme ID or `""` for the built-in palette), `thread`, `viewport`, `stageOnly`, and `permissions` (`storage`, `database`, `modal`, `floating`, `vault`, `resources`, `media`, `presence` as `"allow"|"cancel"|"deny"`, plus `agent: "sent"|"queued"|"deny"`).

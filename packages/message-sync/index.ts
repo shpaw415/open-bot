@@ -5,6 +5,8 @@ export type SyncRequest = {
   orderDigest?: string
   known?: [string, string][]
   want?: string[]
+  /** Ephemeral snapshot handle, valid only for want batches. */
+  backfill?: string
   limit?: number
 }
 
@@ -22,6 +24,7 @@ export type SyncReply = {
   order?: [string, boolean][]
   orderDigest?: string
   remaining?: string[]
+  backfill?: string
   updates?: { id: string; version: string; message: unknown }[]
   pending?: boolean
   screenOutcome?: ScreenOutcomeSync | null
@@ -39,8 +42,13 @@ function canonical(value: unknown): unknown {
   return value
 }
 
+// The control server and the browser worker must hash the same JSON bytes.
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(canonical(value))
+}
+
 export async function contentVersion(value: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(canonical(value)))
+  const bytes = new TextEncoder().encode(canonicalJson(value))
   const hash = await crypto.subtle.digest("SHA-256", bytes)
   return Array.from(new Uint8Array(hash), (byte) =>
     byte.toString(16).padStart(2, "0"),

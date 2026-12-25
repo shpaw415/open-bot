@@ -27,7 +27,7 @@ const defaults = {
   perOwner: workerLimits.perOwner,
   perGroup: 16,
   idleMs: 900_000,
-  deadlineMs: 10_000,
+  deadlineMs: workerLimits.deadlineMs,
   backoffMs: 1000,
 }
 type Group = {
@@ -47,7 +47,7 @@ type Group = {
 }
 // Attached by the host to the individual job, even in a shared process.
 // The pump may run under a different caller's async context.
-type DispatchBudget = {
+export type DispatchBudget = {
   allows(cold: boolean): boolean
   charge(cold: boolean): void
   waited(ms: number): void

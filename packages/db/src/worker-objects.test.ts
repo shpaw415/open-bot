@@ -83,8 +83,20 @@ function setup() {
   })
   function reopen(restore = false) {
     db.close()
-    if (restore) pauseWorkerSnapshot(path)
-    db = openDatabase(path)
+    let target = path
+    if (restore) {
+      // Match control's detached backup, including committed WAL pages.
+      // Changing the original file's journal mode can contend with readers.
+      target = join(dir, "snapshot.sqlite")
+      const source = new Database(path, { readonly: true })
+      try {
+        source.run("VACUUM INTO ?", [target])
+      } finally {
+        source.close()
+      }
+      pauseWorkerSnapshot(target)
+    }
+    db = openDatabase(target)
     return db
   }
   return { db, scope, path, objects: db.objects, reopen }

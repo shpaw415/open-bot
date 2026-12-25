@@ -278,6 +278,9 @@ case "$url" in
     printf '%s' "$op" > "$HOME/operation"
     ${mode === "lost" ? "exit 7" : `jq -n --arg id "$op" '{operation:{id:$id,state:"running",step:"writing_skill:demo"}}'`}
     ;;
+  */api/projects)
+    jq -n --arg path "$HOME/plugins-create/price-scout" '{projects:[{id:"p1",path:$path,name:"renamed"}]}'
+    ;;
   */api/plugins/install-status/*)
     op=\${url##*/}
     ${
@@ -316,6 +319,7 @@ test("install returns a final receipt and recovers a lost POST through reads onl
         .split("\n")
       expect(calls.filter((line) => line.includes("-X POST"))).toHaveLength(1)
       expect(calls.some((line) => line.includes("install-status/"))).toBe(true)
+      expect(result.stderr).toContain("verified in the project list")
       expect(
         JSON.parse(readFileSync(join(home, "curl.body"), "utf8")),
       ).toMatchObject({ path: dir, confirm: true })
@@ -385,7 +389,9 @@ test("ob-plugin new writes a manifest and README and registers the project", asy
   try {
     const bin = fakeCurl(
       home,
-      '{"project":{"id":"p1","name":"price-scout","path":"/x","category":"plugins"}}',
+      JSON.stringify({
+        project: { id: "p1", path: join(home, "plugins-create/price-scout") },
+      }),
     )
     const result = await run(
       home,
@@ -431,7 +437,8 @@ test("ob-plugin new keeps the scaffold when the project entry already exists", a
       bin,
     )
     expect(result.code).toBe(0)
-    expect(result.stdout).toContain("project entry not added")
+    expect(result.stderr).toContain("project entry not verified")
+    expect(result.stderr).toContain("a project with this name already exists")
     expect(existsSync(join(home, "plugins-create/price-scout"))).toBe(true)
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -448,8 +455,130 @@ test("ob-plugin new keeps the scaffold when the control plane is unreachable", a
       bin,
     )
     expect(result.code).toBe(0)
-    expect(result.stdout).toContain("could not reach the control plane")
+    expect(result.stderr).toContain("could not reach the control plane")
+    expect(result.stderr).toContain(
+      `ob-plugin project ${home}/plugins-create/price-scout`,
+    )
     expect(existsSync(join(home, "plugins-create/price-scout"))).toBe(true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("plugin projects recover a lost response, retry missing paths and preserve name conflicts", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-project-"))
+  const projects = [
+    { id: "original", name: "photo-layers", path: "/elsewhere" },
+  ]
+  const calls: string[] = []
+  let mode = "normal"
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === "/api/plugins/marketplace/author") return Response.json({})
+      if (path === "/api/plugins/install")
+        return Response.json({
+          plugin: { pluginId: "manual", source: "local" },
+        })
+      if (path !== "/api/projects") return new Response(null, { status: 404 })
+      calls.push(req.method)
+      if (req.method === "GET") return Response.json({ projects })
+      const body = (await req.json()) as { name: string; path: string }
+      if (projects.some((p) => p.name === body.name))
+        return Response.json(
+          { error: "a project with this name already exists" },
+          { status: 409 },
+        )
+      if (mode === "retry") {
+        mode = "normal"
+        return Response.json({ error: "upstream unavailable" }, { status: 503 })
+      }
+      const project = { ...body, id: String(projects.length) }
+      projects.push(project)
+      if (mode === "lost") return new Response("")
+      return Response.json({ project })
+    },
+  })
+  try {
+    const cli = (...args: string[]) =>
+      run(home, args, undefined, {
+        OPEN_BOT_CONTROL_URL: server.url.origin,
+      })
+    const created = await cli("new", "photo-layers")
+    expect(created.code).toBe(0)
+    expect(created.stdout).toContain("added to the project list")
+    expect(calls.splice(0)).toEqual(["POST", "GET", "POST"])
+    expect(projects[0]?.path).toBe("/elsewhere")
+    const dir = join(home, "plugins-create/photo-layers")
+    expect(projects[1]).toMatchObject({
+      name: "photo-layers (plugin)",
+      path: dir,
+    })
+
+    const linked = projects[1]
+    if (!linked) throw Error("Missing plugin project")
+    linked.name = "Renamed"
+    expect((await cli("project", dir)).code).toBe(0)
+    expect(calls.splice(0)).toEqual(["GET"])
+    expect(projects[1]?.name).toBe("Renamed")
+
+    mode = "lost"
+    const lost = await cli("init", "lost", "--template", "plain")
+    expect(lost.stdout).toContain("verified in the project list")
+    expect(calls.splice(0)).toEqual(["POST", "GET"])
+
+    mode = "retry"
+    const manual = doctorFixture(home)
+    const manifest = join(manual, "open-bot.plugin.json")
+    const before = readFileSync(manifest, "utf8")
+    expect((await cli("project", manual)).code).toBe(0)
+    expect(calls.splice(0)).toEqual(["GET", "POST", "GET", "POST"])
+    expect(readFileSync(manifest, "utf8")).toBe(before)
+
+    const folder = join(home, "plugins-create/manual")
+    mkdirSync(folder)
+    writeFileSync(join(folder, "open-bot.plugin.json"), '{"id":"manual"}')
+    const preview = await cli("install", "--path", folder, "--preview")
+    expect(preview.code).toBe(0)
+    expect(calls).toEqual([])
+    const installed = await cli("install", "--path", folder, "--yes")
+    expect(installed.code).toBe(0)
+    expect(JSON.parse(installed.stdout).pluginId).toBe("manual")
+    expect(calls.splice(0)).toEqual(["GET", "POST"])
+    expect(projects.at(-1)?.path).toBe(folder)
+
+    projects.push(
+      { id: "one", name: "busy", path: "/one" },
+      { id: "two", name: "busy (plugin)", path: "/two" },
+    )
+    const busy = await cli("new", "busy")
+    expect(busy.stderr).toContain("ob-project add --path")
+    expect(calls.splice(0)).toEqual(["POST", "GET"])
+  } finally {
+    server.stop(true)
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin project fails closed for unverified or unrelated folders", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-project-"))
+  try {
+    const bin = fakeCurl(
+      home,
+      '{"projects":[],"project":{"id":"other","path":"/wrong"}}',
+    )
+    const dir = doctorFixture(home)
+    const nested = join(dir, "nested")
+    mkdirSync(nested)
+    writeFileSync(join(nested, "open-bot.plugin.json"), "{}")
+    expect((await run(home, ["project", nested], bin)).code).toBe(1)
+    expect(existsSync(join(home, "curl.args"))).toBe(false)
+    const failed = await run(home, ["project", dir], bin)
+    expect(failed.code).toBe(1)
+    expect(failed.stderr).toContain("project entry not verified")
+    expect(failed.stdout).toBe("")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -772,6 +901,41 @@ test("an HTML error page fails with a digest instead of being echoed", async () 
   }
 })
 
+test("list reserves skill sync retry advice for OpenViking failures", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-warnings-"))
+  try {
+    const missing = 'persona "OpenViking" allows unknown skill "missing"'
+    const failed =
+      "plugin skill radar could not be synced to OpenViking: quota reached"
+    const plugins = [
+      [],
+      [missing],
+      [failed],
+      [missing, failed],
+      ["OpenViking is unreachable — plugin skills were not synced: offline"],
+    ].map((warnings, i) => ({
+      pluginId: `p${i}`,
+      version: "1.0.0",
+      enabled: true,
+      name: "Demo",
+      description: "Demo plugin",
+      warnings,
+    }))
+    const bin = fakeCurl(home, JSON.stringify({ plugins }))
+    const result = await run(home, ["list"], bin)
+    expect(result.code).toBe(0)
+    const lines = result.stdout.trim().split("\n")
+    expect(lines).toHaveLength(plugins.length)
+    expect(lines[0]).not.toContain("warning")
+    expect(lines[1]).toContain("(install warning — check Config → Plugins)")
+    expect(lines[1]).not.toContain("re-run")
+    for (const line of lines.slice(2))
+      expect(line).toContain("(skill sync warning — re-run the install)")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("a team pack's install is named, and updating it from a desktop is refused with the way to the pack", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-pack-"))
   try {
@@ -877,7 +1041,9 @@ test("ob-plugin new ships smoke.test.ts, the config-guide reviewer note, and the
   try {
     const bin = fakeCurl(
       home,
-      '{"project":{"id":"p1","name":"price-scout","path":"/x","category":"plugins"}}',
+      JSON.stringify({
+        project: { id: "p1", path: join(home, "plugins-create/price-scout") },
+      }),
     )
     const result = await run(
       home,
@@ -906,7 +1072,9 @@ test("ob-plugin new states the size budget in its output and README", async () =
   try {
     const bin = fakeCurl(
       home,
-      '{"project":{"id":"p1","name":"price-scout","path":"/x","category":"plugins"}}',
+      JSON.stringify({
+        project: { id: "p1", path: join(home, "plugins-create/price-scout") },
+      }),
     )
     const result = await run(
       home,
@@ -4044,7 +4212,9 @@ test("ob-plugin new scaffold server handles OPTIONS, CORS on all responses, froz
   try {
     const bin = fakeCurl(
       home,
-      '{"project":{"id":"p1","name":"demo-page","path":"/x","category":"plugins"}}',
+      JSON.stringify({
+        project: { id: "p1", path: join(home, "plugins-create/demo-page") },
+      }),
     )
     const created = await run(
       home,
@@ -4251,7 +4421,8 @@ case "$*" in
     printf '%s\\n' "\${MARKET_AUTHOR_JSON:-{\\"author\\":null}}"
     ;;
   */api/projects*)
-    printf '%s\\n' '{"project":{"id":"p1","name":"demo","path":"/x","category":"plugins"}}'
+    while [ "$1" != -d ]; do shift; done
+    printf '%s' "$2" | jq '{project: (. + {id:"p1"})}'
     ;;
   *)
     printf '%s\\n' '{}'
@@ -4780,6 +4951,7 @@ test("Worker doctor validates as an author and status discloses no credentials",
     expect(status.stdout).toContain(
       "POST /orders · LEDGER.record · owner grant required",
     )
+    expect(status.stdout).toContain("Config → Workers")
     expect(status.stdout).not.toContain("PRIVATE")
     const rooms = await run(home, ["status", "room-counter"], bin)
     expect(rooms.code).toBe(0)

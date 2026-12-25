@@ -73,6 +73,10 @@ test("backup restore supports plugin-DB-only users, shared Viking, and requires 
   }
   let restore: unknown
   let putConfig: unknown
+  let remoteListing: unknown = {
+    backups: [{ ...manifest, presentLocally: false }],
+    unavailable: 1,
+  }
   globalThis.fetch = (async (input, init) => {
     const url = String(input)
     if (init?.method === "POST" && url.includes("/restore")) {
@@ -86,6 +90,7 @@ test("backup restore supports plugin-DB-only users, shared Viking, and requires 
     if (url.includes("/api/reset-ops/")) {
       return Response.json({ id: "op-1", state: "done", detail: "staged" })
     }
+    if (url.endsWith("/api/backup/remote")) return Response.json(remoteListing)
     if (url.endsWith("/api/backup")) {
       return Response.json({
         backups: [manifest],
@@ -124,6 +129,21 @@ test("backup restore supports plugin-DB-only users, shared Viking, and requires 
   expect(host.textContent).not.toContain("exclude synced plugin databases")
   expect(host.textContent).toContain("1 warning(s)")
   expect(host.textContent).toContain("file changed as we read it")
+
+  // Healthy snapshots remain recoverable even when another upload is incomplete.
+  const listRemote = () =>
+    act(async () => button("List bucket backups").click())
+  await listRemote()
+  expect(host.textContent).toContain("Couldn’t read 1 backup manifest.")
+  expect(button("Pull to local").disabled).toBe(false)
+  remoteListing = { backups: [], unavailable: 2 }
+  await listRemote()
+  expect(host.textContent).toContain("Couldn’t read 2 backup manifests.")
+  expect(host.textContent).not.toContain("No remote backups found")
+  remoteListing = { backups: [] }
+  await listRemote()
+  expect(host.textContent).toContain("No remote backups found")
+  expect(host.textContent).not.toContain("Couldn’t read")
 
   // Editable password inputs must NOT contain literal SECRET_MASK bullets (prevents silent corruption)
   const passwordInputs = Array.from(

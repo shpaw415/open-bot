@@ -18,8 +18,24 @@ describe("search — sources", () => {
     const admin = searchNavEntries("admin")
     expect(user.some((entry) => entry.path === "/")).toBe(true)
     expect(user.some((entry) => entry.path === "/config/plugins")).toBe(true)
+    expect(user.some((entry) => entry.path === "/config/workers")).toBe(false)
+    const looks = user.find((entry) => entry.path === "/config/appearance")
+    if (!looks) throw Error("Missing Appearance settings")
+    for (const term of ["theme", "thème", "apparence", "appearance", "palette"])
+      expect(scoreSearchEntry(term, looks)).not.toBeNull()
+    const workers = admin.find((entry) => entry.path === "/config/workers")
+    if (!workers) throw Error("Missing Workers settings")
+    for (const query of ["supabase", "websockets", "salons", "bindings"])
+      expect(scoreSearchEntry(query, workers)).not.toBeNull()
     expect(user.some((entry) => entry.path === "/admin")).toBe(false)
     expect(admin.some((entry) => entry.path === "/admin")).toBe(true)
+  })
+
+  test("web search and its providers lead to provider settings", () => {
+    const providers = searchNavEntries("user").find((entry) => entry.path === "/config/providers")
+    if (!providers) throw new Error("Missing provider settings")
+    for (const query of ["Web search", "recherche web", "ob-web-search", "Tavily", "Exa", "Cloudflare"])
+      expect(scoreSearchEntry(query, providers)).not.toBeNull()
   })
 
   test("team project management follows shared project creation access", () => {
@@ -144,4 +160,23 @@ describe("search — keyboard selection", () => {
   test("an empty list stays at -1", () => {
     expect(moveSearchSelection(0, 1, 0)).toBe(-1)
   })
+})
+
+test("late title matches displace weaker hits without changing tie or group order", () => {
+  const rows: SearchEntry[] = [
+    ...Array.from({ length: 60 }, (_, i) => ({
+      id: `weak${i}`,
+      title: "quartzel",
+      group: "threads" as const,
+    })),
+    { id: "project", title: "tzel", group: "projects" },
+    { id: "word", title: "new tzel", group: "threads" },
+    { id: "a", title: "Tzel", group: "threads" },
+    { id: "b", title: "tzél followup", group: "threads" },
+    { id: "nav", title: "quartzel", group: "nav" },
+  ]
+  expect(
+    flattenSearchGroups(runSearch(" tzel ", rows, 5)).map((row) => row.id),
+  ).toEqual(["nav", "a", "b", "word", "weak0"])
+  expect(runSearch("tzel", rows, 0)).toEqual([])
 })

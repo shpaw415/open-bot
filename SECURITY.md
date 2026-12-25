@@ -23,8 +23,12 @@ Instead, report vulnerabilities privately via **GitHub Security Advisories**
 - **Untrusted tasks:** Use **Sandbox threads** for untrusted prompts; they run
   in a minimal disposable container without `sudo`, host CLIs, Chromium, or
   OpenViking.
-- **Authentication:** First boot generates a random `admin@localhost` password
-  printed once to startup logs and requires changing it on first login.
+- **Authentication:** On new installations, request a single-use password for
+  `admin@localhost` from a private interactive terminal with
+  `docker exec -it open-bot bun scripts/admin-bootstrap.ts`. It expires in
+  15 minutes. A restricted 15-minute setup session lets you set your own
+  password. Reissuing revokes any unfinished setup session. Setup and
+  startup logs omit credentials.
   Accounts support opt-in **two-factor authentication** (TOTP authenticator
   codes, WebAuthn passkeys bound to the deployment hostname, and one-time
   recovery codes).

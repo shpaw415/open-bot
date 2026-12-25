@@ -215,8 +215,6 @@ export const THREADS_UI = {
   deleteManyTitle: (count: number) => `Supprimer ${count} conversations ?`,
   deleteManyBody: (count: number) =>
     `Supprime ${count} conversations et tous leurs messages. Cette action est irréversible.`,
-  deletingProgress: (done: number, total: number) =>
-    `Suppression de ${done} sur ${total}…`,
   noFolder: "Aucun dossier",
   noFoldersYet: "Aucun dossier — créez-en un d’abord",
   newFolderTitle: "Nouveau dossier",

@@ -11,6 +11,75 @@ import {
 import { effectiveSpeech, saveSpeechPolicy, speechPolicy } from "./speech-auto"
 import { workersRetired } from "./model-lifecycle"
 
+for (const next of ["page", "schema", "outage"]) {
+  test(`a credential rotation stops stale work without setting a cooldown (${next})`, async () => {
+    const db = openDatabase(":memory:")
+    const original = globalThis.fetch
+    const rotate = (apiKey: string) =>
+      db.setUserKey("u", "cloudflare", {
+        apiKey,
+        accountId: "acct",
+        baseUrl: "",
+        gatewayId: "",
+        gatewaySlug: "",
+        gatewayToken: "",
+      })
+    const read = () =>
+      readInventory(
+        db,
+        "u",
+        "personal",
+        "tts",
+        "cloudflare-tts",
+        false,
+        () => true,
+      )
+    let calls = 0
+    globalThis.fetch = Object.assign(
+      async () => {
+        calls++
+        if (calls === 1) rotate("replacement-key")
+        if (calls === 1 && next === "outage")
+          return new Response(null, { status: 503 })
+        return Response.json({
+          success: true,
+          result_info: {
+            page: 1,
+            total_pages: calls === 1 && next === "page" ? 2 : 1,
+          },
+          result: [
+            {
+              name: "@cf/test/fixture",
+              task: calls === 1 ? "Text-to-Speech" : "Text-to-Image",
+            },
+          ],
+        })
+      },
+      { preconnect: original.preconnect },
+    )
+    try {
+      db.createUser({
+        id: "u",
+        email: "u@example.org",
+        passwordHash: "test",
+        role: "user",
+        createdAt: 1,
+        mustChangePassword: false,
+        disabled: false,
+      })
+      rotate("original-key")
+      expect((await read()).status).toBe("failed")
+      expect(calls).toBe(1)
+      rotate("original-key")
+      expect((await read()).status).toBe("live")
+      expect(calls).toBe(2)
+    } finally {
+      globalThis.fetch = original
+      db.close()
+    }
+  })
+}
+
 test("refresh shares Workers pages, isolates users and scopes approved replacements to the exact configuration", async () => {
   const db = openDatabase(":memory:")
   const original = globalThis.fetch

@@ -3,6 +3,7 @@ dist
 !packages/plugin-server/dist/
 !packages/plugin-server/dist/index.d.ts
 data
+**/*.log
 config/ai.ts
 config/ai.ts.bak.*
 deploy/.env
@@ -19,3 +20,11 @@ apps/marketplace/.dev.vars
 apps/marketplace/.wrangler
 apps/marketplace/functions
 .env
+
+# Local Terraform workspaces and plans
+**/.terraform
+**/*.tfstate*
+**/*.tfvars
+**/*.tfvars.json
+**/*.tfplan
+**/crash.log

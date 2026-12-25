@@ -2,7 +2,7 @@
    content scrolls inside panels, desktop/code iframes stay full-bleed. */
 
 /* Semantic design tokens (single source for the custom shell chrome).
-   Values mirror the mui-lite palette in theme.tsx; adjust both together.
+   Initial values mirror packages/plugin-kit/src/theme.ts before hydration.
    Contrast notes (computed WCAG ratios, see redesign report):
    - text on app ground 17.3:1, secondary 10.1:1, muted 6.4:1 — all pass.
    - accent #5d8cff as text: 6.0:1 on ground, 5.5:1 on surface.
@@ -49,8 +49,8 @@ html[data-theme="light"] {
   --ob-accent-btn-text: #ffffff;
   --ob-logo-body: #2f5fd0;
   --ob-logo-eyes: #ffffff;
-  --ob-success: #2e7d32;
-  --ob-warning: #9a5b04;
+  --ob-success: #287332;
+  --ob-warning: #915504;
   --ob-danger: #c62828;
   --ob-message: #e7ebf2;
 }
@@ -508,6 +508,78 @@ body,
   margin-left: 6px;
   padding-left: 12px;
   min-width: 0;
+}
+
+.ob-thread-delete-confirm {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
+  text-align: right;
+}
+
+.ob-thread-delete-confirm p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  max-height: 6em;
+  overflow: auto;
+}
+
+.ob-thread-deletion {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #b4232e;
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ob-thread-deletion-short {
+  display: none;
+}
+
+.ob-thread-deletion button {
+  background: none;
+  border: 0;
+  padding: 0 3px;
+  color: inherit;
+  font: 18px/1 sans-serif;
+  cursor: pointer;
+}
+
+@media (max-width: 899px) {
+  .ob-header:has(.ob-thread-deletion) {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .ob-header:has(.ob-thread-deletion) .ob-header-left {
+    flex: 1 0 auto;
+  }
+
+  .ob-thread-deletion-short {
+    display: inline;
+  }
+
+  .ob-thread-deletion-label,
+  .ob-header:has(.ob-thread-deletion) .ob-header-name {
+    display: none;
+  }
+}
+
+@media (max-width: 419px) {
+  .ob-header:has(.ob-thread-deletion) .ob-header-brand {
+    display: none;
+  }
 }
 
 .ob-header-right {
@@ -5967,3 +6039,24 @@ body.ob-home-dragging iframe {
 }
 .ob-renderer-bar button:hover { background: rgba(127, 127, 127, 0.15); }
 .ob-renderer summary { cursor: pointer; font-size: 12px; }
+
+.ob-dashboard-action,
+.ob-dashboard-actions summary {
+  background: var(--ob-surface);
+  color: var(--ob-text);
+  border: 1px solid var(--ob-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: min(16rem, 60vw);
+}
+
+.ob-dashboard-action:focus-visible,
+.ob-dashboard-actions summary:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 2px;
+}

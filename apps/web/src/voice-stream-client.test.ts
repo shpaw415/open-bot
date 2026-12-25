@@ -8,7 +8,7 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-function fixture() {
+function fixture(approval?: string) {
   jest.useFakeTimers()
   const sent: (ArrayBuffer | string)[] = []
   const partials: string[] = []
@@ -18,6 +18,7 @@ function fixture() {
   let closed = false
   let disconnected = false
   let connected = false
+  let workletOptions: AudioWorkletNodeOptions | undefined
   let socket!: Socket
   class Socket {
     static OPEN = 1
@@ -25,7 +26,7 @@ function fixture() {
     bufferedAmount = 0
     onmessage!: (event: { data: string }) => void
     onclose!: () => void
-    constructor(url: string) { socket = this; urls.push(url) }
+    constructor(url: string, readonly protocols?: string[]) { socket = this; urls.push(url) }
     send(data: ArrayBuffer | string) { sent.push(data) }
     close() { this.readyState = 3 }
   }
@@ -53,6 +54,7 @@ function fixture() {
       port = port
       constructor(context: AudioContext, name: string, options: AudioWorkletNodeOptions) {
         if (context.sampleRate !== 48000 || options.channelCount !== 1 || name !== 'voice-pcm') throw Error()
+        workletOptions = options
       }
     },
   }
@@ -64,11 +66,12 @@ function fixture() {
     })
     Object.defineProperty(globalThis, key, { configurable: true, value })
   }
-  const client = startVoiceStream(stream, (text) => partials.push(text))
+  const client = startVoiceStream(stream, (text) => partials.push(text), approval)
   restore.push(client.cancel)
   return {
     ...client, sent, partials, urls, port,
     get connected() { return connected },
+    get workletOptions() { return workletOptions },
     get socket() { return socket },
     async config(sttStreaming?: string) {
       configure(Response.json({ sttStreaming }))
@@ -198,15 +201,28 @@ test('insufficient PCM coverage discards even a plausible transcript', async () 
   f.checkCleanup()
 })
 
-test('queue retains ten seconds of PCM before ready', async () => {
+test('dictation batches ten seconds of PCM before ready and flushes a short tail in order', async () => {
   const f = fixture()
   await f.config('segments')
-  for (let i = 0; i < 500; i++) {
-    jest.advanceTimersByTime(20)
-    f.frame(new ArrayBuffer(960))
+  const { pcm, messages } = processor(48000, f.workletOptions)
+  const input = new Float32Array(4800)
+  for (let i = 0; i < 100; i++) {
+    jest.advanceTimersByTime(100)
+    pcm.process([[input.fill(i / 100)]])
+    for (const message of messages.splice(0)) f.frame(message)
   }
+  expect(f.sent).toBeEmpty()
   f.server('ready')
-  expect(f.sent).toHaveLength(500)
+  expect(f.sent).toHaveLength(100)
+  expect(f.sent.every((frame, i) => frame instanceof ArrayBuffer && frame.byteLength === 4800 &&
+    new Int16Array(frame).every(sample => sample === Math.round(Math.fround(i / 100) * 32767)))).toBe(true)
+  pcm.process([[Float32Array.of(-1, -1)]])
+  const result = f.finish()
+  pcm.port.onmessage({ data: 'flush' })
+  for (const message of messages) f.frame(message)
+  expect(f.sent.slice(100)).toEqual([Int16Array.of(-32768).buffer, 'finish'])
+  f.server('done', 'ok')
+  expect(await result).toBe('ok')
 })
 
 for (const failure of ['overflow', 'setup timeout', 'error', 'close', 'flush timeout', 'final timeout', 'cancel']) {
@@ -233,7 +249,7 @@ for (const failure of ['overflow', 'setup timeout', 'error', 'close', 'flush tim
   })
 }
 
-function processor(rate: number) {
+function processor(rate: number, options?: AudioWorkletNodeOptions) {
   const messages: unknown[] = []
   class Processor {
     port = {
@@ -244,9 +260,9 @@ function processor(rate: number) {
   type PCM = Processor & { process(inputs: Float32Array[][]): boolean }
   let pcm!: PCM
   new Function('sampleRate', 'AudioWorkletProcessor', 'registerProcessor', voiceWorklet)(
-    rate, Processor, (name: string, Worklet: new () => PCM) => {
+    rate, Processor, (name: string, Worklet: new (options?: AudioWorkletNodeOptions) => PCM) => {
       expect(name).toBe('voice-pcm')
-      pcm = new Worklet()
+      pcm = new Worklet(options)
     },
   )
   return { pcm, messages }
@@ -283,4 +299,11 @@ test('worklet packs clipped PCM16 LE across quanta and flushes the exact tail', 
   expect(new Uint8Array(messages[1] as ArrayBuffer)).toEqual(Uint8Array.of(255, 127, 0, 192, 0, 64))
   expect(messages[2]).toBe('flushed')
   expect(pcm.process([[Float32Array.of(1)]])).toBe(false)
+})
+
+test('approved streaming carries the speech token only in the selected websocket subprotocol', async () => {
+  const f = fixture('review-token')
+  await f.config('realtime')
+  expect(f.urls).toEqual(['/api/voice', 'wss://example.test:9443/api/stt/stream'])
+  expect(f.socket.protocols).toEqual(['ob-speech.review-token'])
 })

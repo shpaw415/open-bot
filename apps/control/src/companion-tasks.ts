@@ -490,7 +490,7 @@ async function dispatch(
     if (held()) return error("question_pending", 409)
     if (
       (map[threadId] && map[threadId].type !== "idle") ||
-      db.threadQueue(user.id, threadId).length
+      db.threadQueueHeadId(user.id, threadId) !== null
     )
       return error("thread_busy", 409)
     const desktop = db.desktop(user.id)!
@@ -656,7 +656,7 @@ export async function companionTasks(
     const occupied = (id: string) =>
       busy(id) ||
       pending.some((t) => t.threadId === id) ||
-      db.threadQueue(userId, id).length > 0
+      db.threadQueueHeadId(userId, id) !== null
     let id = ref?.threadId ?? (selected ? threadId : undefined)
     if (id) {
       if (!(await ordinary(owner, d, id))) return error("thread_not_found", 404)

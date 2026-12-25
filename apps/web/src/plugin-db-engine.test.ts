@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import type { PluginDatabase } from "../../../packages/plugin-kit/src/database"
@@ -139,34 +142,44 @@ describe("plugin database mirror (the browser's copy)", () => {
   })
 
   test("remembers its place in the log and resumes there", async () => {
-    const path = `/tmp/opencode/plugin-mirror-${crypto.randomUUID()}.sqlite3`
-    const server = new PluginDbEngine(sqlite(), spec)
-    const first = new PluginDbMirror(mirrorSql(sqlite(path)))
-    await first.init()
-    await first.ensureSchema(server.schema())
-    server.write("server", "op-1", [
-      { sql: "INSERT INTO notes (id, body) VALUES ('a', 'one')" },
-    ])
-    await first.apply(server.pull(first.cursor, 500).entries)
-    expect(first.cursor).toBe(1)
+    const dir = mkdtempSync(join(tmpdir(), "ob-plugin-mirror-"))
+    const path = join(dir, "mirror.sqlite3")
+    try {
+      using upstream = sqlite()
+      const server = new PluginDbEngine(upstream, spec)
+      {
+        using original = sqlite(path)
+        const first = new PluginDbMirror(mirrorSql(original))
+        await first.init()
+        await first.ensureSchema(server.schema())
+        server.write("server", "op-1", [
+          { sql: "INSERT INTO notes (id, body) VALUES ('a', 'one')" },
+        ])
+        await first.apply(server.pull(first.cursor, 500).entries)
+        expect(first.cursor).toBe(1)
+      }
 
-    const resumed = new PluginDbMirror(mirrorSql(sqlite(path)))
-    expect(await resumed.init()).toBe(1)
-    await resumed.ensureSchema(server.schema())
-    server.write("server", "op-2", [
-      { sql: "INSERT INTO notes (id, body) VALUES ('b', 'two')" },
-    ])
-    const page = server.pull(resumed.cursor, 500)
-    expect(page.entries.map((entry) => entry.opId)).toEqual(["op-2"])
-    await resumed.apply(page.entries)
-    expect(resumed.cursor).toBe(2)
-    // Taking the schema again is harmless.
-    await resumed.ensureSchema(server.schema())
-    expect(
-      (await resumed.query("SELECT id FROM notes ORDER BY id")).map(
-        (row) => row.id,
-      ),
-    ).toEqual(["a", "b"])
+      using reopened = sqlite(path)
+      const resumed = new PluginDbMirror(mirrorSql(reopened))
+      expect(await resumed.init()).toBe(1)
+      await resumed.ensureSchema(server.schema())
+      server.write("server", "op-2", [
+        { sql: "INSERT INTO notes (id, body) VALUES ('b', 'two')" },
+      ])
+      const page = server.pull(resumed.cursor, 500)
+      expect(page.entries.map((entry) => entry.opId)).toEqual(["op-2"])
+      await resumed.apply(page.entries)
+      expect(resumed.cursor).toBe(2)
+      // Taking the schema again is harmless.
+      await resumed.ensureSchema(server.schema())
+      expect(
+        (await resumed.query("SELECT id FROM notes ORDER BY id")).map(
+          (row) => row.id,
+        ),
+      ).toEqual(["a", "b"])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("refuses a write and a log that names what it does not hold", async () => {

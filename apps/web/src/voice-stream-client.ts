@@ -2,6 +2,9 @@ import { voiceWorklet } from './voice-stream-worklet'
 
 const MIN_HOLD_MS = 700
 const SAMPLE_RATE = 24_000
+// Each WebSocket frame triggers a fresh approval check on the host. Batch at
+// the source so we also avoid extra transfers and allocations in the browser.
+const FRAME_MS = 100
 // Allow discovery and transport overhead beyond the server's 10s/15s limits.
 const SETUP_MS = 13_000
 const FINAL_MS = 18_000
@@ -11,6 +14,7 @@ const CAPTURE_SLACK_MS = 100 // scheduling and audio clock jitter
 export function startVoiceStream(
   stream: MediaStream,
   onPartial: (text: string) => void,
+  approval?: string,
 ): { finish(): Promise<string | null>; cancel(): void } {
   const started = performance.now()
   const earliestSend = started + MIN_HOLD_MS
@@ -96,6 +100,7 @@ export function startVoiceStream(
     if (performance.now() - started > CAPTURE_SLACK_MS) return cancel()
     node = new AudioWorkletNode(context, 'voice-pcm', {
       channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 0,
+      processorOptions: { frameSamples: SAMPLE_RATE * FRAME_MS / 1000 },
     })
     node.onprocessorerror = cancel
     node.port.onmessageerror = cancel
@@ -109,7 +114,7 @@ export function startVoiceStream(
         phase = 'flushed'
         stopCapture()
       } else if (data instanceof ArrayBuffer && data.byteLength) {
-        if (!samples && performance.now() - started > CAPTURE_SLACK_MS + 20) return cancel()
+        if (!samples && performance.now() - started > CAPTURE_SLACK_MS + FRAME_MS) return cancel()
         samples += data.byteLength / 2
         // Never discard the start of a sentence to make room for newer PCM.
         bytes += data.byteLength
@@ -128,7 +133,8 @@ export function startVoiceStream(
     if (phase === 'closed') return
     if (sttStreaming !== 'realtime' && sttStreaming !== 'segments') return cancel()
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    socket = new WebSocket(`${protocol}//${location.host}/api/stt/stream`)
+    const url = `${protocol}//${location.host}/api/stt/stream`
+    socket = approval ? new WebSocket(url, ['ob-speech.' + approval]) : new WebSocket(url)
     socket.onerror = socket.onclose = cancel
     socket.onmessage = ({ data }) => {
       if (phase === 'closed') return

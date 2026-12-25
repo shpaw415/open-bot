@@ -8,8 +8,6 @@ import {
 } from "@open-bot/plugin-kit"
 import {
   blockedRelease,
-  getPluginRow,
-  getVersions,
   type PluginRow,
   type VersionRow,
 } from "./db"
@@ -170,17 +168,72 @@ export async function getStackRow(
   return row ?? null
 }
 
-function pickApprovedVersion(
-  row: PluginRow,
-  versions: VersionRow[],
-  pinnedVersion?: string,
-): VersionRow | null {
-  const selected = pinnedVersion ?? row.latest_version
-  const version =
-    !pinnedVersion && isDevVersion(selected)
-      ? versions.find((v) => !isDevVersion(v.version))
-      : versions.find((v) => v.version === selected)
-  return version && !blockedRelease(version) ? version : null
+type MemberListing = Pick<
+  PluginRow,
+  "id" | "name" | "description" | "category" | "status" |
+  "latest_version" | "security_status" | "price_cents"
+>
+type MemberRelease = Pick<
+  VersionRow,
+  "plugin_id" | "version" | "manifest" | "security_status" | "price_cents"
+>
+
+// Stack manifests have at most 20 distinct plugin IDs. Read only the selected
+// releases, keeping the same live checks on publish and on every detail read.
+async function resolveMembers(db: D1Database, refs: PluginStackManifest["plugins"]) {
+  const listings = new Map<string, MemberListing>()
+  const releases = new Map<string, MemberRelease>()
+  if (!refs.length) return { listings, releases }
+
+  const rows = await db
+    .prepare(
+      `SELECT id, name, description, category, status, latest_version, security_status, price_cents
+       FROM plugins WHERE id IN (${refs.map(() => "?").join(",")})`,
+    )
+    .bind(...refs.map((ref) => ref.pluginId))
+    .all<MemberListing>()
+  for (const row of rows.results) listings.set(row.id, row)
+
+  const selected = new Map<string, string>()
+  const fallback: string[] = []
+  for (const ref of refs) {
+    const row = listings.get(ref.pluginId)
+    if (!row) continue
+    if (!ref.version && isDevVersion(row.latest_version)) fallback.push(row.id)
+    else selected.set(row.id, ref.version ?? row.latest_version)
+  }
+  if (fallback.length) {
+    // Preserve the first stable candidate rule. A blocked candidate must
+    // remain unavailable, never silently fall through to another release.
+    const candidates = await db
+      .prepare(
+        `SELECT plugin_id, version FROM plugin_versions
+         WHERE plugin_id IN (${fallback.map(() => "?").join(",")})
+         ORDER BY plugin_id, version`,
+      )
+      .bind(...fallback)
+      .all<Pick<MemberRelease, "plugin_id" | "version">>()
+    for (const { plugin_id, version } of candidates.results) {
+      if (!selected.has(plugin_id) && !isDevVersion(version))
+        selected.set(plugin_id, version)
+    }
+  }
+  if (selected.size) {
+    const pairs = [...selected]
+    const versions = await db
+      .prepare(
+        `WITH requested(id, pin) AS (VALUES ${pairs.map(() => "(?, ?)").join(",")})
+         SELECT v.plugin_id, v.version, v.manifest, v.security_status, v.price_cents
+         FROM requested r JOIN plugin_versions v
+         ON v.plugin_id = r.id AND v.version = r.pin`,
+      )
+      .bind(...pairs.flat())
+      .all<MemberRelease>()
+    for (const version of versions.results) {
+      if (!blockedRelease(version)) releases.set(version.plugin_id, version)
+    }
+  }
+  return { listings, releases }
 }
 
 export type PublishStackResult =
@@ -276,9 +329,10 @@ export async function publishStack(
   let hasPaid = false
   let hasUnreviewed = false
 
+  const { listings, releases } = await resolveMembers(db, stack.plugins)
   for (const [i, ref] of stack.plugins.entries()) {
     const base = `plugins[${i}]`
-    const pluginRow = await getPluginRow(db, ref.pluginId)
+    const pluginRow = listings.get(ref.pluginId)
     if (!pluginRow || pluginRow.status !== "approved") {
       issues.push({
         path: `${base}.pluginId`,
@@ -286,8 +340,7 @@ export async function publishStack(
       })
       continue
     }
-    const versions = await getVersions(db, ref.pluginId)
-    const ver = pickApprovedVersion(pluginRow, versions, ref.version)
+    const ver = releases.get(ref.pluginId)
     if (!ver) {
       issues.push({
         path: `${base}.${ref.version ? "version" : "pluginId"}`,
@@ -621,8 +674,9 @@ export async function getStackDetail(
   if (!manifest) return null
 
   const members: MarketStackMember[] = []
+  const { listings, releases } = await resolveMembers(db, manifest.plugins)
   for (const ref of manifest.plugins) {
-    const pRow = await getPluginRow(db, ref.pluginId)
+    const pRow = listings.get(ref.pluginId)
     if (!pRow) {
       members.push({
         pluginId: ref.pluginId,
@@ -640,8 +694,7 @@ export async function getStackDetail(
       })
       continue
     }
-    const pVersions = await getVersions(db, ref.pluginId)
-    const ver = pickApprovedVersion(pRow, pVersions, ref.version)
+    const ver = releases.get(ref.pluginId)
     const sec = ver?.security_status ?? pRow.security_status ?? null
     const available =
       pRow.status === "approved" &&

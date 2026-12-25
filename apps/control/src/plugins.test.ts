@@ -16,15 +16,24 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { User } from "@open-bot/db"
+import type { InstalledPlugin, User } from "@open-bot/db"
 import { type Db, emptyAppliedLog, openDatabase } from "@open-bot/db"
 import {
   type FetchLike,
+  PLUGIN_API_VERSION,
   type PluginManifest,
+  type PluginPersona,
+  validatePluginManifest,
   sha256Hex,
 } from "@open-bot/plugin-kit"
 import * as dockerModule from "./docker"
 import { httpErrorResponse, RetryableError } from "./http-error"
+import {
+  applyPersonaScope,
+  listPersonas,
+  personaSystemLine,
+  resolvePersona,
+} from "./personas"
 import * as pluginArtifactModule from "./plugin-artifact"
 import * as pluginLocal from "./plugin-local"
 import * as pluginPages from "./plugin-pages"
@@ -1176,6 +1185,449 @@ describe("plugins router", () => {
     ).toBe(400)
   })
 
+  describe("local plugin persona upgrades", () => {
+    const restricted = {
+      name: "Forecaster",
+      instruction: "Explain the forecast.",
+      skills: ["weather"],
+      mcp: [],
+    }
+    const unrestricted = {
+      name: "forecaster",
+      instruction: "New instructions.",
+    }
+
+    function install(
+      version: string,
+      personas: PluginPersona[],
+      id = manifest.id,
+      skills?: PluginManifest["skills"],
+    ) {
+      const result = validatePluginManifest({
+        ...manifest,
+        id,
+        version,
+        personas,
+        skills,
+      })
+      if (!result.ok) throw new Error(JSON.stringify(result.issues))
+      return applyPluginInstall(
+        db,
+        user(),
+        {
+          id,
+          version,
+          status: "approved",
+          manifest: result.manifest,
+          readme: null,
+          downloads: 0,
+        },
+        {
+          source: "local",
+          localPath: `/plugins/${id}`,
+          files: [],
+          guide: null,
+        },
+      )
+    }
+
+    function onlyPersonaId(row: InstalledPlugin) {
+      const [id] = row.applied.personaIds
+      if (!id || row.applied.personaIds.length !== 1)
+        throw new Error("Expected exactly one installed persona")
+      return id
+    }
+
+    function roster(id: string) {
+      return listPersonas(db, "a").find((persona) => persona.id === id)
+    }
+
+    const radar = {
+      name: "radar",
+      description: "Read the latest radar.",
+      body: "# Radar\nCheck for rain.",
+    }
+    const updated = {
+      name: "forecaster",
+      instruction: "Check radar before answering.",
+      skills: [radar.name],
+    }
+
+    function setupSkills() {
+      db.ensureDesktop({
+        userId: "a",
+        llmToken: "tok",
+        opencodePassword: "pw",
+        vikingKey: "vk",
+        selectedProvider: null,
+        selectedModel: null,
+        thinkingEffort: null,
+        lastActiveAt: 1,
+      })
+      const fake = fakeVikingSkills([])
+      fakeSkills = fake.client
+      return fake
+    }
+
+    test("one local upgrade delivers a new skill and the matching instruction without warnings", async () => {
+      const id = onlyPersonaId(await install("1.0.0", [restricted]))
+      db.updatePersona(id, "a", { skillsExtra: ["charts"], mcpNone: true })
+      const path = "/home/agent/plugins/weather-pro"
+      const next = validatePluginManifest({
+        ...manifest,
+        version: "2.0.0",
+        skills: [radar],
+        personas: [updated],
+      })
+      if (!next.ok) throw Error(JSON.stringify(next.issues))
+      const { saves } = setupSkills()
+      const phase = spyOn(dockerModule, "desktopPhase").mockResolvedValue(
+        "running",
+      )
+      const loaded = spyOn(
+        pluginLocal,
+        "readLocalPluginManifest",
+      ).mockResolvedValue({
+        path,
+        manifest: next.manifest,
+        readme: null,
+      })
+      const files = spyOn(
+        pluginLocal,
+        "readLocalPluginFiles",
+      ).mockResolvedValue([])
+      const guide = spyOn(
+        pluginLocal,
+        "readLocalPluginConfigGuide",
+      ).mockResolvedValue(null)
+      const mirror = spyOn(
+        dockerModule,
+        "writeVikingSkillFile",
+      ).mockResolvedValue(true)
+      try {
+        const operationId = "upgrade-with-persona-478"
+        const start = route("/api/plugins/install", "POST", {
+          path,
+          confirm: true,
+          operationId,
+        })
+        const response = await handlePlugins(
+          start.req,
+          start.url,
+          db,
+          user(),
+          hub,
+        )
+        expect(response?.status).toBe(202)
+        const get = async (path: string) => {
+          const { req, url } = route(path)
+          const res = await handlePlugins(req, url, db, user(), hub)
+          if (!res?.ok) throw Error("Failed GET " + path)
+          return res.json()
+        }
+        const status = () => get(`/api/plugins/install-status/${operationId}`)
+        let receipt = await status()
+        for (let i = 0; i < 200 && receipt.operation.state === "running"; i++) {
+          await Bun.sleep(10)
+          receipt = await status()
+        }
+        expect(receipt.operation.state).toBe("completed")
+        expect(saves).toEqual([
+          { name: radar.name, description: radar.description },
+        ])
+        expect(mirror).toHaveBeenCalledWith(
+          "a",
+          radar.name,
+          expect.stringContaining(radar.body),
+        )
+        expect(receipt.plugin).toMatchObject({ version: "2.0.0", warnings: [] })
+        const listed = await get("/api/plugins/installed?preview=1")
+        expect(listed.plugins[0]).toMatchObject({
+          pluginId: manifest.id,
+          warnings: [],
+        })
+        expect(db.installedPlugin("a", manifest.id)?.applied.skills).toEqual([
+          radar.name,
+        ])
+        expect(roster(id)).toMatchObject({
+          instruction: updated.instruction,
+          skills: [radar.name],
+          skillsEffective: [radar.name, "charts"],
+          mcpNone: true,
+        })
+        const line = await personaSystemLine(
+          db,
+          "a",
+          resolvePersona(db, "a", id),
+        )
+        expect(line).toContain(updated.instruction)
+        expect(line).toContain('skills="radar charts"')
+      } finally {
+        fakeSkills = null
+        phase.mockRestore()
+        loaded.mockRestore()
+        files.mockRestore()
+        guide.mockRestore()
+        mirror.mockRestore()
+      }
+    })
+
+    test("same-manifest references do not hide real unknown names or failed skill saves", async () => {
+      const { client } = setupSkills()
+      client.save = async () => {
+        throw new Error("quota reached")
+      }
+      try {
+        const row = await install(
+          "1.0.0",
+          [{ ...updated, skills: ["radar", "missing"] }],
+          manifest.id,
+          [radar],
+        )
+        expect(row.applied.skills).toEqual([])
+        expect(row.applied.warnings).toEqual([
+          'persona "forecaster" allows unknown skill "missing"',
+          expect.stringContaining(
+            "plugin skill radar could not be synced to OpenViking: quota reached",
+          ),
+        ])
+      } finally {
+        fakeSkills = null
+      }
+    })
+
+    test("user instructions survive upgrades while plugin scopes follow the manifest", async () => {
+      const id = onlyPersonaId(await install("1.0.0", [restricted]))
+      db.updatePersona(id, "a", { instruction: "My wording." })
+      await install("2.0.0", [updated])
+      await install("3.0.0", [unrestricted])
+      expect(roster(id)).toMatchObject({
+        instruction: "My wording.",
+        skills: null,
+        mcp: null,
+      })
+    })
+
+    test("missing or ambiguous previous instruction defaults are preserved", async () => {
+      const id = onlyPersonaId(await install("1.0.0", [restricted]))
+      for (const personas of [[], [restricted, unrestricted]]) {
+        db.updateInstalledPlugin("a", manifest.id, {
+          version: "1.0.0",
+          manifest: JSON.stringify({ ...manifest, personas }),
+          readme: null,
+        })
+        await install("2.0.0", [updated])
+        expect(roster(id)).toMatchObject({
+          instruction: restricted.instruction,
+          skills: updated.skills,
+        })
+      }
+    })
+
+    test("omitted bases restore all on upgrade and stay cleared across disable/enable", async () => {
+      const first = await install("1.0.0", [restricted])
+      const id = onlyPersonaId(first)
+      expect(roster(id)).toMatchObject({
+        skillsEffective: ["weather"],
+        mcpEffective: [],
+      })
+      const extras = { skillsExtra: ["charts"], mcpExtra: ["files"] }
+      db.updatePersona(id, "a", extras)
+
+      const upgraded = await install("2.0.0", [unrestricted])
+      expect(upgraded.applied.personaIds).toEqual([id])
+      const expected = {
+        ...extras,
+        instruction: unrestricted.instruction,
+        plugin: { id: manifest.id },
+        skills: null,
+        skillsEffective: null,
+        mcp: null,
+        mcpEffective: null,
+      }
+      expect(roster(id)).toMatchObject(expected)
+      const disabled = await setPluginEnabled(db, user(), upgraded, false)
+      await setPluginEnabled(db, user(), disabled, true)
+      expect(roster(id)).toMatchObject(expected)
+
+      await install("3.0.0", [{ ...restricted, skills: ["climate"] }])
+      expect(roster(id)).toMatchObject({
+        skills: ["climate"],
+        skillsEffective: ["climate", "charts"],
+        mcp: [],
+        mcpEffective: ["files"],
+      })
+    })
+
+    test("a bound session clears only persisted persona rules after the upgrade", async () => {
+      const first = await install("1.0.0", [restricted])
+      const id = onlyPersonaId(first)
+      db.setThreadPersona("a", "ses_1", id)
+      const apply = () =>
+        applyPersonaScope(
+          db,
+          "a",
+          "http://opencode",
+          {},
+          "ses_1",
+          resolvePersona(db, "a", id),
+        )
+      let permission: unknown = null
+      const patches: unknown[] = []
+      const request = async (_: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PATCH") {
+          permission = JSON.parse(String(init.body)).permission
+          patches.push(permission)
+        }
+        return Response.json({ permission })
+      }
+      const session = spyOn(globalThis, "fetch").mockImplementation(
+        request as typeof fetch,
+      )
+      try {
+        await apply()
+        expect(permission).toContainEqual({
+          permission: "skill",
+          pattern: "*",
+          action: "deny",
+        })
+        const old = permission as unknown[]
+        await install("2.0.0", [unrestricted])
+        await apply()
+        expect(permission).toBeNull()
+        await apply()
+        permission = []
+        await apply()
+        permission = [
+          ...old,
+          { permission: "bash", pattern: "*", action: "deny" },
+        ]
+        await apply()
+        permission = undefined
+        await apply()
+        permission = old
+        const sandbox = spyOn(db, "sandboxBySession").mockReturnValue(
+          {} as NonNullable<ReturnType<Db["sandboxBySession"]>>,
+        )
+        try {
+          await apply()
+        } finally {
+          sandbox.mockRestore()
+        }
+        db.clearThreadPersona("a", "ses_1")
+        await apply()
+        expect(patches).toEqual([old, null])
+      } finally {
+        session.mockRestore()
+      }
+    })
+
+    test("reinstall repairs a stale owned row even with an older same-name persona", async () => {
+      const first = await install("2.0.0", [unrestricted])
+      const id = onlyPersonaId(first)
+      db.updatePersona(id, "a", { skills: ["weather"], mcp: [] })
+      db.createPersona({
+        ...restricted,
+        id: "personal",
+        userId: "a",
+        createdAt: 1,
+        skillsExtra: null,
+        mcpExtra: null,
+        skillsNone: false,
+        mcpNone: false,
+      })
+      const next = await install("2.0.0", [unrestricted])
+      expect(next.applied.personaIds).toEqual([id])
+      expect(roster(id)).toMatchObject({
+        skillsEffective: null,
+        mcpEffective: null,
+      })
+      expect(roster("personal")).toMatchObject({ skills: ["weather"], mcp: [] })
+    })
+
+    test("syncs each base independently while both user blocks stay in force", async () => {
+      const first = await install("1.0.0", [restricted])
+      const id = onlyPersonaId(first)
+      const overrides = {
+        skillsNone: true,
+        mcpNone: true,
+        skillsExtra: ["charts"],
+        mcpExtra: ["files"],
+      }
+      db.updatePersona(id, "a", overrides)
+      const blocked = { ...overrides, skillsEffective: [], mcpEffective: [] }
+      await install("2.0.0", [{ ...unrestricted, mcp: ["maps"] }])
+      expect(roster(id)).toMatchObject({
+        ...blocked,
+        skills: null,
+        mcp: ["maps"],
+      })
+      await install("3.0.0", [{ ...unrestricted, skills: ["weather"] }])
+      expect(roster(id)).toMatchObject({
+        ...blocked,
+        skills: ["weather"],
+        mcp: null,
+      })
+    })
+
+    test("a matching name alone never grants ownership, even on repeated installs", async () => {
+      db.createPersona({
+        ...restricted,
+        id: "personal",
+        userId: "a",
+        createdAt: 1,
+        skillsExtra: null,
+        mcpExtra: null,
+        skillsNone: false,
+        mcpNone: false,
+      })
+      const original = db.personas("a")
+      await install("1.0.0", [restricted])
+      const next = await install("2.0.0", [unrestricted])
+      expect(next.applied.personaIds).toEqual([])
+      await applyPluginUninstall(db, user(), next)
+      expect(db.personas("a")).toEqual(original)
+    })
+
+    test("discards legacy claims on another plugin's or Team Pack's persona", async () => {
+      const other = await install("1.0.0", [restricted], "other-pro")
+      const pack = { ...restricted, name: "Team" }
+      const first = await install("1.0.0", [pack])
+      const packId = onlyPersonaId(first)
+      db.setSetting(`pack_owner:a:${packId}`, "Team Pack")
+      db.setInstalledPluginApplied("a", manifest.id, {
+        ...first.applied,
+        personaIds: [packId, ...other.applied.personaIds],
+      })
+      const original = db.personas("a")
+      const next = await install("2.0.0", [
+        unrestricted,
+        { ...unrestricted, name: pack.name },
+      ])
+      expect(next.applied.personaIds).toEqual([])
+      expect(db.personas("a")).toEqual(original)
+    })
+
+    test("failed recording rolls back both scope changes and new personas", async () => {
+      await install("1.0.0", [restricted])
+      const original = db.personas("a")
+      const record = spyOn(db, "setInstalledPluginApplied").mockImplementation(
+        () => {
+          throw new Error("recording failed")
+        },
+      )
+      try {
+        await expect(
+          install("2.0.0", [unrestricted, { ...restricted, name: "New" }]),
+        ).rejects.toThrow("recording failed")
+      } finally {
+        record.mockRestore()
+      }
+      expect(db.installedPlugin("a", manifest.id)?.version).toBe("1.0.0")
+      expect(db.personas("a")).toEqual(original)
+    })
+  })
+
   test("install prunes settings the new manifest no longer declares", async () => {
     db.setPluginSetting("a", "weather-pro", "units", "imperial")
     db.setPluginSetting("a", "weather-pro", "legacy", "junk")
@@ -1876,15 +2328,21 @@ describe("plugin remove/reinstall orphans", () => {
   })
 
   test("incompatible marketplace and local installs stop before the first apply phase", async () => {
+    const [major, minor, patch] = PLUGIN_API_VERSION.split(".")
+    const next = `${major}.${minor}.${Number(patch) + 1}`
     for (const source of ["marketplace", "local"] as const) {
       const entry = skillEntry()
-      entry.manifest.compatibility = { minApiVersion: "1.4.1" }
+      entry.manifest.compatibility = { minApiVersion: next }
       const phases: string[] = []
-      await expect(applyPluginInstall(db, user(), entry, {
-        source,
-        localPath: "/home/agent/plugins-create/weather-pro",
-        progress: (phase) => phases.push(phase),
-      })).rejects.toThrow(/1\.4\.1.*1\.4\.0/)
+      await expect(
+        applyPluginInstall(db, user(), entry, {
+          source,
+          localPath: "/home/agent/plugins-create/weather-pro",
+          progress: (phase) => phases.push(phase),
+        }),
+      ).rejects.toThrow(
+        `${next} or newer; this host supports ${PLUGIN_API_VERSION}`,
+      )
       expect(phases).toEqual([])
       expect(db.installedPlugins("a")).toHaveLength(0)
     }

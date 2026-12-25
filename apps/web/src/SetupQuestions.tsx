@@ -1,3 +1,4 @@
+import { coordinatedCapture } from "./dashboard-microphone"
 import { DefaultTheme, ThemeProvider } from "@shpaw415/mui-lite/theme"
 import {
   type ReactNode,
@@ -23,6 +24,7 @@ import { resetTeamModeCache, useTeamMode } from "./team"
 import { VideoProvider } from "./VideoProvider"
 import { VikingModels } from "./VikingModels"
 import { VoiceProvider } from "./VoiceProvider"
+import { WebSearchProvider } from "./WebSearchProvider"
 
 export type Model = { providerID: string; modelID: string }
 export type VoiceMode = "laya" | "browser" | "off"
@@ -760,13 +762,19 @@ export function SetupQuestions(props: Props) {
               "keys",
               t("Coffre de clés", "Key vault"),
               () => toggle("keys"),
-              !!open,
+              open === "keys",
+            )}
+            {choose(
+              "search",
+              t("Recherche Web", "Web search"),
+              () => toggle("search"),
+              open === "search",
             )}
             {proceed}
           </div>
           {open && (
             <Sheet>
-              <KeyVault isAdmin={props.admin} />
+              {open === "search" ? <WebSearchProvider fr={lang === "fr"} /> : <KeyVault isAdmin={props.admin} />}
             </Sheet>
           )}
         </>
@@ -875,7 +883,7 @@ export function SetupHelp({
         setProcessing(false)
         return
       }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await coordinatedCapture({ audio: true })
       const release = () => {
         for (const track of stream.getTracks()) track.stop()
       }

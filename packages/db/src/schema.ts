@@ -141,6 +141,7 @@ export const desktops = sqliteTable("desktops", {
   ttsModel: text("tts_model"),
   ttsVoice: text("tts_voice"),
   voiceLanguage: text("voice_language"),
+  sttLanguage: text("stt_language"),
   watchdogEnabled: integer("watchdog_enabled", { mode: "boolean" })
     .notNull()
     .default(true),
@@ -297,7 +298,10 @@ export const threadTitles = sqliteTable(
     author: text("author", { enum: ["ob", "user"] }).notNull(),
     createdAt: integer("created_at").notNull(),
   },
-  (table) => [primaryKey({ columns: [table.userId, table.sessionId] })],
+  (table) => [
+    primaryKey({ columns: [table.userId, table.sessionId] }),
+    index("titles_recent").on(table.userId, table.createdAt),
+  ],
 )
 
 // Per-thread model + reasoning-effort choice made at thread creation
@@ -419,6 +423,18 @@ export const threadQueue = sqliteTable(
     index("thread_queue_session").on(table.userId, table.sessionId, table.seq),
   ],
 )
+
+// One active batch or recent receipt per account. The phase applies to
+// ids[done] and separates an uncertain DELETE from confirmed local cleanup.
+export const threadDeletions = sqliteTable("thread_deletions", {
+  userId: text("user_id").primaryKey(),
+  id: text("id").notNull(),
+  ids: text("ids", { mode: "json" }).$type<string[]>().notNull(),
+  done: integer("done").notNull(),
+  failed: text("failed", { mode: "json" }).$type<string[]>().notNull(),
+  phase: text("phase", { enum: ["queued", "deleting", "cleanup"] }).notNull(),
+  expiresAt: integer("expires_at"),
+})
 
 export const threadDirs = sqliteTable(
   "thread_dirs",
@@ -576,6 +592,7 @@ export const delegationWatches = sqliteTable(
     pending: integer("pending", { mode: "boolean" }).notNull().default(false),
   },
   (table) => [
+    index("delegation_watches_recovery").on(table.wokenAt, table.pending, table.userId),
     index("delegation_watches_user_subject").on(
       table.userId,
       table.subjectSessionId,
@@ -653,6 +670,10 @@ export const cronJobs = sqliteTable(
     createdAt: integer("created_at").notNull(),
     lastRunAt: integer("last_run_at"),
     nextRunAt: integer("next_run_at"),
+    // Scheduler-only. The last claimed due time survives completion. The
+    // dispatch ID stays set until the handler returns or recovery flags it.
+    claimedDueAt: integer("claimed_due_at"),
+    dispatchId: text("dispatch_id"),
     runCount: integer("run_count").notNull().default(0),
     lastError: text("last_error"),
     providerId: text("provider_id"),
@@ -820,6 +841,7 @@ export const agentQuestions = sqliteTable(
   },
   (t) => [
     index("questions_inbox").on(t.userId, t.state),
+    index("questions_delivery").on(t.source, t.state, t.expiresAt),
     uniqueIndex("questions_turn").on(t.source, t.runId, t.messageId),
   ],
 )
@@ -861,6 +883,7 @@ export const installedPlugins = sqliteTable(
   },
   (table) => [
     index("installed_plugins_user").on(table.userId),
+    index("installed_plugins_enabled_user").on(table.enabled, table.userId),
     uniqueIndex("installed_plugins_user_plugin").on(
       table.userId,
       table.pluginId,
@@ -1362,4 +1385,114 @@ export const chatRendererFiles = sqliteTable(
     content: text("content").notNull(),
   },
   (table) => [primaryKey({ columns: [table.installId, table.source] })],
+)
+
+// Infrastructure identifiers are opaque. These rows confer no authority to
+// connect to a node, launch an image or attach storage.
+export const placementNodes = sqliteTable("placement_nodes", {
+  id: text("id").primaryKey(),
+  region: text("region").notNull(),
+  kinds: text("kinds", { mode: "json" }).$type<string[]>().notNull(),
+  cpuMillis: integer("cpu_millis").notNull(),
+  memoryMiB: integer("memory_mib").notNull(),
+  diskMiB: integer("disk_mib").notNull(),
+  volumeSlots: integer("volume_slots").notNull(),
+  draining: integer("draining", { mode: "boolean" }).notNull().default(false),
+})
+
+export const placementQuotas = sqliteTable("placement_quotas", {
+  kind: text("kind").primaryKey(),
+  total: integer("total").notNull(),
+  perOwner: integer("per_owner").notNull(),
+})
+
+// Host-local Team projects are shared mounts, never exclusive desktop volumes.
+export type TeamDesktopStorage = {
+  home: string
+  usrLocal: string
+  personalMemory: string | null
+  memoryMode: "personal" | "managed" | "external"
+  projects: { projectId: string; volume: string; readOnly: boolean }[]
+}
+
+export const placements = sqliteTable(
+  "placements",
+  {
+    generation: text("generation").primaryKey(),
+    node: text("node")
+      .notNull()
+      .references(() => placementNodes.id),
+    kind: text("kind").notNull(),
+    workload: text("workload").notNull(),
+    owner: text("owner").notNull(),
+    cpuMillis: integer("cpu_millis").notNull(),
+    memoryMiB: integer("memory_mib").notNull(),
+    diskMiB: integer("disk_mib").notNull(),
+    volumes: text("volumes", { mode: "json" }).$type<string[]>().notNull(),
+    region: text("region").notNull(),
+    teamStorage: text("team_storage", { mode: "json" }).$type<TeamDesktopStorage>(),
+    pinnedNode: text("pinned_node"),
+    revision: integer("revision").notNull().default(0),
+    desired: text("desired", {
+      enum: ["running", "sleeping", "stopped"],
+    }).notNull(),
+    observed: text("observed", {
+      enum: [
+        "pending",
+        "running",
+        "partial",
+        "inactive",
+        "sleeping",
+        "stopped",
+        "removed",
+      ],
+    }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("placements_active")
+      .on(t.kind, t.workload)
+      .where(sql`${t.observed} <> 'removed'`),
+  ],
+)
+
+// A pending move holds capacity on the destination. Only the original
+// placement owns the workload, quota and volume IDs until commit.
+export const desktopMoves = sqliteTable(
+  "desktop_moves",
+  {
+    generation: text("generation").primaryKey(),
+    source: text("source").notNull().references(() => placements.generation),
+    node: text("node").notNull(),
+    revision: integer("revision").notNull(),
+    owner: text("owner").notNull(),
+    destination: text("destination").notNull().references(() => placementNodes.id),
+    home: text("home").notNull(),
+    usrLocal: text("usr_local").notNull(),
+    personalMemory: text("personal_memory"),
+    state: text("state", { enum: ["reserved", "committed", "cancelled"] }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("desktop_moves_reserved").on(t.source).where(sql`${t.state} = 'reserved'`),
+  ],
+)
+
+// One outstanding provider lifecycle in the initial scaling pilot. Retain
+// completed operations to reject reuse of a provider ID or placement node.
+export const scalingNodes = sqliteTable(
+  "scaling_nodes",
+  {
+    node: text("node").primaryKey(),
+    policy: text("policy").notNull(),
+    machine: text("machine").unique(),
+    phase: text("phase", {
+      enum: ["starting", "ready", "draining", "deleting", "removed"],
+    }).notNull(),
+    slot: integer("slot").notNull().default(1),
+  },
+  (t) => [
+    check("scaling_single_slot", sql`${t.slot} = 1`),
+    uniqueIndex("scaling_in_progress")
+      .on(t.slot)
+      .where(sql`${t.phase} <> 'removed'`),
+  ],
 )

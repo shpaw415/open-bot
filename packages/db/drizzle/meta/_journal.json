@@ -407,6 +407,69 @@
       "when": 1797832453797,
       "tag": "0057_worker_room_versions",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1797991888456,
+      "tag": "0058_instance_placement",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "6",
+      "when": 1797992050287,
+      "tag": "0059_speech_languages",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "6",
+      "when": 1798032158060,
+      "tag": "0060_desktop_sleep",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "6",
+      "when": 1798046063102,
+      "tag": "0061_desktop_moves",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "6",
+      "when": 1798058303464,
+      "tag": "0062_team_desktop_storage",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "6",
+      "when": 1798060476165,
+      "tag": "0063_cron_occurrences",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "6",
+      "when": 1798067748933,
+      "tag": "0064_thread_deletions",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "6",
+      "when": 1798069751648,
+      "tag": "0065_scaling_nodes",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "6",
+      "when": 1798128238565,
+      "tag": "0066_maintenance_indexes",
+      "breakpoints": true
     }
   ]
 }

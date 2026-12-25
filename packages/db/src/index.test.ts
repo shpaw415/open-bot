@@ -1,8 +1,15 @@
 import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import journal from "../drizzle/meta/_journal.json"
 import {
   type CronJob,
   DEFAULT_AGENT_STEP_CAP,
@@ -13,6 +20,7 @@ import {
   validDiskGb,
   validMemoryMb,
 } from "./index"
+import { applyMigrations } from "./migrate"
 
 describe("desktop limit validators", () => {
   test("cpu caps accept 0.5 cores and up", () => {
@@ -111,6 +119,86 @@ function user(
 }
 
 describe("drizzle migrations", () => {
+  test("0059 through 0063 preserve speech, placement and due automations across upgrade", () => {
+    // Build the actual 0058 schema. Later migrations must run exactly once.
+    const dir = mkdtempSync(join(tmpdir(), "ob-speech-"))
+    const path = join(dir, "bot.sqlite")
+    try {
+      const entries = journal.entries.filter(({ idx }) => idx <= 58)
+      mkdirSync(join(dir, "meta"))
+      writeFileSync(
+        join(dir, "meta/_journal.json"),
+        JSON.stringify({ entries }),
+      )
+      for (const { tag } of entries)
+        symlinkSync(
+          join(import.meta.dir, "../drizzle", `${tag}.sql`),
+          join(dir, `${tag}.sql`),
+        )
+      const old = new Database(path)
+      try {
+        applyMigrations(old, dir)
+        old.exec(`
+          INSERT INTO users (id,email,password_hash,role,created_at)
+            VALUES ('a','a@localhost','hash','user',1);
+          INSERT INTO desktops (user_id,llm_token,opencode_password,viking_key,last_active_at,voice_language,tts_voice)
+            VALUES ('a','tok','p','v',1,'fr-CA','nova');
+          INSERT INTO cron_jobs (id,user_id,name,message,kind,created_at,next_run_at)
+            VALUES ('existing','a','reminder','hello','at',100,200);
+          INSERT INTO placement_nodes VALUES ('node','east','["desktop"]',4000,8192,10000,4,0);
+          INSERT INTO placements VALUES ('g','node','desktop','a','a',2000,1024,500,'["home","local"]','east','node','running','running');
+        `)
+      } finally {
+        old.close()
+      }
+      const upgraded = openDatabase(path)
+      const prior = {
+        ...upgraded.getVoiceConfig("missing"),
+        language: "fr-CA",
+        ttsVoice: "nova",
+      }
+      try {
+        const [due] = upgraded.dueCronJobs(200)
+        expect(due?.id).toBe("existing")
+        expect(upgraded.claimCronOccurrence(due, 200, null)).toBeString()
+        expect(upgraded.placement.pendingMoves()).toEqual([])
+        expect(upgraded.placement.activeByGeneration("g")).toMatchObject({
+          teamStorage: null,
+          revision: 0,
+          desired: "running",
+          observed: "running",
+          volumes: ["home", "local"],
+        })
+        expect(upgraded.getVoiceConfig("a")).toEqual(prior)
+        upgraded.setVoiceLanguages("a", {
+          language: "fr-CA",
+          sttLanguage: "es",
+        })
+      } finally {
+        upgraded.close()
+      }
+      const reopened = openDatabase(path)
+      try {
+        expect(reopened.dueCronJobs(201)).toEqual([])
+        expect(reopened.recoverCronDispatches()).toBe(1)
+        expect(reopened.cronJobById("existing", "a")?.lastError).toContain(
+          "interrupted",
+        )
+        expect(reopened.getVoiceConfig("a")).toEqual({
+          ...prior,
+          sttLanguage: "es",
+        })
+        reopened.clearVoiceConfig("a")
+        expect(reopened.getVoiceConfig("a").language).toBe("")
+        expect(reopened.getVoiceConfig("a").sttLanguage).toBeUndefined()
+      } finally {
+        reopened.close()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("opens a pre-drizzle database without recreating tables", () => {
     const path = join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite")
     const sqlite = new Database(path)
@@ -666,6 +754,81 @@ describe("cron store", () => {
     }
   }
 
+  test("only one sweep owns a due occurrence and only its receipt closes it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ob-claims-"))
+    const path = join(dir, "control.sqlite")
+    const first = openDatabase(path)
+    const second = openDatabase(path)
+    try {
+      const job = cron({ id: "task", userId: "alice" })
+      first.createCronJob(job)
+      const [snapshot] = second.dueCronJobs(2000)
+      expect(first.claimCronOccurrence(job, 1999, 3000)).toBeNull()
+      expect(first.claimCronOccurrence(job, 2000, 2000)).toBeNull()
+      expect(
+        first.claimCronOccurrence({ ...job, userId: "bob" }, 2000, 3000),
+      ).toBeNull()
+      const claim = first.claimCronOccurrence(job, 2000, 3000)
+      if (!claim) throw Error("Unclaimed due job")
+      expect(second.ownsCronDispatch(job, claim, 3000)).toBe(true)
+      expect(second.ownsCronDispatch(job, "wrong", 3000)).toBe(false)
+      expect(second.ownsCronDispatch(job, null, 3000)).toBe(false)
+      expect(second.ownsDeferredPost(job, claim)).toBe(false)
+      expect(second.claimCronOccurrence(snapshot, 2000, 3000)).toBeNull()
+      expect(second.dueCronJobs(3000)).toEqual([])
+      second.finishCronDispatch(job, "wrong")
+      second.finishCronDispatch({ ...job, userId: "bob" }, claim)
+      expect(first.dueCronJobs(3000)).toEqual([])
+      first.finishCronDispatch(job, claim)
+      expect(first.ownsCronDispatch(job, claim, 3000)).toBe(false)
+      const [next] = second.dueCronJobs(3000)
+      expect(next).toEqual({ ...snapshot, nextRunAt: 3000 })
+      const nextId = second.claimCronOccurrence(next, 3000, 4000)
+      if (!nextId) throw Error("Unclaimed next run")
+      first.finishCronDispatch(job, claim)
+      expect(first.dueCronJobs(4000)).toEqual([])
+      second.finishCronDispatch(next, nextId)
+      expect(first.recoverCronDispatches()).toBe(0)
+      expect(first.dueCronJobs(4000)).toHaveLength(1)
+    } finally {
+      first.close()
+      second.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("stale sweeps cannot undo edits, cancellation or a newer retry", () => {
+    const db = openDatabase(":memory:")
+    try {
+      const job = cron({ id: "edit", userId: "alice" })
+      db.createCronJob(job)
+      db.updateCronJob(job.id, job.userId, { message: "changed" })
+      expect(db.claimCronOccurrence(job, 2000, 3000)).toBeNull()
+      const [edited] = db.dueCronJobs(2000)
+      db.updateCronJob(job.id, job.userId, { enabled: false })
+      expect(db.claimCronOccurrence(edited, 2000, 3000)).toBeNull()
+      db.updateCronJob(job.id, job.userId, { enabled: true })
+      const id = db.claimCronOccurrence(edited, 2000, 3000)
+      if (!id) throw Error("Unclaimed edited job")
+      expect(db.ownsCronDispatch(job, id, 3000)).toBe(false)
+      expect(db.ownsCronDispatch(edited, id, 3000)).toBe(true)
+      db.setCronNextRun(job.id, 3500)
+      expect(db.ownsCronDispatch(edited, id, 3000)).toBe(false)
+      db.finishCronDispatch(edited, id, true)
+      expect(db.dueCronJobs(3499)).toEqual([])
+      expect(db.dueCronJobs(3500)[0]).toMatchObject({
+        message: "changed",
+        lastError: expect.stringContaining("interrupted"),
+      })
+      db.setCronNextRun(job.id, 2000)
+      expect(db.dueCronJobs(3500)).toHaveLength(1)
+      db.deleteCronJob(job.id, job.userId)
+      expect(db.claimCronOccurrence(edited, 2000, 3000)).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
+
   test("creates, lists, updates, and deletes jobs per user", () => {
     const db = openDatabase(
       join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),
@@ -941,11 +1104,26 @@ describe("cron store", () => {
 
     // Replacing or deleting a member clears its slot and nothing else.
     db.createCronJob(post("p2", "a", 9000))
-    db.createCronJob(cron({ id: "keep", userId: "a" }))
-    expect(db.deleteCronJobsForTarget("a", "ses_x")).toBe(1)
+    db.createCronJob({
+      ...post("older", "a", 9500),
+      createdAt: 900,
+      enabled: false,
+      nextRunAt: null,
+    })
+    db.createCronJob({ ...post("other", "a", 9000), targetSessionId: "ses_y" })
+    db.createCronJob({ ...post("keep", "a", 9000), runKind: "prompt" })
+    db.createCronJob(post("theirs", "b", 9000))
+    expect(db.postJobsForTarget("a", "ses_x").map((job) => job.id)).toEqual([
+      "older",
+      "p2",
+    ])
+    expect(db.postJobsForTarget("", "ses_x")).toEqual([])
+    expect(db.deleteCronJobsForTarget("a", "ses_x")).toBe(2)
     expect(db.postJobsForTarget("a", "ses_x")).toEqual([])
     expect(db.cronJobById("keep", "a")).not.toBeNull()
-    expect(db.deleteCronJobsForTarget("b", "ses_x")).toBe(0)
+    expect(db.postJobsForTarget("a", "ses_y")).toHaveLength(1)
+    expect(db.postJobsForTarget("b", "ses_x")).toHaveLength(1)
+    expect(db.deleteCronJobsForTarget("b", "ses_y")).toBe(0)
   })
 
   test("maps llm tokens to user ids and cleans up on delete", () => {
@@ -1661,6 +1839,45 @@ describe("plugin store", () => {
 })
 
 describe("thread message queue", () => {
+  test("an acknowledgement removes only the submitted version, even after promotion", () => {
+    const db = openDatabase(":memory:")
+    try {
+      const message = {
+        id: "first",
+        userId: "u",
+        sessionId: "s",
+        text: "first",
+        files: "[]",
+        createdAt: 1,
+      }
+      const first = db.enqueueThreadMessage(message)
+      db.enqueueThreadMessage({ ...message, id: "second", text: "second" })
+      db.enqueueThreadMessage({
+        ...message,
+        id: "notice",
+        meta: '{"kind":"notice"}',
+      })
+      expect(db.threadQueueHeadId("other", "s")).toBeNull()
+      expect(db.threadQueueAdmission("u", "other").size).toBe(0)
+      expect(db.threadQueueAdmission("u", "s")).toMatchObject({
+        size: 2,
+        tail: { id: "second" },
+      })
+      expect(
+        db.threadQueue("u", "s", { internalOnly: true }).map((row) => row.id),
+      ).toEqual(["notice"])
+      db.promoteThreadQueueItem("u", "second")
+      db.updateThreadQueueItem("u", "first", { text: "edited", files: "[]" })
+      db.acknowledgeThreadQueueItem(first)
+      expect(db.threadQueueItem("u", "first")?.text).toBe("edited")
+      db.acknowledgeThreadQueueItem({ ...first, text: "edited" })
+      expect(db.threadQueueItem("u", "first")).toBeNull()
+      expect(db.threadQueueHeadId("u", "s")).toBe("second")
+    } finally {
+      db.close()
+    }
+  })
+
   test("orders by enqueue, promotes to head, edits, deletes, clears", () => {
     const db = openDatabase(
       join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),
@@ -2198,7 +2415,9 @@ describe("thread drafts", () => {
     expect((afterPersona?.updatedAt ?? 0) > futureTs).toBe(true)
     // Persona-only draft became meaningless -> auto-tombstoned!
     expect(db.threadDraftById("u1", "d_persona_only")).toBeNull()
-    expect(db.threadDraftById("u1", "d_persona_only", true)?.deletedAt).not.toBeNull()
+    expect(
+      db.threadDraftById("u1", "d_persona_only", true)?.deletedAt,
+    ).not.toBeNull()
 
     db.deleteThreadDir("dir-1", "u1")
     expect(db.threadDraftById("u1", "d_cascade123")?.dirId).toBeNull()

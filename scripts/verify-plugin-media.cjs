@@ -8,6 +8,7 @@ const path = require("node:path")
 const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "ob-media-"))
 process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }))
 const web = path.resolve("apps/web")
+const framePath = "/api/pages/_frame/abcdefghijklmnopqrstuvwxyz/"
 const entry = path.join(tmp, "shell.js")
 fs.writeFileSync(
   entry,
@@ -43,7 +44,7 @@ async function freshFrame(page) {
   const frame = await (
     await page.locator("iframe").elementHandle()
   ).contentFrame()
-  await frame.waitForURL("**/frame/**")
+  await frame.waitForURL("**/api/pages/_frame/**")
   return frame
 }
 
@@ -51,12 +52,16 @@ async function freshFrame(page) {
 // zeros. The plugin must hear Chrome's fake microphone without a preview.
 async function verifyMicrophone(page) {
   const frame = await freshFrame(page)
+  // An app can be the content of the topmost modal itself.
+  await page.locator("main").evaluate((el) => {
+    el.setAttribute("role", "dialog")
+    el.setAttribute("aria-modal", "true")
+  })
   await frame.evaluate(() => {
     navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
       window.mic = stream
     })
   })
-  await page.getByRole("button", { name: "Allow", exact: true }).click()
   await frame.waitForFunction(() => window.mic)
   const peak = await frame.evaluate(async () => {
     const ctx = new AudioContext({ sampleRate: 48000 })
@@ -96,7 +101,6 @@ async function verifyMicrophone(page) {
         window.combined = stream
       })
   })
-  await page.getByRole("button", { name: "Allow", exact: true }).click()
   await frame.waitForFunction(() => window.combined)
   assert.ok(
     await frame.evaluate(() => {
@@ -121,6 +125,53 @@ async function verifyMicrophone(page) {
   )
 }
 
+// A slow subresource can keep the document interactive after Start is usable.
+async function verifyEarlyCapture(page) {
+  let releaseImage
+  const waiting = new Promise((resolve) => { releaseImage = resolve })
+  await page.route("**/slow.png", async (route) => {
+    await waiting
+    await route.abort()
+  }, { times: 1 })
+  await page.route((url) => url.pathname === framePath, (route) =>
+    route.fulfill({ contentType: "text/html", body: shim + '<img src="/slow.png">' }),
+    { times: 1 },
+  )
+  await page.reload({ waitUntil: "domcontentloaded" })
+  const frame = await (await page.locator("iframe").elementHandle()).contentFrame()
+  await frame.waitForURL("**/api/pages/_frame/**", { waitUntil: "domcontentloaded" })
+  await page.evaluate(() => {
+    window.requests = 0
+    window.addEventListener("message", ({ data }) => {
+      if (data?.type === "media-request") window.requests++
+    })
+  })
+  try {
+    assert.equal(await frame.evaluate(async () => {
+      const timer = window.setTimeout
+      window.setTimeout = (fn, ms, ...args) => {
+        if (ms === 12000) window.expireAck = fn
+        return timer(fn, ms, ...args)
+      }
+      navigator.mediaDevices.getUserMedia({ video: true }).then(
+        (stream) => { window.camera = stream },
+        (error) => { window.failure = error.message },
+      )
+      window.expireAck?.()
+      await Promise.resolve()
+      return window.failure || document.readyState
+    }), "interactive")
+    assert.equal(await page.evaluate(() => requests), 0)
+  } finally {
+    releaseImage()
+  }
+  await frame.waitForFunction(() => window.camera || window.failure)
+  assert.equal(await frame.evaluate(() => window.failure), undefined)
+  await frame.evaluate(() => camera.getTracks().forEach((track) => track.stop()))
+  assert.equal(await page.evaluate(() => requests), 1)
+  console.log("PASS slow iframe load preserves the request and sends it once")
+}
+
 // Run the actual Plugin Creator examples in a fresh tab with no saved choices.
 async function verifyCreatorExamples(page) {
   const guide = fs.readFileSync(
@@ -133,7 +184,7 @@ async function verifyCreatorExamples(page) {
   fs.writeFileSync(source, code)
   const script = execFileSync("bun", ["build", source, "--target", "browser"])
   await page.route(
-    (url) => url.pathname === "/frame/",
+    (url) => url.pathname === framePath,
     (route) =>
       route.fulfill({
         contentType: "text/html",
@@ -158,8 +209,8 @@ async function verifyCreatorExamples(page) {
     ["screen", ["video"]],
   ]) {
     await app.locator("#" + button).click()
-    const name = button === "screen" ? "Choose source…" : "Allow"
-    await page.getByRole("button", { name, exact: true }).click()
+    if (button === "screen")
+      await page.getByRole("button", { name: "Choose source…" }).click()
     await app.getByRole("status").filter({ hasText: "active" }).waitFor()
     assert.deepEqual(
       await page.evaluate(() => tracks.map((t) => t.kind).sort()),
@@ -189,10 +240,7 @@ async function verifyCreatorExamples(page) {
 async function verify() {
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || "/usr/bin/google-chrome",
-    args: [
-      "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream",
-    ],
+    args: ["--use-fake-device-for-media-stream"],
   })
   try {
     const page = await browser.newPage()
@@ -211,8 +259,8 @@ async function verify() {
       if (url.pathname === "/shell.js")
         return route.fulfill({ path: path.join(tmp, "dist/shell.js") })
       if (url.pathname === "/api/pages/frame")
-        return route.fulfill({ json: { frameUrl: "/frame/", isolated: false } })
-      if (url.pathname === "/frame/")
+        return route.fulfill({ json: { frameUrl: framePath, isolated: false } })
+      if (url.pathname === framePath)
         return route.fulfill({ contentType: "text/html", body: shim })
       return route.fulfill({ json: {} })
     })
@@ -221,7 +269,7 @@ async function verify() {
       .locator("iframe")
       .elementHandle()
       .then((element) => element.contentFrame())
-    await frame.waitForURL("**/frame/**")
+    await frame.waitForURL("**/api/pages/_frame/**")
     assert.equal(await frame.evaluate(() => origin), "null")
     await page.evaluate(() => {
       window.sources = []
@@ -253,8 +301,6 @@ async function verify() {
           },
         )
     })
-    const allow = () =>
-      page.getByRole("button", { name: "Allow", exact: true }).click()
     const prompt = page.getByRole("dialog", {
       name: "Test Allow access to your camera and microphone?",
     })
@@ -287,8 +333,9 @@ async function verify() {
       "Allow",
     )
     await page.keyboard.press("Enter")
+    // Simulate fixing site permissions while the original request is pending.
+    await page.context().grantPermissions(["camera", "microphone"])
     await page.getByRole("button", { name: "Retry" }).click()
-    await allow()
     await frame.waitForFunction(() => window.received || window.failure)
     assert.equal(await frame.evaluate(() => window.failure), undefined)
     assert.equal(await page.evaluate(() => requested.video.width.ideal), 320)
@@ -308,11 +355,12 @@ async function verify() {
       sources.every((t) => t.readyState === "ended"),
     )
     console.log(
-      "PASS opaque frame, permission retry, constraints, WebRTC and independent track release",
+      "PASS permission retry without a second Allow, constraints, WebRTC and independent track release",
     )
 
     // Advance just the shim's consent timer. Expiry must dismiss the host
     // prompt as well as reject the request, without opening the source.
+    await page.context().clearPermissions()
     await frame.evaluate(() => {
       const timer = window.setTimeout
       window.setTimeout = (fn, ms, ...args) => {
@@ -334,6 +382,7 @@ async function verify() {
     console.log("PASS timeout cancels the outstanding prompt")
 
     // Reject the offer in the actual recipient before an answer can exist.
+    await page.context().grantPermissions(["camera", "microphone"])
     await frame.evaluate(() => {
       const original = RTCPeerConnection.prototype.setRemoteDescription
       RTCPeerConnection.prototype.setRemoteDescription = async () => {
@@ -344,7 +393,6 @@ async function verify() {
         window.rejected = e.message
       })
     })
-    await allow()
     await frame.waitForFunction(() => window.rejected)
     assert.match(
       await frame.evaluate(() => window.rejected),
@@ -414,6 +462,7 @@ async function verify() {
     )
     console.log("PASS host watchdog stops an unanswered offer")
     await verifyMicrophone(page)
+    await verifyEarlyCapture(page)
     await verifyCreatorExamples(page)
     assert.deepEqual(errors, [])
   } finally {

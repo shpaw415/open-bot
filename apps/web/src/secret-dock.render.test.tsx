@@ -307,3 +307,398 @@ describe("SecretDock git grant card", () => {
     }
   })
 })
+
+test("provider cards disclose the scope, clear both fields and bind a trusted submission to that target", async () => {
+  const bodies: unknown[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (url, init) => {
+    expect(String(url)).toBe("/api/secrets/requests/sr_voice/submit")
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({})
+  }) as typeof fetch
+  const render = (scope: "voice" | "keys") => (
+    <SecretCard
+      refresh={() => {}}
+      dismiss={() => {}}
+      card={{
+        id: "sr_" + scope,
+        sessionId: "ses_1",
+        label: "Cloudflare",
+        action: "Save",
+        method: "POST",
+        url: scope + "/cloudflare",
+        status: "pending",
+        expiresAt: Date.now() + 600000,
+        provider: {
+          target:
+            scope === "voice" ? "voice/cloudflare-stt" : "keys/cloudflare",
+          scope,
+          account: true,
+          configured: false,
+        },
+      }}
+    />
+  )
+  try {
+    const view = await mount(render("voice"))
+    expect(view.querySelector("[data-ob-ui-protected]")).toBeTruthy()
+    expect(view.textContent).toContain("Save voice settings")
+    expect(view.textContent).not.toContain("redeploy")
+    const field = view.querySelector<HTMLInputElement>("input[type=password]")!
+    const account = view.querySelector<HTMLInputElement>(
+      "[aria-label='Cloudflare account ID']",
+    )!
+    const form = view.querySelector("form")!
+    account.value = "a".repeat(32)
+    field.value = "synthetic_secret_token"
+    await act(async () => {
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      )
+    })
+    expect(bodies).toHaveLength(0)
+    await act(async () => trustedSubmit(form))
+    expect(field.value).toBe("")
+    expect(account.value).toBe("")
+    expect(bodies).toEqual([
+      {
+        sessionId: "ses_1",
+        providerTarget: "voice/cloudflare-stt",
+        token: "synthetic_secret_token",
+        accountId: "a".repeat(32),
+      },
+    ])
+    await act(async () => roots[0].root.render(render("keys")))
+    expect(view.textContent).toContain("including the agent")
+    expect(view.textContent).toContain("Save to API Keys")
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("chat approvals show scope and destination without collecting credentials", async () => {
+  const bodies: unknown[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({})
+  }) as typeof fetch
+  try {
+    for (const scope of ["thread", "default"] as const) {
+      const view = await mount(
+        <SecretCard
+          refresh={() => {}}
+          dismiss={() => {}}
+          card={{
+            id: "sr_chat",
+            sessionId: "ses_chat",
+            label: "Chat model",
+            action: "Switch",
+            method: "POST",
+            url: "openrouter/vendor/model",
+            status: "pending",
+            expiresAt: Date.now() + 600000,
+            chat: { scope, providerID: "openrouter", modelID: "vendor/model" },
+          }}
+        />,
+      )
+      expect(view.textContent).toContain("openrouter/vendor/model")
+      expect(view.textContent).toContain("conversation history")
+      expect(view.textContent).toContain(
+        scope === "thread" ? "Switch this chat" : "Set chat default",
+      )
+      expect(view.querySelector("input")).toBeNull()
+      await act(async () => trustedSubmit(view.querySelector("form")!))
+      expect(bodies.at(-1)).toEqual({
+        sessionId: "ses_chat",
+        providerTarget: "openrouter/vendor/model",
+        chatScope: scope,
+      })
+    }
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("speech approval binds the service and model and only collects a missing key", async () => {
+  const bodies: unknown[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({})
+  }) as typeof fetch
+  try {
+    for (const modelKind of ["stt", "tts"] as const) {
+      const configured = modelKind === "tts"
+      const target = configured
+        ? "tts/openai-tts/tts-1"
+        : "stt/openai-stt/whisper-1"
+      const view = await mount(
+        <SecretCard
+          refresh={() => {}}
+          dismiss={() => {}}
+          card={{
+            id: "sr_" + modelKind,
+            sessionId: "ses_speech",
+            label: "Speech model",
+            action: "Set account model",
+            method: "POST",
+            url: target,
+            status: "pending",
+            expiresAt: Date.now() + 600000,
+            provider: {
+              scope: "voice",
+              modelKind,
+              target,
+              configured,
+              account: false,
+            },
+          }}
+        />,
+      )
+      expect(view.textContent).toContain(target)
+      expect(view.textContent).toContain("Set speech model")
+      expect(view.textContent).toContain(
+        configured ? "send text" : "send audio",
+      )
+      const field = view.querySelector<HTMLInputElement>("input[type=password]")
+      if (configured) expect(field).toBeNull()
+      else field!.value = "synthetic_speech_credential"
+      await act(async () => trustedSubmit(view.querySelector("form")!))
+      expect(bodies.at(-1)).toEqual({
+        sessionId: "ses_speech",
+        providerTarget: target,
+        modelKind,
+        ...(!configured && { token: "synthetic_speech_credential" }),
+      })
+      if (field) expect(field.value).toBe("")
+    }
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("playback voice approval binds the preset or collects a private custom ID without requesting a key", async () => {
+  const bodies: unknown[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({})
+  }) as typeof fetch
+  try {
+    for (const speaker of ["eve", "--custom"]) {
+      const custom = speaker === "--custom"
+      const view = await mount(
+        <SecretCard
+          refresh={() => {}}
+          dismiss={() => {}}
+          card={{
+            id: "sr_voice",
+            sessionId: "ses_speech",
+            label: "Playback voice",
+            action: custom ? "Enter a private voice ID" : "Use eve for playback",
+            method: "POST",
+            url: "xai-tts",
+            status: "pending",
+            expiresAt: Date.now() + 600000,
+            provider: {
+              scope: "voice",
+              speaker,
+              target: "xai-tts",
+              configured: true,
+              account: false,
+            },
+          }}
+        />,
+      )
+      expect(view.textContent).toContain("Set playback voice")
+      expect(view.textContent).toContain("xai-tts")
+      const field = view.querySelector<HTMLInputElement>("input")
+      if (custom) {
+        expect(field?.placeholder).toBe("Custom voice ID")
+        expect(field?.type).toBe("password")
+        field!.value = "private-voice"
+      } else {
+        expect(view.textContent).toContain("eve")
+        expect(field).toBeNull()
+      }
+      await act(async () => trustedSubmit(view.querySelector("form")!))
+      expect(bodies.at(-1)).toEqual({
+        sessionId: "ses_speech",
+        providerTarget: "xai-tts",
+        speaker,
+        ...(custom && { customVoice: "private-voice" }),
+      })
+      if (field) expect(field.value).toBe("")
+    }
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("speech language approval has no credential field and sends only the reviewed language and session", async () => {
+  const bodies: unknown[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (_, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({})
+  }) as typeof fetch
+  try {
+    const view = await mount(
+      <SecretCard
+        refresh={() => {}}
+        dismiss={() => {}}
+        card={{
+          id: "sr_lang",
+          sessionId: "ses_lang",
+          speechLanguage: "fr",
+          label: "Speech language",
+          action: "Use French for transcription and playback where supported.",
+          method: "POST",
+          url: "fr",
+          status: "pending",
+          expiresAt: Date.now() + 600000,
+        }}
+      />,
+    )
+    expect(view.textContent).toContain("French")
+    expect(view.textContent).toContain("Set speech language")
+    expect(view.textContent).toContain("across your account")
+    expect(view.querySelector("input")).toBeNull()
+    const form = view.querySelector("form")!
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))
+    })
+    expect(bodies).toHaveLength(0)
+    await act(async () => trustedSubmit(form))
+    expect(bodies).toEqual([{ sessionId: "ses_lang", speechLanguage: "fr" }])
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+function speechTestCard(kind: "stt" | "tts", status = "pending") {
+  return (
+    <SecretCard
+      refresh={() => {}}
+      dismiss={() => {}}
+      card={{
+        id: "sr_test",
+        sessionId: "ses_test",
+        speechTest: kind,
+        label: kind === "stt" ? "Test microphone" : "Test playback",
+        action: "Test once",
+        method: "POST",
+        url: "openai-" + kind + "/model",
+        status,
+        expiresAt: Date.now() + 600000,
+      }}
+    />
+  )
+}
+
+test("playback requires a trusted gesture, sends no text and retains the private sample across the status update", async () => {
+  const original = globalThis.fetch
+  const requests: RequestInit[] = []
+  const revoke = URL.revokeObjectURL
+  const revoked: string[] = []
+  URL.revokeObjectURL = (url) => {
+    revoked.push(url)
+    revoke.call(URL, url)
+  }
+  globalThis.fetch = (async (_, init) => {
+    requests.push(init!)
+    return new Response("ID3-private", {
+      headers: { "content-type": "audio/mpeg" },
+    })
+  }) as typeof fetch
+  try {
+    const view = await mount(speechTestCard("tts"))
+    expect(view.textContent).toContain("charges")
+    expect(view.querySelector("input")).toBeNull()
+    const form = view.querySelector("form")!
+    await act(async () => {
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      )
+    })
+    expect(requests).toHaveLength(0)
+    await act(async () => trustedSubmit(form))
+    expect(requests).toHaveLength(1)
+    expect(requests[0].body).toBeUndefined()
+    expect(requests[0].headers).toMatchObject({
+      "X-Open-Bot-Session": "ses_test",
+      "X-Open-Bot-Speech-Test": "tts",
+    })
+    await act(async () =>
+      roots[0].root.render(speechTestCard("tts", "accepted")),
+    )
+    const player = view.querySelector("audio")!
+    expect(player.controls).toBe(true)
+    expect(player.autoplay).toBe(false)
+    const src = player.src
+    await act(async () => roots[0].root.render(null))
+    expect(revoked).toContain(src)
+  } finally {
+    globalThis.fetch = original
+    URL.revokeObjectURL = revoke
+  }
+})
+
+test("microphone approval sends one recording, stops the track and displays the transcript only in the submitting tab", async () => {
+  const devices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices")
+  const recorder = Object.getOwnPropertyDescriptor(globalThis, "MediaRecorder")
+  const original = globalThis.fetch
+  let stopped = 0
+  let starts = 0
+  const uploads: RequestInit[] = []
+  try {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: async () => {
+          starts++
+          return { getTracks: () => [{ stop: () => stopped++ }] }
+        },
+      },
+    })
+    Object.defineProperty(globalThis, "MediaRecorder", {
+      configurable: true,
+      value: class {
+        mimeType = "audio/webm"
+        ondataavailable!: (evt: { data: Blob }) => void
+        onstop!: () => void
+        start() {
+          queueMicrotask(() => {
+            this.ondataavailable({ data: new Blob(["private mic"]) })
+            this.onstop()
+          })
+        }
+      },
+    })
+    globalThis.fetch = (async (_, init) => {
+      uploads.push(init!)
+      return Response.json({ text: "private transcript" })
+    }) as typeof fetch
+    const view = await mount(speechTestCard("stt"))
+    expect(starts).toBe(0)
+    await act(async () => trustedSubmit(view.querySelector("form")!))
+    expect(starts).toBe(1)
+    expect(stopped).toBe(1)
+    expect(uploads).toHaveLength(1)
+    expect(await (uploads[0].body as Blob).text()).toBe("private mic")
+    expect(uploads[0].headers).toMatchObject({
+      "X-Open-Bot-Speech-Test": "stt",
+      "Content-Type": "audio/webm",
+    })
+    expect(view.textContent).toContain("private transcript")
+    const other = await mount(speechTestCard("stt", "accepted"))
+    expect(other.textContent).not.toContain("private transcript")
+  } finally {
+    globalThis.fetch = original
+    if (devices) Object.defineProperty(navigator, "mediaDevices", devices)
+    else Reflect.deleteProperty(navigator, "mediaDevices")
+    if (recorder) Object.defineProperty(globalThis, "MediaRecorder", recorder)
+    else Reflect.deleteProperty(globalThis, "MediaRecorder")
+  }
+})

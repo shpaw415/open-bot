@@ -11,6 +11,7 @@ import type { VikingEmbedId, VikingEmbedSpec } from "./viking-embed-catalog"
 import type { SttProviderId, TtsProviderId, VoiceSpec } from "./voice-catalog"
 
 export type Me = {
+  scalingPilot?: boolean
   desktopModeV1?: boolean
   id: string
   email: string
@@ -497,13 +498,14 @@ export function fetchQuota(): Promise<QuotaState> {
   return api<QuotaState>("/api/quota")
 }
 
-export function fetchSubscriptionUsage(): Promise<SubscriptionUsageResponse> {
-  return api<SubscriptionUsageResponse>("/api/subscription-usage")
+export function fetchSubscriptionUsage(signal?: AbortSignal): Promise<SubscriptionUsageResponse> {
+  return api<SubscriptionUsageResponse>("/api/subscription-usage", { signal })
 }
 
-export function refreshSubscriptionUsage(): Promise<SubscriptionUsageResponse> {
+export function refreshSubscriptionUsage(signal?: AbortSignal): Promise<SubscriptionUsageResponse> {
   return api<SubscriptionUsageResponse>("/api/subscription-usage/refresh", {
     method: "POST",
+    signal,
   })
 }
 
@@ -839,6 +841,10 @@ export function setThreadVikingProject(
 }
 
 export type DesktopStatus = {
+  provisioning?: {
+    stage: "queued" | "provisioning" | "prepared"
+    validForMs: number
+  }
   phase: "starting" | "running" | "sleeping"
   error?: string
 }

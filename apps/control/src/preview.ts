@@ -71,6 +71,26 @@ type Grant = {
   userId: string
   sessionId: string
   expiresAt: number
+  active: () => boolean
+}
+
+// Capture only the minting authority. Never keep the whole browser request
+// or the user's provider settings alive for the lifetime of a frame.
+export function previewAccess(
+  db: Db,
+  userId: string,
+  sessionHash: string | null,
+) {
+  const token = db.desktop(userId)?.llmToken
+  return () => {
+    try {
+      return (
+        !!token && db.desktopAccessRole(userId, sessionHash, token, Date.now()) !== null
+      )
+    } catch {
+      return false
+    }
+  }
 }
 
 export type UpgradeServer = {
@@ -88,7 +108,9 @@ export type UpgradeServer = {
         upstream: WebSocket | null
         queue: (string | Buffer)[]
         queueBytes?: number
-        onOpen?: (close: (code?: number, reason?: string) => void) => boolean | void
+        onOpen?: (
+          close: (code?: number, reason?: string) => void,
+        ) => boolean | void
         onActivity?: () => boolean | void
         onClose?: () => void
       }
@@ -97,14 +119,16 @@ export type UpgradeServer = {
 }
 
 const grants = new Map<string, Grant>()
-const portCache = new Map<string, { port: number | null; at: number }>()
-const previewAuth = new Map<
-  string,
-  { port: number; page: string; owner: string }
->()
+type PortEntry = {
+  port: number | null
+  at: number
+  auth?: PreviewRegistry["auth"]
+}
+const portCache = new Map<string, PortEntry>()
+const portReads = new Map<string, Promise<PortEntry>>()
 // One in-flight restart per session: a page load fires many frame requests
 // at once, and two concurrent `ob-preview up` runs race on one registry.
-const restarts = new Map<string, Promise<number | null>>()
+const restarts = new Map<string, Promise<PortEntry | null>>()
 // The last wake per user that did not finish cleanly, and the last automatic
 // preview relaunch per session: both bound how often a failing path retries.
 type WakeOutcome = "failed" | "timeout"
@@ -223,81 +247,78 @@ export function parsePreviewRegistryFull(text: string): PreviewRegistry | null {
 // `./plugin-frame-proxy.ts` so the standalone desktop preview simulator shares
 // the exact path validation and URL prefix rules with zero drift.
 
-// Sandboxed plugin frames (capability-token iframes without allow-same-origin)
-// run on an opaque origin, which breaks agent-authored pages in two ways:
-// 1. localStorage/sessionStorage/document.cookie throw a SecurityError on
-//    access — the page dies at the first storage read and never wires its
-//    fetches. Fixed by shadowing each denied surface with an in-memory
-//    fallback (per-load, no persistence — graceful degradation).
-// 2. Every fetch/XHR/EventSource is cross-origin, so cookies are omitted by
-//    default — edge SSO (Cloudflare Access) then answers with a 302 challenge
-//    and the browser reports a CORS error while the page itself rendered fine.
-//    Fixed by defaulting credentials on (the frame proxy echoes the origin
-//    with allow-credentials; its responses carry no secrets the page doesn't
-//    already own — the frame token is the gate).
-// 3. getUserMedia needs a trusted origin, and an opaque origin never has
-//    one — NOT even on an https dashboard, where the sandboxed frame is a
-//    secure context (it inherits the parent's) yet its native getUserMedia
-//    still rejects with SecurityError "Invalid security origin". The guard
-//    below therefore bridges whenever the document origin is opaque —
-//    window.origin === "null" (Chrome reports the URL origin on
-//    location.origin even for sandboxed frames) — not just when
-//    isSecureContext is false. Fixed by a media bridge: the shim defines
-//    mediaDevices/geolocation/
-//    clipboard/requestMIDIAccess stubs that ask the shell (postMessage); the
-//    shell captures with its own (trusted) origin and relays live mic/camera/
-//    screen tracks over an in-page WebRTC loopback, location fixes, MIDI
-//    messages (listen/send/state per port) and clipboard writes as plain
-//    messages — the frame gets real results without ever being a secure
-//    context. Frames on a dedicated pages origin (secure context) keep the
-//    browser's native flow instead. Chrome also answers permissions.query
-//    for microphone/camera with "denied" on an opaque origin without ever
-//    prompting — pages that pre-check permissions then refuse to call
-//    getUserMedia at all — so the shim answers "prompt" for device names
-//    and lets the real gate stay the shell's consent bar. When the bridge
-//    is impossible (no
-//    parent, no RTCPeerConnection, old dashboard) the stubs reject and post
-//    media-blocked to the parent, which shows a banner. The 12 s bridge
-//    timeouts post media-blocked too — a stale dashboard shell (no message
-//    listener) must surface instead of leaving the app's generic
-//    permission-denied banner as the only clue.
-// Injected ahead of every page script in frame-rewritten HTML only. The
-// data-cfasync="false" attribute is Cloudflare Rocket Loader's documented
-// opt-out (must stay the first attribute): the zone's Rocket Loader rewrites
-// and re-inserts scripts on its own schedule, which delayed this shim past
-// the page's own scripts — the page then called getUserMedia on a missing
-// navigator.mediaDevices and showed its generic mic-denied banner before the
-// bridge ever existed.
-// FRAME_STORAGE_SHIM, rewritePreviewHtml, and rewritePreviewCss live in
-// ./plugin-frame-proxy and are re-exported above.
+// All grants have the same sliding TTL. Move a touched grant to the tail
+// so minting needs to visit only the expired prefix.
+function expireGrants(now: number) {
+  for (const [token, grant] of grants) {
+    if (grant.expiresAt > now) break
+    grants.delete(token)
+  }
+}
+
+// A closed page might never make another request. Release its credentials
+// and short-lived cooldowns even if the desktop or the thread was deleted.
+let sweep: ReturnType<typeof setTimeout> | undefined
+function scheduleSweep() {
+  if (sweep) return
+  sweep = setTimeout(() => {
+    sweep = undefined
+    const now = Date.now()
+    expireGrants(now)
+    for (const [key, entry] of portCache)
+      if (now - entry.at >= PORT_CACHE_MS) portCache.delete(key)
+    for (const [key, entry] of awakeMemo)
+      if (now - entry.at >= AWAKE_MEMO_MS) awakeMemo.delete(key)
+    for (const [key, entry] of lastWake)
+      if (now - entry.at >= PREVIEW_WAKE_COOLDOWN_MS) lastWake.delete(key)
+    for (const key of reviveWindows.keys())
+      if (reviveAllowed(key)) reviveWindows.delete(key)
+    if (
+      grants.size ||
+      portCache.size ||
+      awakeMemo.size ||
+      lastWake.size ||
+      reviveWindows.size
+    )
+      scheduleSweep()
+  }, 60_000)
+  sweep.unref()
+}
 
 export function mintPreviewToken(
   userId: string,
   sessionId: string,
+  active: () => boolean,
   now = Date.now(),
 ) {
-  // Grants are otherwise removed only when an expired one is touched again;
-  // a dashboard that mints and closes would keep them forever.
-  for (const [key, grant] of grants)
-    if (grant.expiresAt <= now) grants.delete(key)
+  expireGrants(now)
+  scheduleSweep()
   const token = Buffer.from(
     crypto.getRandomValues(new Uint8Array(32)),
   ).toString("base64url")
   const expiresAt = now + PREVIEW_TTL_MS
-  grants.set(token, { userId, sessionId, expiresAt })
+  grants.set(token, { userId, sessionId, expiresAt, active })
   return { token, expiresAt, frameUrl: previewFrameUrl(token) }
+}
+
+function currentGrant(token: string, now = Date.now()): Grant | null {
+  const grant = grants.get(token)
+  if (!grant || grant.expiresAt <= now || !grant.active()) {
+    grants.delete(token)
+    return null
+  }
+  return grant
 }
 
 export function touchPreviewToken(
   token: string,
   now = Date.now(),
 ): Grant | null {
-  const grant = grants.get(token)
-  if (!grant || grant.expiresAt <= now) {
-    grants.delete(token)
-    return null
-  }
+  const grant = currentGrant(token, now)
+  if (!grant) return null
+  grants.delete(token)
   grant.expiresAt = now + PREVIEW_TTL_MS
+  grants.set(token, grant)
   return grant
 }
 
@@ -307,9 +328,11 @@ export function previewGrantCount() {
 }
 
 export function clearPreviewTokens() {
+  clearTimeout(sweep)
+  sweep = undefined
   grants.clear()
   portCache.clear()
-  previewAuth.clear()
+  portReads.clear()
   restarts.clear()
   lastWake.clear()
   wakeJobs.clear()
@@ -331,14 +354,30 @@ export async function readPreviewRegistry(
   return parsePreviewRegistryFull(result.stdout)
 }
 
-export async function readPreviewPort(userId: string, sessionId: string) {
-  const registration = await readPreviewRegistry(userId, sessionId)
-  const port = registration?.port ?? null
+// A cold page can request dozens of assets at once. Share that lookup,
+// and always keep the launch credentials paired with the port we read.
+function readPort(userId: string, sessionId: string): Promise<PortEntry> {
   const key = `${userId}\0${sessionId}`
-  if (registration?.auth)
-    previewAuth.set(key, { port: registration.port, ...registration.auth })
-  else previewAuth.delete(key)
-  return port
+  const existing = portReads.get(key)
+  if (existing) return existing
+  const pending = readPreviewRegistry(userId, sessionId)
+    .then((registry) => {
+      const entry = {
+        port: registry?.port ?? null,
+        auth: registry?.auth,
+        at: Date.now(),
+      }
+      if (portReads.get(key) === pending) {
+        portCache.set(key, entry)
+        scheduleSweep()
+      }
+      return entry
+    })
+    .finally(() => {
+      if (portReads.get(key) === pending) portReads.delete(key)
+    })
+  portReads.set(key, pending)
+  return pending
 }
 
 // A desktop that slept lost every preview server (its containers stop with
@@ -350,30 +389,30 @@ export async function readPreviewPort(userId: string, sessionId: string) {
 // rate-limited `revivePreview` that calls it (once per session per window,
 // never for a session whose registry is gone), so a preview that is really
 // down is not relaunched on every frame request.
-export function restartPreviewAfterWake(
+function restartPreviewAfterWake(
   userId: string,
   sessionId: string,
-): Promise<number | null> {
+  registry: PreviewRegistry,
+): Promise<PortEntry | null> {
   const key = `${userId}\0${sessionId}`
   const existing = restarts.get(key)
   if (existing) return existing
-  const promise = restartPreviewAfterWakeInner(userId, sessionId).finally(
-    () => {
-      restarts.delete(key)
-    },
-  )
+  const promise = restartPreviewAfterWakeInner(
+    userId,
+    sessionId,
+    registry,
+  ).finally(() => {
+    if (restarts.get(key) === promise) restarts.delete(key)
+  })
   restarts.set(key, promise)
   return promise
 }
 
-async function restartPreviewAfterWakeInner(userId: string, sessionId: string) {
-  const registry = await readPreviewRegistry(userId, sessionId).catch(
-    () => null,
-  )
-  // No registry, nothing to rerun — and no window spent: on a sleeping
-  // desktop the file cannot even be read, and the relaunch the first load
-  // after the wake needs must still be its own.
-  if (!registry) return null
+async function restartPreviewAfterWakeInner(
+  userId: string,
+  sessionId: string,
+  registry: PreviewRegistry,
+) {
   const key = `${userId}\0${sessionId}`
   if (!reviveAllowed(key)) return null
   reviveWindows.set(key, { at: Date.now(), served: false })
@@ -391,9 +430,13 @@ async function restartPreviewAfterWakeInner(userId: string, sessionId: string) {
     ]),
     PREVIEW_RESTART_TIMEOUT_MS,
   ).catch(() => null)
-  portCache.delete(`${userId}\0${sessionId}`)
+  portCache.delete(key)
+  portReads.delete(key)
   if (!result || result.ok !== true || result.value.code !== 0) return null
-  return readPreviewPort(userId, sessionId).catch(() => null)
+  // Use the new registration for this retry. The next request must
+  // independently confirm that the relaunched server is still registered.
+  const latest = await readPreviewRegistry(userId, sessionId).catch(() => null)
+  return latest && { port: latest.port, auth: latest.auth, at: Date.now() }
 }
 
 // A promise raced against a deadline: the loser is left running (the wake
@@ -420,10 +463,7 @@ function within<T>(promise: Promise<T>, ms: number): Promise<Within<T>> {
   })
 }
 
-async function cachedPreviewPort(
-  userId: string,
-  sessionId: string,
-): Promise<{ port: number | null; cached: boolean }> {
+async function cachedPreviewPort(userId: string, sessionId: string) {
   const key = `${userId}\0${sessionId}`
   const hit = portCache.get(key)
   const now = Date.now()
@@ -431,10 +471,8 @@ async function cachedPreviewPort(
     hit &&
     now - hit.at < (hit.port === null ? PORT_CACHE_NULL_MS : PORT_CACHE_MS)
   )
-    return { port: hit.port, cached: true }
-  const port = await readPreviewPort(userId, sessionId)
-  portCache.set(key, { port, at: now })
-  return { port, cached: false }
+    return { ...hit, cached: true }
+  return { ...(await readPort(userId, sessionId)), cached: false }
 }
 
 // stripPreviewResponseHeaders, rewritePreviewBody, FRAME_ANSWER_HEADER, and
@@ -523,7 +561,7 @@ async function fetchUpstream(
       redirect: "manual",
       body: method === "GET" || method === "HEAD" ? undefined : req.body,
       duplex: "half",
-      signal: controller.signal,
+      signal: AbortSignal.any([controller.signal, req.signal]),
     } as RequestInit)
     return { response }
   } catch (error) {
@@ -813,10 +851,16 @@ async function revivePreview(
   userId: string,
   sessionId: string,
   known: number,
-): Promise<number | null> {
+  active: () => boolean,
+): Promise<PortEntry | null> {
   const key = `${userId}\0${sessionId}`
-  const current = await readPreviewPort(userId, sessionId).catch(() => null)
-  if (current !== null && current !== known) return current
+  const current = await readPreviewRegistry(userId, sessionId).catch(() => null)
+  if (!active()) return null
+  if (current && current.port !== known) {
+    const entry = { port: current.port, auth: current.auth, at: Date.now() }
+    portCache.set(key, entry)
+    return entry
+  }
   // A sibling's rerun already in flight is joined before the window is
   // consulted, so one page load gets one restart and every request of it
   // the port it took.
@@ -824,23 +868,71 @@ async function revivePreview(
   if (inflight) return inflight
   // The fast refusal for a session that already spent its window; the
   // rerun itself records the window only when it really runs.
-  if (!reviveAllowed(key)) return null
+  if (!current || !reviveAllowed(key)) return null
   portCache.delete(key)
-  return restartPreviewAfterWake(userId, sessionId)
+  return restartPreviewAfterWake(userId, sessionId, current)
 }
 
 // Whether anything answers on the preview origin at all (any status).
-async function upstreamAlive(base: string): Promise<boolean> {
+async function upstreamAlive(
+  base: string,
+  signal: AbortSignal,
+): Promise<boolean> {
   try {
     await fetch(`${base}/`, {
       method: "HEAD",
       redirect: "manual",
-      signal: AbortSignal.timeout(UPSTREAM_ALIVE_TIMEOUT_MS),
+      signal: AbortSignal.any([
+        signal,
+        AbortSignal.timeout(UPSTREAM_ALIVE_TIMEOUT_MS),
+      ]),
     })
     return true
   } catch {
     return false
   }
+}
+
+// Streaming downloads and event sources can outlive the login. Preserve
+// backpressure, stop an idle upstream on revocation, and recheck each chunk
+// before handing it to the browser.
+function livePreviewResponse(response: Response, token: string) {
+  if (!response.body) return response
+  const reader = response.body.getReader()
+  let idle: ReturnType<typeof setInterval> | undefined
+  const stop = () => {
+    clearInterval(idle)
+    void reader.cancel().catch(() => {})
+  }
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      start() {
+        idle = setInterval(() => {
+          if (!currentGrant(token)) stop()
+        }, 2_000)
+        idle.unref()
+        const ended = () => clearInterval(idle)
+        void reader.closed.then(ended, ended)
+      },
+      async pull(controller) {
+        try {
+          const chunk = await reader.read()
+          if (chunk.done || !currentGrant(token)) {
+            stop()
+            controller.close()
+          } else {
+            controller.enqueue(chunk.value)
+          }
+        } catch (error) {
+          stop()
+          controller.error(error)
+        }
+      },
+      cancel: stop,
+    },
+    { highWaterMark: 0 },
+  )
+  return new Response(stream, response)
 }
 
 type Addressed = { ok: true; base: string } | { ok: false; response: Response }
@@ -880,9 +972,20 @@ export async function proxyPreview(
   if (req.method === "OPTIONS") {
     return previewFrameCors(req, new Response(null, { status: 204 }))
   }
+  const stopped = (unused?: Response) => {
+    void unused?.body?.cancel().catch(() => {})
+    return ownAnswer(
+      req,
+      req.signal.aborted
+        ? new Response(null, { status: 499 })
+        : new Response("preview expired", { status: 401 }),
+    )
+  }
+  if (req.signal.aborted) return stopped()
   const grant = touchPreviewToken(parsed.token)
-  if (!grant)
-    return ownAnswer(req, new Response("preview expired", { status: 401 }))
+  if (!grant) return stopped()
+  const active = () =>
+    !req.signal.aborted && currentGrant(parsed.token) === grant
   // The path is judged decoded at the parse; the origin is checked again
   // where it is used, for the socket as for the request.
   if (framePathLeavesOrigin(parsed.rest, url.search))
@@ -893,11 +996,22 @@ export async function proxyPreview(
   // so the desktop sleeps under it: the embed's own load with the person
   // behind it wakes the desktop here instead of answering 404 until the
   // dashboard is reloaded.
+  const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket"
+  // A restart on the same port rotates the launch credentials. A socket
+  // cannot retry after the upgrade, so skip the positive cache for it.
+  const fresh = () => readPort(grant.userId, grant.sessionId).catch(() => null)
   const lookup = await cachedPreviewPort(grant.userId, grant.sessionId).catch(
-    () => ({ port: null, cached: false }),
+    () => ({ port: null, auth: undefined, cached: false }),
   )
-  let port = lookup.port
-  let portFromCache = lookup.cached
+  if (!active()) return stopped()
+  let { port, auth, cached: portFromCache } = lookup
+  if (upgrade && portFromCache && port !== null) {
+    const registration = await fresh()
+    if (!active()) return stopped()
+    port = registration?.port ?? null
+    auth = registration?.auth
+    portFromCache = false
+  }
   const wake = options.wake
   if (port === null && wake) {
     const load = isEmbedNavigation(req)
@@ -905,14 +1019,14 @@ export async function proxyPreview(
     // The person's own load is worth one uncached read: a registration that
     // just came back must not wait out the brief memory of its absence.
     let joined: Within<unknown> | null = null
-    const fresh = start
-      ? await readPreviewPort(grant.userId, grant.sessionId).catch(() => null)
-      : null
-    if (fresh !== null) {
-      port = fresh
+    const latest = start && portFromCache ? await fresh() : null
+    if (latest?.port != null) {
+      port = latest.port
+      auth = latest.auth
       portFromCache = false
     } else {
       const phase = await desktopPhaseOf(options, grant.userId)
+      if (!active()) return stopped()
       // The person's own load — a click in the preview, Enter on its link —
       // is the one request that may start a desktop. Anything else of the
       // frame may only wait on a start that is already in flight: the
@@ -923,6 +1037,7 @@ export async function proxyPreview(
         // The request outlives the listener idle timeout through the boot.
         server.timeout?.(req, 0)
         const outcome = await wakeBounded(options, wake, grant.userId)
+        if (!active()) return stopped()
         if (!outcome.ok) {
           if ("timedOut" in outcome) return startingAnswer(req)
           return wakeFailedAnswer(req, outcome.error)
@@ -943,9 +1058,11 @@ export async function proxyPreview(
       }
       // Read again whatever happened above: a sibling navigation may have
       // brought the desktop back between the first read and here.
-      port = await readPreviewPort(grant.userId, grant.sessionId).catch(
-        () => null,
-      )
+      if (!active()) return stopped()
+      const registration = await fresh()
+      if (!active()) return stopped()
+      port = registration?.port ?? null
+      auth = registration?.auth
       portFromCache = false
     }
     // The start this load waited on is over, and there is no preview: said
@@ -961,25 +1078,11 @@ export async function proxyPreview(
       req,
       new Response("preview is not running", { status: 404 }),
     )
-  const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket"
-  const key = `${grant.userId}\0${grant.sessionId}`
-  // A restart on the same port rotates the launch tokens in the registry file.
-  // Refresh before opening a new WebSocket when the port came from cache so
-  // a freshly restarted plugin server never rejects the upgrade with 401/403.
-  if (upgrade && portFromCache) {
-    const freshPort = await readPreviewPort(grant.userId, grant.sessionId).catch(
-      () => null,
-    )
-    if (freshPort !== null) {
-      port = freshPort
-      portCache.set(key, { port, at: Date.now() })
-    }
-    portFromCache = false
-  }
   const address = async (target: number): Promise<Addressed> => {
     const value = await endpoint(grant.userId, "opencode", target).catch(
       (error: unknown) => error as never,
     )
+    if (!active()) return { ok: false, response: stopped() }
     return typeof value === "string"
       ? { ok: true, base: value }
       : { ok: false, response: upstreamError(req, target, "endpoint", value) }
@@ -990,19 +1093,28 @@ export async function proxyPreview(
   // container while the registry survives, and a page left open across the
   // sleep reconnects its socket once its desktop is up again. The session's
   // own registration is rerun once per window before the upgrade.
-  if (upgrade && !(await upstreamAlive(resolved.base))) {
-    const revived = await revivePreview(grant.userId, grant.sessionId, port)
-    if (revived !== null) {
-      port = revived
+  const key = `${grant.userId}\0${grant.sessionId}`
+  if (upgrade && !(await upstreamAlive(resolved.base, req.signal))) {
+    if (!active()) return stopped()
+    const revived = await revivePreview(
+      grant.userId,
+      grant.sessionId,
+      port,
+      active,
+    )
+    if (!active()) return stopped()
+    if (revived?.port != null) {
+      port = revived.port
+      auth = revived.auth
       resolved = await address(port)
       if (!resolved.ok) return resolved.response
-      if (await upstreamAlive(resolved.base)) reviveServed(key)
+      if (await upstreamAlive(resolved.base, req.signal)) reviveServed(key)
     }
   }
   if (upgrade) {
-    const auth = previewAuth.get(key)
+    if (!active()) return stopped()
     const wsHeaders: Record<string, string> = {}
-    if (auth && auth.port === port) {
+    if (auth) {
       wsHeaders["x-open-bot-page-token"] = auth.page
       wsHeaders["x-open-bot-owner-token"] = auth.owner
     }
@@ -1010,6 +1122,7 @@ export async function proxyPreview(
       wsHeaders["x-open-bot-language"] = options.language
     }
     const wsBase = resolved.base.replace(/^http/, "ws")
+    let idle: ReturnType<typeof setInterval> | undefined
     const ok = server.upgrade(req, {
       data: {
         kind: "proxy",
@@ -1019,7 +1132,16 @@ export async function proxyPreview(
           : {}),
         upstream: null,
         queue: [],
+        onOpen(close) {
+          idle = setInterval(() => {
+            if (currentGrant(parsed.token)) return
+            clearInterval(idle)
+            close(1008, "revoked")
+          }, 2_000)
+          idle.unref()
+        },
         onActivity: () => Boolean(touchPreviewToken(parsed.token)),
+        onClose: () => clearInterval(idle),
       },
     })
     return ok
@@ -1035,11 +1157,6 @@ export async function proxyPreview(
   // rebuilt into a URL, which turned `%3F` and `%23` inside a segment into a
   // query and a fragment and `%2F` into a separator — another resource.
   const send = (target: string) => {
-    const registration = previewAuth.get(key)
-    const auth =
-      registration && registration.port === port
-        ? { page: registration.page, owner: registration.owner }
-        : null
     const requestHeaders = stripPreviewRequestHeaders(
       req.headers,
       auth,
@@ -1054,7 +1171,11 @@ export async function proxyPreview(
     )
   }
   let attempt = await send(resolved.base)
-  if (attempt.response === undefined && attempt.hop === "upstream_connect") {
+  // A dropped reply does not tell us whether the request took effect.
+  // Never replay a write, even if it had an empty body.
+  const safe = req.method === "GET" || head
+  if (safe && attempt.hop === "upstream_connect") {
+    if (!active()) return stopped()
     // Nothing answers on the registered port. The usual way here is a
     // desktop that slept with the registry left behind and came back
     // without its preview servers (the dashboard mints only once the
@@ -1063,10 +1184,16 @@ export async function proxyPreview(
     // sibling requests — and never more often for a preview that is really
     // down. A sibling may have done it already, so the registry is read
     // again first.
-    const revived = await revivePreview(grant.userId, grant.sessionId, port)
-    if (revived !== null) {
-      port = revived
-      portFromCache = false
+    const revived = await revivePreview(
+      grant.userId,
+      grant.sessionId,
+      port,
+      active,
+    )
+    if (!active()) return stopped()
+    if (revived?.port != null) {
+      port = revived.port
+      auth = revived.auth
       const next = await address(port)
       if (!next.ok) return next.response
       attempt = await send(next.base)
@@ -1076,35 +1203,30 @@ export async function proxyPreview(
     attempt.response !== undefined &&
     (attempt.response.status === 401 || attempt.response.status === 403) &&
     portFromCache &&
-    (req.method === "GET" || head)
+    safe
   ) {
     // `ob-preview restart` reuses the same port with freshly rotated UUID
     // tokens. If a cached port/auth pair drew a 401/403 on a safe request,
     // re-read the registry once and retry when the port or tokens changed.
-    const prevPort = port
-    const prevAuth = previewAuth.get(key)
-    portCache.delete(key)
-    const freshPort = await readPreviewPort(
-      grant.userId,
-      grant.sessionId,
-    ).catch(() => null)
-    if (freshPort !== null) {
-      portCache.set(key, { port: freshPort, at: Date.now() })
-      const nextAuth = previewAuth.get(key)
-      const changed =
-        freshPort !== prevPort ||
-        nextAuth?.page !== prevAuth?.page ||
-        nextAuth?.owner !== prevAuth?.owner
-      if (changed) {
-        void attempt.response.body?.cancel().catch(() => {})
-        port = freshPort
-        const target =
-          freshPort !== prevPort ? await address(port) : resolved
-        if (!target.ok) return target.response
-        attempt = await send(target.base)
-      }
+    if (!active()) return stopped(attempt.response)
+    const registration = await fresh()
+    if (!active()) return stopped(attempt.response)
+    if (
+      registration?.port != null &&
+      (registration.port !== port ||
+        registration.auth?.page !== auth?.page ||
+        registration.auth?.owner !== auth?.owner)
+    ) {
+      void attempt.response.body?.cancel().catch(() => {})
+      const target =
+        registration.port !== port ? await address(registration.port) : resolved
+      if (!target.ok) return target.response
+      auth = registration.auth
+      port = registration.port
+      attempt = await send(target.base)
     }
   }
+  if (!active()) return stopped(attempt.response)
   if (attempt.response === undefined)
     return upstreamError(req, port, attempt.hop, attempt.error)
   const framePrefix = previewFrameUrl(parsed.token)
@@ -1129,11 +1251,18 @@ export async function proxyPreview(
     )
   }
   try {
+    // HTML and CSS may stall while the rewriter waits for more bytes.
+    // Guard that read too. If it consumed the input it can return a buffer
+    // or replay a buffered prefix, which needs its own delivery check.
+    const upstream = livePreviewResponse(attempt.response, parsed.token)
+    const response = await rewritePreviewBody(upstream, framePrefix)
+    if (!active()) return stopped(response)
     return previewFrameCors(
       req,
-      await rewritePreviewBody(attempt.response, framePrefix),
+      upstream.bodyUsed ? livePreviewResponse(response, parsed.token) : response,
     )
   } catch (error) {
+    if (!active()) return stopped()
     // The upstream died mid-body (the HTML/CSS rewrite buffers it).
     return upstreamError(req, port, "upstream_body", error)
   }
@@ -1174,7 +1303,11 @@ export async function mintPreviewFrame(
   user: Pick<User, "id">,
   sessionIdRaw: string,
   daemon: () => Promise<PreviewDaemon | Response>,
+  active: () => boolean,
+  signal?: AbortSignal,
 ): Promise<Response> {
+  const stopped = () => signal?.aborted || !active()
+  const denied = () => Response.json({ error: "unauthorized" }, { status: 401 })
   const sessionId = screenSessionId(sessionIdRaw)
   if (!sessionId)
     return Response.json(
@@ -1186,7 +1319,9 @@ export async function mintPreviewFrame(
       { error: "sandbox threads have no preview", code: "preview_unavailable" },
       { status: 400 },
     )
+  if (stopped()) return denied()
   const resolved = await daemon()
+  if (stopped()) return denied()
   if (resolved instanceof Response) return resolved
   let root: string
   try {
@@ -1199,15 +1334,20 @@ export async function mintPreviewFrame(
       )
     throw error
   }
+  if (stopped()) return denied()
   if (db.sandboxBySession?.(root))
     return Response.json(
       { error: "sandbox threads have no preview", code: "preview_unavailable" },
       { status: 400 },
     )
-  const port = await readPreviewPort(user.id, root)
-  if (port === null)
+  const registry = await readPreviewRegistry(user.id, root)
+  if (stopped()) return denied()
+  if (!registry)
     return Response.json({ error: "preview is not running" }, { status: 404 })
-  const minted = mintPreviewToken(user.id, root)
+  const key = `${user.id}\0${root}`
+  portCache.delete(key)
+  portReads.delete(key)
+  const minted = mintPreviewToken(user.id, root, active)
   return Response.json({
     frameUrl: minted.frameUrl,
     expiresAt: minted.expiresAt,

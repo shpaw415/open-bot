@@ -41,12 +41,14 @@ import {
 import { EventHub } from "./events"
 import { sessionBusyTracker } from "./session-busy"
 import { refreshPacks } from './pack-sync'
-import { setFileWatchSink } from "./file-watch"
+import { setFileWatchSink, stopFileWatches } from "./file-watch"
 import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
+import { accountSweep, backgroundInventory } from "./maintenance"
 import { startModelCatalogRefresh } from "./model-refresh"
 import { startInventoryRefresh } from "./model-inventory-refresh"
 import { openaiOauthBrokerActive } from "./openai-oauth-broker"
-import { hashPassword, randomToken } from "./passwords"
+import { bootstrapEmail, bootstrapPending } from "./admin-bootstrap"
+import { randomToken } from "./passwords"
 import { schedulePluginCompatSweep } from "./plugin-compat"
 import { dispatchPermissionAsks } from "./permission-asks"
 import { PushNotifier } from "./push-notify"
@@ -119,6 +121,7 @@ async function shutdown(): Promise<never> {
   const results = await Promise.allSettled([
     ...servers.map(async (server) => server.stop(true)),
     Promise.resolve().then(() => sites?.close()),
+    stopFileWatches(),
     workers.shutdown(),
   ])
   if (results.some((result) => result.status === "rejected")) {
@@ -143,17 +146,13 @@ else if (workerStatus !== "disabled")
 if (!db.getSetting('guided_tours_since')) db.setSetting('guided_tours_since',String(Date.now()))
 ensureTeamVikingOverlay(db)
 
-const defaultEmail = "admin@localhost"
-if (db.userCount() === 0) {
-  const defaultPassword = randomToken()
-  console.log(
-    `open-bot bootstrap admin ${defaultEmail} password: ${defaultPassword}`,
-  )
+db.atomic(() => {
+  if (db.userCount() !== 0) return
   const id = crypto.randomUUID()
   db.createUser({
     id,
-    email: defaultEmail,
-    passwordHash: hashPassword(defaultPassword),
+    email: bootstrapEmail,
+    passwordHash: bootstrapPending,
     role: "admin",
     createdAt: Date.now(),
     mustChangePassword: true,
@@ -170,7 +169,7 @@ if (db.userCount() === 0) {
     thinkingEffort: null,
     lastActiveAt: Date.now(),
   })
-}
+})
 
 const middlewareEvents = messageEvents(db, (user, event) => hub.emit(user, event))
 function notifyMiddleware(user: string, event: import("./events").HubEvent) {
@@ -311,18 +310,23 @@ onDesktopUp(async (userId) => {
     )
   })
 })
-// Background pumps for already-running desktops so plugin hooks, media
-// capture, and other event observers work with no dashboard attached.
-for (const row of db.activeDesktops(0)) {
-  hub.ensurePump(row.userId)
-  scheduleBriefRecovery(row.userId)
+// Discover running desktops after a restart without a pump and a recovery
+// timer per sleeping account. The minute sweep retries failed inventories
+// and picks up external starts. Normal wakes use onDesktopReady immediately.
+function syncDesktopObservers(state: Awaited<ReturnType<typeof backgroundInventory>>) {
+  for (const { userId } of db.activeDesktops(0)) {
+    const running = state(userId) === "running"
+    if (currentStart(userId)) continue
+    if (hub.reconcileBackground(userId, running)) scheduleBriefRecovery(userId)
+  }
 }
+void backgroundInventory().then(syncDesktopObservers).catch(console.error)
 // Page-server lifecycle: the lazy idle sweep and the always-on supervisor,
 // which also adopts the servers a control-plane restart left running.
 startPluginPageSupervisor(db, hub)
 void sweepPageServers(hub).catch(() => {})
-setFileWatchSink((userId, files) => {
-  hub.emit(userId, { type: "project.files", properties: { files } })
+setFileWatchSink((userId, properties) => {
+  hub.emit(userId, { type: "project.files", properties })
 })
 sites = await configuredSites(db)
 if (exiting) await exiting
@@ -378,15 +382,10 @@ setInterval(() => resumeThreadAnswers(db, hub), 10_000)
 // A request the user has not answered is raised again in open dashboards,
 // so an agent that waits is not forgotten.
 setInterval(() => remindPendingQuestions(db, hub), 60_000)
-const checkingCouncils = new Set<string>()
+const recoverCompletions = accountSweep((id) => recoverCouncilCompletions(db, id, hub))
+const checkPlugins = accountSweep((id) => schedulePluginCompatSweep(db, id, hub))
 setInterval(() => {
-  for (const { userId } of db.activeDesktops(0)) {
-    if (checkingCouncils.has(userId)) continue
-    checkingCouncils.add(userId)
-    void recoverCouncilCompletions(db, userId, hub)
-      .catch(console.error)
-      .finally(() => checkingCouncils.delete(userId))
-  }
+  void recoverCompletions(db.delegationRecoveryUsers()).catch(console.error)
 }, 30_000)
 
 const RESTART_COOLDOWN_MS = 5 * 60_000
@@ -394,19 +393,24 @@ setInterval(() => {
   void drainPendingVikingSkills(db, (userId) =>
     hub.emit(userId, { type: "catalog.changed" }),
   )
-  for (const { userId } of db.activeDesktops(0)) {
-    void schedulePluginCompatSweep(db, userId, hub)
-  }
 }, 60_000)
 const restartAttempts = new Map<string, number>()
 
 // Every minute: stop desktops idle past the cutoff (never mid-turn), and
 // restart desktops whose containers crashed while the user was still active.
+let sweepingDesktops = false
 setInterval(() => {
+  if (sweepingDesktops) return
+  sweepingDesktops = true
   void (async () => {
+    const state = await backgroundInventory()
+    syncDesktopObservers(state)
+    const running = db.enabledPluginUsers().filter(({ userId }) => state(userId) === "running")
+    void checkPlugins(running).catch(console.error)
     const cutoff = Date.now() - idleMinutes * 60 * 1000
     try {
       for (const row of db.idleDesktops(cutoff)) {
+        if (state(row.userId) !== "running") continue
         if ((await desktopPhase(row.userId)) !== "running") continue
         if (await desktopBusy(row.userId, db.desktop(row.userId))) continue
         // The busy probe takes seconds: the user may have come back during
@@ -422,6 +426,8 @@ setInterval(() => {
     }
     try {
       for (const row of db.activeDesktops(cutoff)) {
+        const status = state(row.userId)
+        if (!status || status === "running") continue
         if (currentStart(row.userId)) continue
         if (sleptRecently(row.userId)) continue
         const last = restartAttempts.get(row.userId) ?? 0
@@ -468,5 +474,7 @@ setInterval(() => {
         }`,
       )
     }
-  })()
+  })().catch(console.error).finally(() => {
+    sweepingDesktops = false
+  })
 }, 60_000)

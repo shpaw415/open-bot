@@ -87,7 +87,8 @@ window.addEventListener("pagehide", () => finish())
 
 - Call capture directly from a user action. Each screen share needs a fresh click and source selection. For optional shared audio, pass `audio: true` alongside `video: true` to `getDisplayMedia` and handle an empty `getAudioTracks()`. Screen audio and microphone input are separate.
 - Pass constraints to `getUserMedia`. The dashboard applies them at the source. Check the actual preview dimensions if resolution matters.
-- Classic remembers approval or denial for each device combination in the current app tab. Close and reopen the tab to reconsider a denial. Desktop clears the decision when the window loses focus.
+- A visible, interactive app can start capture without a dashboard prompt if the browser already grants the dashboard access to every requested camera and microphone. Always show an active capture indicator and a Stop control.
+- Classic remembers explicit approval or denial for each device combination in the current app tab. Close and reopen the tab to reconsider a denial. Desktop clears the decision when the window loses focus.
 - Keep the original promise pending through the dashboard's **Retry** flow. On denial, cancellation or expiry, show a visible fallback and wait for a new click. Never auto-request on load, restore or a timer.
 - Stopping video leaves audio running. The example ends the whole session when any source ends, including when the user stops sharing in the browser. For independent controls, stop only the selected track and keep the other one's live indicator visible. Call `finish()` on component teardown too. It discards late results.
 - Explain recording, storage and transmission before adding any of them. Keep a visible Stop control and localize labels and status messages with the rest of the app.

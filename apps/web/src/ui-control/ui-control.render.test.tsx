@@ -94,6 +94,8 @@ describe("UI Control guardrails, protected surfaces, and overlay", () => {
       "/config/mcp",
       "/config/sandbox",
       "/config/backup",
+      "/config/workers",
+      "/config?tab=workers",
       "/config/endpoints",
       "/providers",
     ]) {

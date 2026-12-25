@@ -67,6 +67,17 @@ function parseJsonc(text: string): unknown {
 }
 
 describe("docs drift", () => {
+  test("voice snippets leave the time limit to the host approval dialog", () => {
+    for (const path of [
+      seedSkill("plugin-creator/reference/shell-surfaces.md"),
+      join(repoRoot, "examples/floating-voice/CONFIG.md"),
+    ]) {
+      const snippets = [...readFileSync(path, "utf8").matchAll(/openbot\.voice\.start\(\{([^}]*)\}\)/g)]
+      expect(snippets.length).toBeGreaterThan(0)
+      for (const [, options] of snippets) expect(options).not.toContain("maxDurationSeconds")
+    }
+  })
+
   test("the creator guide shows both FAB calls and a valid opt-in widget", () => {
     const guide = readFileSync(seedSkill("plugin-creator/reference/shell-surfaces.md"), "utf8")
     for (const call of ["openbot.fab.show(id)", "openbot.fab.hide(id)"]) {
@@ -871,6 +882,31 @@ describe("docs drift", () => {
     expect(creator).toContain("reference/dashboard-pages.md")
   })
 
+  test("both plugin indexes lead to dashboard controls that validate on an app scaffold", () => {
+    const card = "dashboard-actions.md"
+    expect(guide("SKILL")).toContain(`../plugin-creator/${card}`)
+    expect(readFileSync(seedSkill("plugin-creator/SKILL.md"), "utf8")).toContain(card)
+    const text = readFileSync(seedSkill(`plugin-creator/${card}`), "utf8")
+    const snippet = /```json\n([\s\S]*?)```/.exec(text)?.[1]
+    if (!snippet) throw Error("Missing dashboard actions example")
+    const fields = JSON.parse(snippet)
+    const app = JSON.parse(
+      readFileSync(join(repoRoot, "examples/voice-tools/open-bot.plugin.json"), "utf8"),
+    )
+    const result = validatePluginManifest({
+      ...app,
+      ...fields,
+      dashboard: { pages: app.dashboard.pages, tabs: app.dashboard.tabs, ...fields.dashboard },
+    })
+    if (!result.ok) throw Error(JSON.stringify(result.issues))
+    expect(fields.permissions).toEqual({
+      dashboardActions: ["open.chat", "chat.dictate", "chat.readMessage"],
+    })
+    expect(result.manifest.dashboard?.contributions).toContainEqual({
+      command: "listen", slot: "chat.message.controls",
+    })
+  })
+
   test("both plugin indexes lead to a valid inline renderer example", () => {
     const creator = readFileSync(seedSkill("plugin-creator/SKILL.md"), "utf8")
     expect(creator).toContain("../plugin/chat-renderers.md")
@@ -935,14 +971,18 @@ describe("docs drift", () => {
     cites(reviewStatus, "0 is `pass`")
     cites(reviewStatus, "3 still in flight")
     // What `ob-plugin list` marks, and the pause / retry commands.
+    const status = guide("status")
     for (const marker of [
       "(disabled)",
       "(team pack)",
       "(pack removed)",
       "(setup failed — ob-plugin setup ",
       "(skill sync warning — re-run the install)",
-    ])
+      "(install warning — check Config → Plugins)",
+    ]) {
       cites(cliSource, marker)
+      cites(status, marker)
+    }
     // An install a team pack provides is updated from the pack, and the CLI
     // says so instead of answering "up to date" or reinstalling over it.
     cites(cliSource, "is managed by a team pack: its version is the pack's")

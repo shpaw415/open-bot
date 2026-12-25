@@ -1,3 +1,5 @@
+import { FileActions } from "../plugin-resources"
+import { SelectedDestination } from "../dashboard-arrival"
 import Box from "@shpaw415/mui-lite/Box"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Typography from "@shpaw415/mui-lite/Typography"
@@ -14,7 +16,7 @@ import { api, ensureDesktopReady } from "../api"
 import { searchParam, useBackLayer, usePaneNav } from "../back-nav"
 import { useDirtyFlag } from "../dirty-form"
 import { confirmDiscard } from "../discard-guard"
-import { type EventStream, useDebounced, useMobile } from "../hooks"
+import { type EventStream, useMobile } from "../hooks"
 import {
   ArrowBackIcon,
   ChatIcon,
@@ -34,6 +36,7 @@ import {
 import Editor from "../MonacoEditor"
 import { PARAM_FILE } from "../routes"
 import { useThemeMode } from "../theme"
+import { useToolPalette } from "../use-tool-palette"
 import {
   baseName,
   decodeContent,
@@ -48,6 +51,7 @@ import {
   relPath,
   type TreeEntry,
 } from "./file-utils"
+import { useProjectChanges } from "./project-changes"
 import { ProjectTerminal } from "./ProjectTerminal"
 import {
   iconColors,
@@ -270,6 +274,13 @@ const EDITOR_OPTIONS: Monaco.editor.IStandaloneEditorConstructionOptions = {
   padding: { top: 8 },
 }
 
+function without<T>(map: Record<string, T>, path: string) {
+  if (!Object.hasOwn(map, path)) return map
+  const next = { ...map }
+  delete next[path]
+  return next
+}
+
 type PanelTab = "terminal" | "thread"
 
 export function Ide({
@@ -289,7 +300,11 @@ export function Ide({
   const paneNav = usePaneNav()
   const { pushSearch } = paneNav
   const { mode } = useThemeMode()
-  const vscode = useMemo(() => vscodeTheme(mode), [mode])
+  const editorColors = useToolPalette("editor")
+  const vscode = useMemo(
+    () => vscodeTheme(mode, editorColors),
+    [mode, editorColors],
+  )
   const [root, setRoot] = useState<TreeEntry[] | null>(null)
   const [treeError, setTreeError] = useState("")
   const [quickError, setQuickError] = useState("")
@@ -302,7 +317,8 @@ export function Ide({
   const [saved, setSaved] = useState<Record<string, string>>({})
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [previews, setPreviews] = useState<Record<string, FileContent>>({})
-  const [loadingFile, setLoadingFile] = useState(false)
+  const [loading, setLoading] = useState<Record<string, boolean>>({})
+  const loadingFile = active && loading[active]
   const [saving, setSaving] = useState(false)
   const [toast, setToast] = useState<Toast | null>(null)
   const [quickOpen, setQuickOpen] = useState(false)
@@ -315,7 +331,6 @@ export function Ide({
   const [panelTab, setPanelTab] = useState<PanelTab>("terminal")
   const [panelHeight, setPanelHeight] = useState(280)
   const [termStarted, setTermStarted] = useState(false)
-  const [termEpoch, setTermEpoch] = useState(0)
 
   const stateRef = useRef({ active, draft, saved, project, saving })
   stateRef.current = { active, draft, saved, project, saving }
@@ -323,7 +338,11 @@ export function Ide({
   const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null)
   const editorColRef = useRef<HTMLDivElement>(null)
   const dockRef = useRef<HTMLDivElement>(null)
-  const touchedRef = useRef<Set<string>>(new Set())
+  const previousFile = useRef("")
+  const stale = useRef(new Set<string>())
+  const models = useRef(new Map<string, Monaco.editor.ITextModel>())
+  const reads = useRef(new Map<string, AbortController>())
+  const savingPath = useRef<string | null>(null)
   const showPanelRef = useRef<(tab: PanelTab) => void>(() => {})
 
   const showToast = useCallback((text: string, error = false) => {
@@ -365,9 +384,10 @@ export function Ide({
   }, [onThreadDock, panelOpen, panelTab])
 
   const listDir = useCallback(
-    async (dir: string): Promise<TreeEntry[]> => {
+    async (dir: string, signal?: AbortSignal): Promise<TreeEntry[]> => {
       const body = await api<unknown>(
         `/api/projects/${project.id}/files?path=${encodeURIComponent(dir)}`,
+        { signal },
       )
       return parseEntries(body, dir).filter(
         (entry) => !(entry.name === ".git" && entry.isDir),
@@ -387,25 +407,6 @@ export function Ide({
       )
     }
   }, [listDir, project.path])
-
-  /** Re-list specific directories after file events without touching others. */
-  const refreshDirs = useCallback(
-    async (dirs: string[]) => {
-      for (const dir of dirs) {
-        try {
-          const entries = await listDir(dir)
-          if (dir === project.path) setRoot(entries)
-          else
-            setChildren((current) =>
-              current[dir] ? { ...current, [dir]: entries } : current,
-            )
-        } catch {
-          // transient — the next event batch retries
-        }
-      }
-    },
-    [listDir, project.path],
-  )
 
   const dirty = useMemo(() => {
     const out: Record<string, boolean> = {}
@@ -430,134 +431,185 @@ export function Ide({
     return [...pins, ...tabs.filter((path) => !pinSet.has(path))]
   }, [pinned, tabs])
 
-  const reloadActive = useCallback(
-    async (path: string) => {
+  const cancelRead = useCallback((path: string) => {
+    reads.current.get(path)?.abort()
+    reads.current.delete(path)
+  }, [])
+
+  const releaseFile = useCallback(
+    (path: string) => {
+      cancelRead(path)
+      setSaved((current) => without(current, path))
+      setDraft((current) => without(current, path))
+      setPreviews((current) => without(current, path))
+      setLoading((current) => without(current, path))
+    },
+    [cancelRead],
+  )
+
+  // Monaco keeps detached models (including their undo stacks) by URI.
+  // Release the ones owned by closed or invalidated tabs after a switch.
+  useEffect(() => {
+    for (const [path, model] of models.current) {
+      if (model.isDisposed()) models.current.delete(path)
+      else if (saved[path] === undefined && !model.isAttachedToEditor()) {
+        models.current.delete(path)
+        model.dispose()
+      }
+    }
+  }, [saved])
+  useEffect(() => {
+    const owned = models.current
+    const pending = reads.current
+    return () => {
+      for (const read of pending.values()) read.abort()
+      pending.clear()
+      previousFile.current = ""
+      for (const model of owned.values()) {
+        if (!model.isDisposed() && !model.isAttachedToEditor()) model.dispose()
+      }
+      owned.clear()
+      savingPath.current = null
+    }
+  }, [])
+
+  // Only the current read may install a file. A keystroke or close cancels
+  // it synchronously, even before React commits the new dirty state.
+  const readFile = useCallback(
+    async (path: string, refresh = false) => {
+      stale.current.delete(path)
+      cancelRead(path)
+      const read = new AbortController()
+      reads.current.set(path, read)
+      if (!refresh) setLoading((current) => ({ ...current, [path]: true }))
       try {
         const body = await api<unknown>(
           `/api/projects/${project.id}/file?path=${encodeURIComponent(path)}`,
+          { signal: read.signal },
         )
+        if (read.signal.aborted || dirtyRef.current[path]) return
         const content = decodeContent(baseName(path), body)
-        if (content?.kind !== "text") return
-        const viewState = editorRef.current?.saveViewState()
-        setSaved((current) => ({ ...current, [path]: content.text }))
-        setDraft((current) => ({ ...current, [path]: content.text }))
-        const editor = editorRef.current
-        if (viewState && editor) {
-          requestAnimationFrame(() => editor.restoreViewState(viewState))
+        if (content?.kind === "text") {
+          const editor =
+            stateRef.current.active === path && refresh
+              ? editorRef.current
+              : null
+          const view = editor?.saveViewState()
+          setSaved((current) => ({ ...current, [path]: content.text }))
+          setDraft((current) => ({ ...current, [path]: content.text }))
+          setPreviews((current) => without(current, path))
+          if (editor && view) {
+            requestAnimationFrame(() => {
+              if (
+                editorRef.current === editor &&
+                stateRef.current.active === path &&
+                !dirtyRef.current[path]
+              )
+                editor.restoreViewState(view)
+            })
+          }
+        } else if (content) {
+          setSaved((current) => without(current, path))
+          setDraft((current) => without(current, path))
+          setPreviews((current) => ({ ...current, [path]: content }))
         }
-      } catch {
-        // the file may have been unlinked; the tree refresh shows it
+      } catch (error) {
+        // A background read can fail when the file was just removed.
+        if (!read.signal.aborted && !refresh)
+          showToast(
+            error instanceof Error ? error.message : "could not open the file",
+            true,
+          )
+      } finally {
+        if (reads.current.get(path) === read) {
+          reads.current.delete(path)
+          setLoading((current) => without(current, path))
+        }
       }
     },
-    [project.id],
+    [cancelRead, project.id, showToast],
   )
 
-  /** Apply a debounced batch of file events: refresh trees, reload clean active file. */
-  const flushTouched = useCallback(() => {
-    const files = [...touchedRef.current]
-    touchedRef.current.clear()
-    if (files.length === 0) return
-    const dirs = new Set<string>([project.path])
-    for (const file of files) {
-      let dir = dirName(file)
-      while (dir.startsWith(project.path) && dir.length > project.path.length) {
-        dirs.add(dir)
-        dir = dirName(dir)
-      }
-    }
-    void refreshDirs([...dirs])
-    const snapshot = stateRef.current
-    const activePath = snapshot.active
-    if (activePath && files.includes(activePath)) {
-      if (dirtyRef.current[activePath])
-        showToast(
-          `${baseName(activePath)} changed on the desktop — your edits are unsaved`,
-        )
-      else void reloadActive(activePath)
-    }
-  }, [project.path, refreshDirs, reloadActive, showToast])
-  const flushTouchedDebounced = useDebounced(flushTouched, 350)
-
   useEffect(() => {
-    if (!subscribe) return
-    return subscribe((event) => {
-      let touched: string[] | null = null
-      if (event.type === "project.files") {
-        const props = event.properties as { files?: unknown } | undefined
-        if (Array.isArray(props?.files)) touched = props.files as string[]
-      } else if (
-        event.type === "file.watcher.updated" ||
-        event.type === "file.edited"
-      ) {
-        const props = event.properties as { file?: unknown } | undefined
-        if (typeof props?.file === "string") touched = [props.file]
+    if (active && stale.current.has(active)) void readFile(active)
+  }, [active, readFile])
+
+  useProjectChanges(project.path, subscribe, async (files, signal) => {
+    let currentRead: Promise<void> | undefined
+    for (const path of tabs) {
+      if (files && !files.has(path)) continue
+      if (dirtyRef.current[path]) {
+        showToast(
+          `${baseName(path)} changed on the desktop — your edits are unsaved`,
+        )
+      } else if (path === active) {
+        currentRead = readFile(path, true)
+      } else if (!stale.current.has(path)) {
+        // Refresh a background tab on selection, never download every open file.
+        stale.current.add(path)
+        releaseFile(path)
       }
-      if (!touched) return
-      let hit = false
-      for (const file of touched) {
-        if (typeof file !== "string") continue
-        if (!file.startsWith(`${project.path}/`)) continue
-        hit = true
-        touchedRef.current.add(file)
+    }
+    // A directory we never opened has no cached tree to update.
+    const paths = files && [...files]
+    const dirs = [
+      project.path,
+      ...Object.keys(children).filter(
+        (dir) => !paths || paths.some((file) => file.startsWith(`${dir}/`)),
+      ),
+    ]
+    for (const dir of dirs) {
+      if (signal.aborted) return
+      try {
+        const entries = await listDir(dir, signal)
+        if (signal.aborted) return
+        if (dir === project.path) setRoot(entries)
+        else setChildren((current) => ({ ...current, [dir]: entries }))
+      } catch {
+        // Leave the last good tree intact until the next batch.
       }
-      if (hit) flushTouchedDebounced()
-    })
-  }, [flushTouchedDebounced, project.path, subscribe])
+    }
+    await currentRead
+  })
 
   useEffect(() => {
     void refreshTree()
   }, [refreshTree])
 
   const openFile = useCallback(
-    async (path: string) => {
+    (path: string) => {
       setActive(path)
       setTabs((current) =>
         current.includes(path) ? current : [...current, path],
       )
-      if (saved[path] !== undefined || previews[path] !== undefined) return
-      setLoadingFile(true)
-      try {
-        const body = await api<unknown>(
-          `/api/projects/${project.id}/file?path=${encodeURIComponent(path)}`,
-        )
-        const content = decodeContent(baseName(path), body)
-        if (content?.kind === "text") {
-          setSaved((current) => ({ ...current, [path]: content.text }))
-          setDraft((current) => ({ ...current, [path]: content.text }))
-          setPreviews((current) => {
-            const next = { ...current }
-            delete next[path]
-            return next
-          })
-        } else {
-          setPreviews((current) => ({ ...current, [path]: content }))
-        }
-      } catch (error) {
-        showToast(
-          error instanceof Error ? error.message : "could not open the file",
-          true,
-        )
-      } finally {
-        setLoadingFile(false)
-      }
+      if (
+        saved[path] !== undefined ||
+        previews[path] !== undefined ||
+        reads.current.has(path)
+      )
+        return
+      return readFile(path)
     },
-    [previews, project.id, saved, showToast],
+    [previews, readFile, saved],
   )
 
   // The active file rides ?file= (replace — tab switches do not stack
   // history; Back still leaves the project in one step, and a reload or
   // shared link reopens the same file).
-  const initialFileRef = useRef(searchParam(paneNav.search, PARAM_FILE))
+  const requestedFile = searchParam(paneNav.search, PARAM_FILE)
   useEffect(() => {
-    const file = initialFileRef.current
-    if (!file) return
-    initialFileRef.current = ""
-    void openFile(file)
-  }, [openFile])
-  useEffect(() => {
-    if (initialFileRef.current) return
-    pushSearch({ [PARAM_FILE]: active }, { replace: true })
-  }, [active, pushSearch])
+    // A reviewed navigation can select another file in this already mounted
+    // project. Do not let the previous tab overwrite the new history entry.
+    if (previousFile.current !== requestedFile) {
+      previousFile.current = requestedFile
+      if (requestedFile && requestedFile !== active) {
+        void openFile(requestedFile)
+        return
+      }
+    }
+    if (requestedFile !== (active ?? ""))
+      pushSearch({ [PARAM_FILE]: active }, { replace: true })
+  }, [requestedFile, active, openFile, pushSearch])
 
   const toggleDir = useCallback(
     (dir: string) => {
@@ -587,9 +639,11 @@ export function Ide({
     const value = snapshot.draft[path]
     if (value === undefined) return
     if (value === snapshot.saved[path]) return
+    savingPath.current = path
     setSaving(true)
     try {
       await ensureDesktopReady()
+      if (savingPath.current !== path) return
       await api(
         `/api/projects/${snapshot.project.id}/file?path=${encodeURIComponent(path)}`,
         {
@@ -598,6 +652,7 @@ export function Ide({
           body: value,
         },
       )
+      if (savingPath.current !== path) return
       setSaved((current) => ({ ...current, [path]: value }))
       showToast(`Saved ${baseName(path)}`)
     } catch (error) {
@@ -606,33 +661,42 @@ export function Ide({
         true,
       )
     } finally {
+      savingPath.current = null
       setSaving(false)
     }
   }, [showToast])
 
-  const closeTab = useCallback((path: string) => {
-    if (
-      dirtyRef.current[path] &&
-      !window.confirm(`Discard unsaved changes to ${baseName(path)}?`)
-    ) {
-      return
-    }
-    setPinned((current) => current.filter((item) => item !== path))
-    setTabs((current) => {
-      const next = current.filter((item) => item !== path)
-      setActive((currentActive) => {
-        if (currentActive !== path) return currentActive
-        const pins = pinnedRef.current.filter((item) => current.includes(item))
-        const ordered = [
-          ...pins,
-          ...current.filter((item) => !pins.includes(item)),
-        ]
-        const at = ordered.indexOf(path)
-        return ordered[at + 1] ?? ordered[at - 1] ?? null
+  const closeTab = useCallback(
+    (path: string) => {
+      if (
+        dirtyRef.current[path] &&
+        !window.confirm(`Discard unsaved changes to ${baseName(path)}?`)
+      ) {
+        return
+      }
+      stale.current.delete(path)
+      releaseFile(path)
+      if (savingPath.current === path) savingPath.current = null
+      setPinned((current) => current.filter((item) => item !== path))
+      setTabs((current) => {
+        const next = current.filter((item) => item !== path)
+        setActive((currentActive) => {
+          if (currentActive !== path) return currentActive
+          const pins = pinnedRef.current.filter((item) =>
+            current.includes(item),
+          )
+          const ordered = [
+            ...pins,
+            ...current.filter((item) => !pins.includes(item)),
+          ]
+          const at = ordered.indexOf(path)
+          return ordered[at + 1] ?? ordered[at - 1] ?? null
+        })
+        return next
       })
-      return next
-    })
-  }, [])
+    },
+    [releaseFile],
+  )
 
   const togglePin = useCallback((path: string) => {
     setPinned((current) =>
@@ -817,6 +881,8 @@ export function Ide({
           overflow: "hidden",
         }}
       >
+        <SelectedDestination page="projects" id={project.id}
+          child={active && !loadingFile && (saved[active] !== undefined || activePreview) ? active : undefined} />
         {/* Title bar */}
         <Box
           sx={{
@@ -871,7 +937,10 @@ export function Ide({
           >
             {activeBase ? `${activeBase} — ${project.name}` : project.name}
           </Box>
-          <Box sx={{ width: mobile ? 232 : 192 }} />
+          <Box sx={{ maxWidth: mobile ? "50%" : 240, overflow: "auto" }}>
+            {active && !dirtyRef.current[active] && !loadingFile &&
+              (saved[active] !== undefined || activePreview) && <FileActions path={active} />}
+          </Box>
         </Box>
 
         {/* Body */}
@@ -1231,6 +1300,17 @@ export function Ide({
                     loading={<CircularProgress size={1.6} />}
                     onMount={(editor) => {
                       editorRef.current = editor
+                      const trackModel = () => {
+                        const model = editor.getModel()
+                        const path = stateRef.current.active
+                        if (model && path) models.current.set(path, model)
+                      }
+                      trackModel()
+                      editor.onDidChangeModel(trackModel)
+                      editor.onDidDispose(() => {
+                        if (editorRef.current === editor)
+                          editorRef.current = null
+                      })
                       editor.onDidChangeCursorPosition((event) => {
                         setCursor({
                           ln: event.position.lineNumber,
@@ -1240,6 +1320,7 @@ export function Ide({
                     }}
                     onChange={(value) => {
                       if (active === null) return
+                      cancelRead(active)
                       const text = value ?? ""
                       setDraft((current) => ({ ...current, [active]: text }))
                     }}
@@ -1382,7 +1463,10 @@ export function Ide({
                     >
                       <IconAction
                         label="Kill terminal"
-                        onClick={() => setTermEpoch((epoch) => epoch + 1)}
+                        onClick={() => {
+                          setTermStarted(false)
+                          setPanelOpen(false)
+                        }}
                       >
                         <DeleteIcon width={15} height={15} />
                       </IconAction>
@@ -1419,7 +1503,6 @@ export function Ide({
                       }}
                     >
                       <ProjectTerminal
-                        key={termEpoch}
                         project={project}
                         active={panelOpen && panelTab === "terminal"}
                       />

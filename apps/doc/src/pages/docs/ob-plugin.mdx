@@ -12,8 +12,10 @@ Full plugin lifecycle from the desktop (`scripts/ob-plugin.sh`, seed skill `plug
 ```sh
 # Authoring
 ob-plugin new NAME                    # React dashboard in ~/plugins-create/NAME
+ob-plugin new NAME --template theme    # theme and appearance pack, no page server
 ob-plugin new NAME --template plain    # plain TypeScript starter
 ob-plugin new NAME --template react-dashboard  # also react-fab, react-floating, react-full
+ob-plugin project DIR                 # verify or add this checkout in Projects → Plugins
 ob-plugin council start DIR --from SESSION
 ob-plugin council finish DIR          # after all reviewers approve
 ob-thread council close NAME          # use the returned council name
@@ -54,6 +56,24 @@ ob-plugin restart ID                  # bounce the page server (wakes a sleeping
 
 When a task needs a capability you lack, `ob-plugin search` first and install a fit — only scaffold with `ob-plugin new` when nothing suitable exists.
 
+## Dashboard projects
+
+`ob-plugin new` and `init` register the new folder in **Projects → Plugins**. A successful local `ob-plugin install --path DIR` also checks the link for a checkout directly under `~/plugins-create`. Preview and marketplace installs leave Projects alone.
+
+For a manual checkout, a clone or a registration warning, run `ob-plugin project ~/plugins-create/my-plugin`. It checks the exact folder, keeps an existing display name and adds a missing link. If a different folder owns the name, it tries `my-plugin (plugin)`. If both names are taken, use `ob-project add --path ~/plugins-create/my-plugin --name "My other plugin"`.
+
+The project command returns a nonzero status if it cannot verify the link. A registration failure during creation or installation prints a warning and preserves the files and installation result. Retry only the project command when control is reachable.
+
+## Create a theme
+
+Run `ob-plugin new evening-star --template theme` or `ob-plugin init evening-star --template theme` on a desktop with plugin API 1.6.0 or newer. Open `~/plugins-create/evening-star/open-bot.plugin.json`. The starter provides a light and dark palette, surface colors, a navigation indicator, a chat mascot and an 8×8 star. The Nightfall pack groups those choices by ID. The other two files are the author and installation guides.
+
+Edit the palette in `dashboard.themes` and the presets in `dashboard.appearance`. Keep the pack references in sync when you rename an ID. After source review, run `ob-plugin validate DIR` and `ob-plugin test DIR`. A successful test returns `mode: "none"` because there is no page or server to build.
+
+Run `ob-plugin dev DIR` to open Theme studio after council approval. If the plugin has an app or page server too, use `ob-plugin dev DIR --theme`. Open the printed `url` for the inspector or `stageUrl` to fill the browser. Try Chat, Desktop, Controls, Tools and Colors. The studio uses sample data and reports contrast in both modes. See the [agent walkthrough](https://github.com/shpaw415/open-bot/blob/main/docs/plugin-appearance.md#test-a-theme-before-installation) for automation and screenshots.
+
+After installation, open **Config → Appearance** to preview both modes, apply the pack and try Undo. Installation alone leaves the current appearance unchanged.
+
 ## Preferred file viewers
 
 Run `ob-plugin conflicts --all` to see active `file:` keys, their current `name` and available `choices`. For example, if `file:.csv` is currently `default` and Stock Dashboard is listed:
@@ -71,7 +91,7 @@ Every plugin ships a repo-root `CONFIG.md` (`ob-plugin new` scaffolds the templa
 
 ## Worker authoring preview
 
-For a Worker-only checkout, run `ob-plugin validate DIR` and `ob-plugin doctor DIR` to check the Worker contract pinned to 1.3.0. The desktop plugin host supports API 1.4.0. Both checks are static for Workers. Desktop plugins can execute code during `doctor`, so follow the normal review process for those.
+For a Worker-only checkout, run `ob-plugin validate DIR` and `ob-plugin doctor DIR` to check the Worker contract pinned to 1.3.0. The desktop plugin host supports API 1.6.0. Both checks are static for Workers. Desktop plugins can execute code during `doctor`, so follow the normal review process for those.
 
 After council approval, run `ob-plugin council check DIR` and `ob-plugin test DIR` on the reviewed revision. Expect `mode: "worker"` and `deployment: "disabled"`. Review the declared routes and `requiresOwnerGrant`. For an installed ID, `ob-plugin status ID` reports status without credentials.
 
@@ -80,11 +100,15 @@ After council approval, run `ob-plugin council check DIR` and `ob-plugin test DI
 - [Versioned occupancy](/docs/worker-examples#versioned-occupancy) pairs `rooms.v2` with `openbot.rooms.v2`. Check the optional decrement and reset permissions and the count and peak event fields.
 - A [live room](/docs/worker-examples#live-room-with-two-sessions) also declares `worker.socket`. Verify `descriptor.socket` uses `/rooms` and `openbot.rooms.v1`. The gateway handles connections and replay.
 
-Reading a checkout needs a running desktop. Only the operator runs the [isolated harness](/docs/worker-runtime#run-the-checks). The owner approves the staged version, room access, alarms and service grants. Leave secret issuance to the owner in **Config → Endpoints**. Never request the secret or send a live order as a probe. Skip desktop preview and publishing for Workers.
+Reading a checkout needs a running desktop. Only the operator runs the [isolated harness](/docs/worker-runtime#run-the-checks). The owner approves the staged version, room access, alarms and service grants. Leave secret issuance to the owner in **Config → Workers**. Never request the secret or send a live order as a probe. Skip desktop preview and publishing for Workers.
 
 ## Publishing flow
 
-Before running a checkout, start its review from an interactive chat. Security and Good practices always review; UI/UX joins for a dashboard or textbox buttons/renderers. Reviews require a native OpenCode model with restricted tools. Read the reports, finish the review, close the council, then check approval. Changes including version bumps require a new review. Keep only release files in the checkout: the GitHub tag must match the reviewed contents (excluding `.git` and `node_modules`). The daily guard triages changes for an interactive review.
+Start the review from an interactive chat before running a checkout. Select **Codex**, **Claude Code** or a native OpenCode model in the creator chat. Sign in to the selected CLI in **Config → Providers**. With a CLI subscription, OpenCode reads the files and sends the results to a fresh reviewer with its own tools disabled. If the desktop lacks isolated review support, update and restart it or select a native model.
+
+Security and Good practices always review. UI/UX joins for a dashboard, textbox UI or chat renderer. Directive joins when the checkout contains `DIRECTIVE.md`. Read the reports, finish the review, close the council, then check approval. If a reviewer failed, wait for the council to go idle and run `ob-plugin council resume DIR` on the unchanged checkout. Every edit, including a version bump, requires a new review. The GitHub tag must match the reviewed checkout except for `.git` and `node_modules`.
+
+For desktop plugins, `ob-plugin doctor` runs tests in a writable copy of the reviewed directory. Use `mkdtempSync(join(tmpdir(), "auth-"))` for temporary state. Each sandbox run also provides a fresh, writable `/tmp/opencode`. Desktop files under `/tmp` are hidden, so keep test fixtures in the checkout and use relative paths. Temporary files and the copy share the sandbox’s size limit.
 
 1. `ob-plugin doctor DIR` — catch manifest/repo/tag problems first.
 2. `ob-plugin publish DIR` — registers the manifest on the marketplace; the GitHub repo and the `v<version>` release must already exist (the scaffold README and the `plugin` skill's checklist carry the git commands), and only `--dev` does the commit → push → tag → release itself. Publishing auto-enqueues the **security and privacy review** and, once approved, moves `latest_version` (see [Marketplace](/docs/marketplace)).

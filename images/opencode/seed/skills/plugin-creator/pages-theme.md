@@ -2,7 +2,18 @@
 
 Read this before writing any `dashboard` section. If the user only needs to *see* data, stop at cards — an app page is the most expensive shape to build and test.
 
+For a plugin that opens dashboard pages or adds pins, page actions or Chat controls, see [dashboard actions](dashboard-actions.md).
+
 For new interactive apps (React, API 1.5.0) read [the React starter card](react.md). Its frozen browser build replaces the plain app.ts setup below.
+
+## Create a theme without a page
+
+Use `ob-plugin new evening-star --template theme` or `ob-plugin init evening-star --template theme` for an appearance plugin. Keep `compatibility.minApiVersion` at `1.6.0` or later. The starter has only a manifest, README and CONFIG guide. It needs no page, runtime, permissions or files.
+
+- Supply up to four `dashboard.themes` palettes. Each needs an ID, a name and both `light` and `dark`. Use seven opaque `#RRGGBB` values in each mode. Check `text`, `muted` and `accent` against `background` and `surface`, plus white against `primary`, at 4.5:1 or better. Use `border` for decorative dividers.
+- Put optional tints in `dashboard.appearance.tokens[].colors.light` and `.dark` using `elevated`, `message` and `nav`. The host checks each tint against the current palette, including palettes from other plugins. Failed tints revert to the safe default.
+- The Nightfall pack combines `theme`, `tokens`, `chrome`, `chat` and `brand`. Each value is an ID in the corresponding local list. Keep references in sync. A brand or desktop `art` value contains exactly 64 cells in row order from the top left. Use `.` for transparent, `a` for accent, `p` for primary, `s` for surface and `t` for text. Use the schema's named presets for effects and sound. Never send CSS, scripts or asset URLs into the shell.
+- Follow the normal source review. Run `ob-plugin validate DIR`, `ob-plugin test DIR` and `ob-plugin doctor DIR`. Expect `mode: "none"` from the test. Run the [theme studio check](testing.md#test-a-theme-before-installation) before installation. Check the installed pack in **Config → Appearance**. Preview both modes, check keyboard focus and label contrast, mix a second palette and verify Undo. The user decides whether to apply it.
 
 ## Pick the tab kind
 
@@ -70,51 +81,29 @@ const ws = new WebSocket(wsUrl)
 
 In React, pass `useTheme()` to the generated `App`. It maps host tokens to `--ob-*` on `.ob-app` and sets `data-mode`. The following manual wiring is for plain apps.
 
-Pages follow the dashboard. Use `prefers-color-scheme` as a fallback until the dashboard sends `openbot.theme.mode` and `.tokens`. `openbot.theme.onChange(listener)` returns an unsubscribe function. No page-level toggle. After the media rule, map the live variables as shown below:
+Pages follow the dashboard. A mode hint can arrive before any tokens, especially for embedded apps. Keep fallbacks even when `data-ob-theme` is present. Use `prefers-color-scheme` or system colors for the initial view and avoid page-level toggles. For canvas, read `openbot.theme.tokens` initially and subscribe with `openbot.theme.onChange(listener)`. Unsubscribe on teardown. Repaint when any color changes, including a new palette in the same mode.
+
+The seven author colors and `nav`, `elevated`, `message`, `secondary`, `on-primary`, `focus`, `success`, `warning` and `danger` are available as `--ob-<name>`. Older hosts may only send the seven base colors. Keep a status label or icon alongside each status color.
 
 ```css
-/* Light is the default; dark is an override. Every color goes through a
-   variable — a raw hex outside :root is a bug. */
-:root {
-  --bg: #eef0f4;
-  --surface: #ffffff;
-  --text: #171a20;
-  --muted: #5b6472;
-  --border: #d8dde6;
-  --accent: #2563eb;
-  --accent-text: #ffffff;
-  --danger: #b42318;
-  --radius: 8px;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0e1014;
-    --surface: #171b21;
-    --text: #f3f4f6;
-    --muted: #9aa4b2;
-    --border: #2a2f38;
-    --accent: #4a6cf7;
-    --danger: #f97066;
-  }
-}
-:root[data-ob-theme] {
-  --bg: var(--ob-background);
-  --surface: var(--ob-surface);
-  --text: var(--ob-text);
-  --muted: var(--ob-muted);
-  --border: var(--ob-border);
-  --accent: var(--ob-primary);
-}
+:root { color-scheme: light dark; }
 body {
+  background: var(--ob-background, Canvas);
+  color: var(--ob-text, CanvasText);
   font-family: system-ui, sans-serif;
-  margin: 0;
-  padding: 24px;
-  background: var(--bg);
-  color: var(--text);
+}
+.panel { background: var(--ob-elevated, var(--ob-surface, Canvas)); }
+.save {
+  background: var(--ob-primary, Highlight);
+  color: var(--ob-on-primary, HighlightText);
+}
+:focus-visible {
+  outline: 3px solid var(--ob-focus, var(--ob-accent, Highlight));
+  outline-offset: 2px;
 }
 ```
 
-`system-ui` only (no webfonts — they bloat the bundle, which must stay under the 32 MB cap and the 250,000-char per-file review window, and they break offline), muted text via `--muted`, one accent per view, controls `border: 1px solid var(--border)` on `var(--surface)`. Verify **both** schemes before shipping: `ob-chrome` click-testing under each `prefers-color-scheme` (see `testing.md`).
+For a plugin with an app and declared themes, switch the simulator's **Palette** control while editing a form. Check that drafts and focus survive. The fullstack simulator also accepts `POST <controlUrl>` with `{"palette":"forest"}` for an app offering that ID, or `{"palette":""}` to restore the built-in palette. Test both modes using `{"theme":"light"}` and `{"theme":"dark"}` as described in [testing.md](testing.md).
 
 ## Dashboard contributions
 

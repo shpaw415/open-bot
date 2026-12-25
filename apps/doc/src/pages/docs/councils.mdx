@@ -5,7 +5,9 @@ import { DocsShell } from "../../components/DocsShell";
 
 # Councils
 
-A council is an **agent team**: the coordinating agent delegates work to several teammates as hidden background threads, then reports back with a live viewer where you can watch every member work. Built on [agent threads](/docs/agent-threads) (`ob-thread start --council NAME`, seed skill `council`).
+A council is a team of one or more agents working alongside your conversation. The current agent handles work that fits its persona. When it needs help, it delegates to a council member and brings the result back here. You can follow each member in the council viewer.
+
+Asking the current persona by name keeps the work here. Asking a different persona to take the whole task uses a one-member council. The agent opens a separate [thread](/docs/agent-threads) only when you explicitly ask for one.
 
 ## Forming a council
 
@@ -19,7 +21,6 @@ ob-thread start --council researchers --role "Find primary sources" \
 - `--role TEXT` records the member's role in the roster.
 - `--model PROVIDER/MODEL`, `--effort LEVEL`, `--persona NAME` configure each member individually — a cheap researcher beside a deep reviewer at high effort, each with its own persona. Members with no explicit `--model` inherit the coordinator's stored pick.
 - `--from SESSION_ID` registers the delegation watch that wakes the coordinator when the team finishes (see below).
-- Plain teammates work the same way without `--council` — one delegated thread with a wake.
 
 The coordinating agent ends its reply with a marker like `![council: researchers](open-bot://council/researchers)`. In the chat bubble that marker becomes an **Open council** button.
 

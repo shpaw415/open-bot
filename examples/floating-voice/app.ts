@@ -37,7 +37,6 @@ type FloatingVoiceBridge = {
     start(opts: {
       personality: string
       language: string
-      maxDurationSeconds: number
       instructions: string
     }): Promise<VoiceSession>
   }
@@ -124,12 +123,11 @@ async function offerLive(): Promise<void> {
     if (!openbot.supports("voice.start")) return
     const offer = await openbot.voice.availability()
     if (!offer.available) return
-    const seconds = Math.min(60, offer.maxDurationSeconds)
     const price =
       offer.billing === "payg"
         ? `${offer.creditsPerMinute ?? 0} ${t("credits/min", "crédits/min")}`
         : t("Subscription", "Abonnement")
-    const label = `${t("Try live voice", "Essayer en direct")} · ${seconds} s · ${price}`
+    const label = `${t("Try live voice", "Essayer en direct")} · ${t("up to", "jusqu’à")} ${offer.maxDurationSeconds} s · ${price}`
     live.textContent = label
     live.hidden = false
     live.onclick = async () => {
@@ -146,7 +144,6 @@ async function offerLive(): Promise<void> {
         const session = await voice.start({
           personality: "user",
           language: "auto",
-          maxDurationSeconds: seconds,
           instructions: t(
             "Help me rehearse the opening of a talk. Keep your replies brief.",
             "Aide-moi à répéter l’introduction d’une présentation. Garde tes réponses brèves.",

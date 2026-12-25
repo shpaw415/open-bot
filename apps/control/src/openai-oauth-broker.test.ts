@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -18,11 +18,11 @@ import {
   extractOpenAiOauthEntry,
   getFreshOpenAiAccess,
   getTeamOpenAiOauth,
+  handleOpenAiBroker,
   isCodexOauthModel,
   OpenAiOauthBrokerError,
   openaiOauthBrokerActive,
   prepareCodexRequestBody,
-  resetOpenAiRefreshForTests,
   setTeamOpenAiOauth,
   teamOpenAiOauthPublic,
 } from "./openai-oauth-broker"
@@ -74,10 +74,6 @@ function freshDb() {
   }
   return db
 }
-
-beforeEach(() => {
-  resetOpenAiRefreshForTests()
-})
 
 describe("OpenAI OAuth token store and model filter", () => {
   test("extracts accountId and compute residency from JWT and redacts public state", () => {
@@ -224,6 +220,94 @@ describe("Codex request and response transforms", () => {
 })
 
 describe("single-flight refresh and broker HTTP handling", () => {
+  test("refreshes share work only within a database and the same grant", async () => {
+    const db = freshDb()
+    const other = freshDb()
+    const expired = { refresh: "rt", access: "at", expires: 0, capturedAt: 1 }
+    setTeamOpenAiOauth(db, expired)
+    setTeamOpenAiOauth(other, expired)
+    const late = Promise.withResolvers<Response>()
+    const original = getFreshOpenAiAccess(db, {
+      fetchImpl: (() => late.promise) as unknown as typeof fetch,
+    })
+    const otherRefresh = getFreshOpenAiAccess(other, {
+      fetchImpl: (async () =>
+        Response.json({ access_token: "other" })) as unknown as typeof fetch,
+    })
+    clearTeamOpenAiOauth(db)
+    setTeamOpenAiOauth(db, expired)
+    const replacement = getFreshOpenAiAccess(db, {
+      fetchImpl: (async () =>
+        Response.json({ access_token: "new" })) as unknown as typeof fetch,
+    })
+    late.resolve(Response.json({ access_token: "old" }))
+    await expect(original).rejects.toMatchObject({ status: 401 })
+    expect((await otherRefresh).access).toBe("other")
+    expect((await replacement).access).toBe("new")
+    expect(getTeamOpenAiOauth(db)?.access).toBe("new")
+    expect(getTeamOpenAiOauth(other)?.access).toBe("other")
+    db.close()
+    other.close()
+  })
+
+  test("disconnect blocks a pending rotation and errors omit provider detail", async () => {
+    const db = freshDb()
+    setTeamOpenAiOauth(db, { refresh: "rt", access: "at", expires: 0 })
+    await expect(
+      getFreshOpenAiAccess(db, {
+        fetchImpl: (async () =>
+          new Response("private detail", {
+            status: 503,
+          })) as unknown as typeof fetch,
+      }),
+    ).rejects.toMatchObject({
+      status: 502,
+      message: "OpenAI OAuth token refresh failed (503)",
+    })
+    const pending = getFreshOpenAiAccess(db, {
+      fetchImpl: (async () =>
+        Response.json({ access_token: "new" })) as unknown as typeof fetch,
+    })
+    clearTeamOpenAiOauth(db)
+    await expect(pending).rejects.toMatchObject({ status: 401 })
+    expect(getTeamOpenAiOauth(db)).toBeNull()
+    db.close()
+  })
+
+  test("a superseded response cannot retry or publish rate limits on the next grant", async () => {
+    const db = freshDb()
+    saveTeamConfig(db, { mode: "team" })
+    const grant = {
+      refresh: "rt",
+      access: "at",
+      expires: Date.now() + 3600_000,
+    }
+    setTeamOpenAiOauth(db, grant)
+    let calls = 0
+    let captured = false
+    const response = await handleOpenAiBroker(
+      new Request("http://localhost/", { method: "POST", body: "{}" }),
+      db,
+      false,
+      () => {},
+      {
+        fetchImpl: (async () => {
+          calls++
+          setTeamOpenAiOauth(db, { ...grant, access: "new" })
+          return new Response("private detail", { status: 401 })
+        }) as unknown as typeof fetch,
+        onRateLimitHeaders() {
+          captured = true
+        },
+      },
+    )
+    expect(response.status).toBe(401)
+    expect(await response.text()).not.toContain("private detail")
+    expect(calls).toBe(1)
+    expect(captured).toBe(false)
+    db.close()
+  })
+
   test("concurrent expired requests trigger exactly one refresh and persist the rotated refresh token", async () => {
     const db = freshDb()
     saveTeamConfig(db, { mode: "team" })
@@ -315,7 +399,9 @@ describe("single-flight refresh and broker HTTP handling", () => {
     const seenBodies: Record<string, unknown>[] = []
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
+      expect(init?.redirect).toBe("error")
       if (url.endsWith("/oauth/token")) {
+        expect(init?.signal).toBeInstanceOf(AbortSignal)
         refreshCalls += 1
         return Response.json({
           access_token: access2,

@@ -14,13 +14,15 @@ Keep test writes isolated. For any installed checks that create temporary data, 
 2. **Typecheck & test in isolation.** From the approved plugin root, follow the `sandbox` skill: `ob-sandbox check`, then:
    - `ob-sandbox run --copy -- tsc --noEmit -p tsconfig.json` (when `tsconfig.json` is present — must pass with zero strict-TS errors).
    - `ob-sandbox run --copy -- bun test` for hermetic zero-port tests including `smoke.test.ts` (`verifyPluginServer(app)` and `createPluginTestHarness(app)` run with zero ports and no `--loopback`).
+   - Create temporary test state with `mkdtempSync(join(tmpdir(), "auth-"))`. The sandbox gives each run a private `/tmp/opencode` too. Keep fixtures in the checkout because `ob-plugin doctor` cannot see files left in the desktop’s `/tmp`.
    - `ob-plugin compat-test ~/plugins-create/<slug>` (for `@open-bot/plugin-server` plugins — runs `verifyPluginServer(app)` + `selfTest(t)` inside `ob-sandbox` against the host runtime).
    Use stubs for external services, tools and cron side effects; no real keys or live state. If confinement is unverified, stay source-only and report the block. Only use the ephemeral-port fallback below when testing something that truly requires loopback. Never run hostile code on the desktop.
 3. **Static build, manifest, doctor & tour checks:**
-   - `ob-plugin test ~/plugins-create/<slug>` — verifies static manifest, UI/server builds, DB schema and declared guided tours (each parsed as the installer parses it) without executing `server.ts` — it never runs `bun test`. A plugin with no `dashboard.pages.ui` or `dashboard.pages.entry` has nothing to build: it answers `{ok: true, mode: "none", skipped}` and exits 0 (`ob-plugin dev` refuses it: nothing to preview).
+   - `ob-plugin test ~/plugins-create/<slug>` — verifies static manifest, UI/server builds, DB schema and declared guided tours (each parsed as the installer parses it) without executing `server.ts` — it never runs `bun test`. A plugin with no `dashboard.pages.ui` or `dashboard.pages.entry` has nothing to build: it answers `{ok: true, mode: "none", skipped}` and exits 0 (appearance plugins still have a visual preview).
    - `ob-plugin validate ~/plugins-create/<slug>` — prints the size budget first (before any build) and ends with one verdict: `valid`, `valid with warnings` (advisory), `rejected for publish: <reason>` (exit 1), or `unverified: <reason>` (exit 1 — control plane did not answer or refused the check; fix and retry). Fix every rejection in one pass.
    - `ob-plugin doctor ~/plugins-create/<slug>` — remote `repo` / `release tag` checks are expected to fail until pushed to GitHub, while every local gate and warning (manifest, budget, UI build, forbidden files, `minApiVersion`, `tsc`, `compat-test`, `*.test.ts`, tours, privacy) must be clean.
    - **Plugin guided tours (`dashboard.tours[]`):** run `ob-tour validate FILE --plugin DIR` (a bare `ob-tour validate FILE` checks a *personal* tour and rejects `page: "app:<tab>"` and `callback`; `--plugin DIR` reads the plugin's id and `kind: "app"` tabs from `DIR/open-bot.plugin.json` and checks the file the way the installer does). `ob-plugin test` runs the same check on every declared tour. Validate plugin tours with `ob-plugin validate` (manifest refs), `ob-plugin doctor` (JSON + non-empty `steps[]`), a `*.test.ts` test asserting `id`, `version >= 1`, bilingual `{en, fr}` `title`/`description`, `page: "app:<tab>"`, and unique step `id` slugs (the key is `id`; there is no `slug` field), plus `ob-plugin install --path` in Rung 5 (which runs the control plane's plugin `parseTour` validator).
+   - **Themes and appearance presets** — run the [theme studio check](#test-a-theme-before-installation) before installation, including for manifest-only plugins. For a plugin with both surfaces, also check the app below.
 4. **Coordinator UI check — enforced live landing, auth/framing, request-loop, navigation, and responsiveness verification** for dashboard pages (`kind: "app"` and `kind: "page"`). **Do not skip any of the four gates below**; a failure in any gate blocks install/handover until fixed in the checkout and re-reviewed:
    - **Never hand-roll a reverse proxy or open bare `http://127.0.0.1:<port>/`.** Start the full-stack framed simulator with `ob-process start --name review-ui --session SESSION -- ob-plugin dev ~/plugins-create/<slug>` (optional `--port N`; requires council approval; edits invalidate approval and require a fresh review + launch). Wait for the single-line JSON receipt on stdout (or nonzero exit with `{ok:false, error, stderrTail}`), and extract `url`, `stageUrl`, `framePrefix`, `diagnosticsUrl`, `controlUrl`, and `probeUrl` (plus `GET <base>state` for `{ state, routes }`).
      - `ob-plugin dev` compiles the frozen UI (`OPEN_BOT_PAGE_UI`) and server bundle, stages all declared `files[]` using production flat names (`ob-plugin-<id>-<name>`), runs your page server in a disposable `HOME`/`DATA_DIR` with `NODE_ENV=production` and fresh `OPEN_BOT_PAGE_TOKEN`/`OPEN_BOT_PAGE_OWNER_TOKEN`, backs `/api/plugins/db/{query,exec}` and `window.openbot.db` with one shared killable SQLite worker, and mounts the UI inside a real opaque-origin `<iframe sandbox="allow-scripts allow-forms allow-popups">` behind `/api/pages/_frame/<token>/` with production `FRAME_STORAGE_SHIM`, `window.openbot`, `OPTIONS` CORS preflights, header stripping/injection, and WebSocket proxying.
@@ -70,6 +72,52 @@ Keep test writes isolated. For any installed checks that create temporary data, 
 7. **Stress-test** with the `stress-test` skill before any publish (and after any behavior change): 3–5 cases from the user's seat — happy path end-to-end, missing/default config, hostile input (empty / very long / unicode / nonsense), dependency-down failure path, and a repeat run that must not corrupt state. File defects with `ob-report`, iterate, cap at 3 rounds. Personas and cron jobs are exercised via one-shot `ob-cron` runs (`--persona`, `ob-cron run`) since the current thread cannot switch. If fixes change security, UI, or behavior, run a follow-up `review.md` pass before handing over for use or publishing.
 
 8. **[Cleanup](cleanup.md)** — after all reviews and tests pass, remove test leftovers and verify the installed result, even for local-only plugins.
+
+## Test a theme before installation
+
+After council approval, launch `ob-plugin dev DIR` for a theme-only checkout. For a plugin with a page or server, add `--theme` before the optional `--port N`. This isolates the theme from the app. Use regular `dev` separately for the app. Static `ob-plugin test DIR` still reports `mode: "none"` for a theme with no app.
+
+Read the single JSON line with `mode: "theme"`. Keep its loopback URLs private. Open `url` on the desktop to change presets, try both modes, or select Fit, Mobile (390 px) or Split (400 px). Width is capped by the available space. Open `stageUrl` to give the preview the entire browser viewport. Both pages follow the same simulator settings. Each page keeps its own sample messages, notes and sound opt-in in memory. The studio never runs the plugin, installs a pack or saves to the account.
+
+For an agent session, replace `SESSION`, `DIR` and `FILE` with the screen ID, approved directory and a temporary PNG path. The launcher returns a registry ID in `.id`. Use it for logs and cleanup. The simulator writes the preview URLs to its job log. This example captures one view and stops the job on exit. Add further checks before the subshell ends to keep using the same preview.
+
+```sh
+(
+  set -eu
+  job=$(ob-process start --name review-theme --session SESSION -- ob-plugin dev DIR --theme)
+  id=$(printf '%s\n' "$job" | jq -er '.id')
+  trap 'ob-process stop "$id"' EXIT
+  for attempt in $(seq 1 20); do
+    receipt=$(ob-process log "$id" | jq -Rc 'fromjson? | select(.ok and .mode == "theme")' | head -n 1)
+    [ -z "$receipt" ] || break
+    sleep 1
+  done
+  [ -n "$receipt" ] || { echo "No theme receipt for $id" >&2; exit 1; }
+  stageUrl=$(printf '%s\n' "$receipt" | jq -er '.stageUrl')
+  controlUrl=$(printf '%s\n' "$receipt" | jq -er '.controlUrl')
+  diagnosticsUrl=$(printf '%s\n' "$receipt" | jq -er '.diagnosticsUrl')
+  ob-chrome --session SESSION navigate "$stageUrl"
+  curl -fsS -H 'Content-Type: application/json' -d '{"theme":"dark","view":"chat"}' "$controlUrl"
+  for attempt in $(seq 1 10); do
+    ready=$(ob-chrome --session SESSION eval '!!document.querySelector(".sample[data-view=chat][data-mode=dark][data-overflow=false][data-forced-colors=false]")' --raw)
+    [ "$ready" != true ] || break
+    sleep 1
+  done
+  [ "$ready" = true ] || { echo "Check layout, forced colors and the browser console" >&2; exit 1; }
+  ob-page --session SESSION read
+  ob-vnc --session SESSION capture FILE 2
+  curl -fsS "$diagnosticsUrl"
+)
+```
+
+- Use `ob-page` directly on `stageUrl`. From the studio's `url`, use `--frame` for component interactions. Wait for the requested `data-view`, `data-mode` and `data-overflow="false"` on `.sample`. When `data-forced-colors="true"`, the system overrides the theme. Check accessibility separately and repeat the palette check with forced colors off. Read the captures at desktop and mobile widths in both modes. Check keyboard focus and the browser console.
+- In Chat, type a draft, change modes and confirm it survives. Send it locally. In Desktop, type in Notes, minimize, check a task and return to Notes. In Controls, try a field, save the sample and inspect the protected dialog. Check Tools with and without an editor, terminal or chart preset. These are color samples using the dashboard mappings. Colors lists the 16 public tokens.
+- `GET stateUrl` returns the current settings. Send JSON to `controlUrl` to change `theme` (light or dark), `view` (chat, desktop, controls, tools or colors), `viewport` (fit, mobile or split), `pack` (local ID), or `selection` (slot to local ID, empty string for built-in). For Night Garden try `{"pack":"garden","selection":{"tools":"forest"}}`. A pack changes its named slots. Individual choices apply last. `{"reset":true}` clears styles. Audio always requires a separate local choice.
+- `GET diagnosticsUrl` reports both palettes, minimum text and focus contrast ratios and any replaced tints. Check `ok` and inspect both the fallback and the intended tint. Layout and behavior require a browser check. No active account, page server or plugin permissions are needed in the preview.
+- For manual sessions stop with `ob-process stop "$id"`. Edits require a fresh review and launch. Keep installed checks separate, including mixing providers and undo.
+## Dashboard actions
+
+For navigation, native controls, STT, TTS or draft insertion, run the [dashboard action checks](dashboard-actions.md#verify). Simulator receipts cover the app response. Verify real effects separately in the installed dashboard.
 
 ## Media capture checks
 

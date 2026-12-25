@@ -31,6 +31,9 @@ function makeFixture(overrides: {
     userIdByLlmToken: (token: string) => (token === "agent-tok" ? user.id : null),
     userById: (id: string) => (id === user.id ? user : null),
     sessionByHash: () => activeSession,
+    dashboardSessionActive: (id: string, _hash: string, now: number) =>
+      activeSession?.userId === id && activeSession.expiresAt > now &&
+      !user.disabled && !user.mustChangePassword,
     deleteSession: (id: string) => {
       if (activeSession?.id === id) activeSession = null
     },
@@ -43,7 +46,7 @@ function makeFixture(overrides: {
   } as unknown as Db
 
   const hub = {
-    attach() {},
+    attach() { return true },
     detach() {},
     emit() {},
   } as never

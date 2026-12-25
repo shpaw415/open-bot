@@ -1,4 +1,5 @@
 import { councilResumeLine } from "./plugin-review-state"
+import { reviewCompaction } from "./review-compaction"
 
 export const STARTING_GRACE_MS = 120_000
 export type SessionStatusMap = Record<string, { type: string }>
@@ -27,9 +28,13 @@ export async function fetchSessionStatusMap(
     try {
       const response = await fetch(`${base}/session/status`, {
         headers,
+        redirect: "error",
         signal: AbortSignal.timeout(4_000),
       })
-      if (!response.ok) continue
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {})
+        continue
+      }
       const map = parseSessionStatusMap(await response.json())
       if (map) return map
     } catch {
@@ -64,6 +69,34 @@ export function turnStateFromMessages(
   return "starting"
 }
 
+// A quiet reviewer can still be between the streamed text and the final
+// message update. A partial stop is not a completed review, even on daemons
+// that leave explicit idle entries. Errors and cuts keep their own diagnostics.
+export function reviewPending(
+  messages: unknown,
+  sessionId: string,
+  briefAt?: number | null,
+) {
+  if (!Array.isArray(messages)) return "unknown"
+  if (reviewCompaction(messages, sessionId)) return null
+  const info = messages.at(-1)?.info
+  if (!info) return "starting"
+  if (
+    info.role === "assistant" &&
+    !info.summary &&
+    (info.error ||
+      (info.finish && info.finish !== "stop" && info.finish !== "tool-calls") ||
+      (info.finish === "stop" && typeof info.time?.completed === "number"))
+  )
+    return null
+  const created = info.time?.created ?? briefAt
+  return typeof created === "number" &&
+    created > 0 &&
+    Date.now() - created > STARTING_GRACE_MS
+    ? "stalled"
+    : "starting"
+}
+
 export function sessionObservation(
   map: SessionStatusMap | null,
   id: string,
@@ -89,6 +122,21 @@ export function sessionObservation(
         ? councilResumeLine(resume)
         : `ob-thread post ${id} "<the brief>"`,
     }
+  }
+  if (resume && (!live || live === "idle")) {
+    const pending = reviewPending(messages, id, briefAt)
+    if (pending) {
+      const state = map ? pending : "unknown"
+      return {
+        state,
+        running: state === "unknown" ? null : state === "starting",
+        source: state === "unknown" ? ("none" as const) : ("messages" as const),
+      }
+    }
+    // The generic turn walk stops at the compaction user message. A
+    // verified quiet reviewer with a terminal report or failure is already settled.
+    if (map && !live)
+      return { state: "idle", running: false, source: "messages" as const }
   }
   if (live)
     return { state: live, running: live !== "idle", source: "live" as const }

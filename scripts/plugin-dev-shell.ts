@@ -1,3 +1,7 @@
+import type { ShellTheme } from "../packages/plugin-kit/src/shell"
+import { resolveTheme, type ResolvedTheme } from "../packages/plugin-kit/src/theme"
+import { dashboardCapabilities, dashboardParserScript, type DashboardActionName, type DashboardRequest } from "../packages/plugin-kit/src/dashboard-actions"
+
 export type AuthMode = "owner" | "public" | "expired"
 
 export type DevPermissions = {
@@ -25,18 +29,21 @@ export type DevSimState = {
   language: "en" | "fr"
   thread: string
   theme: "light" | "dark"
+  palette: string
   viewport: string
   stageOnly: boolean
   permissions: DevPermissions
 }
 
 export type Options = {
+  dashboardActions?: DashboardActionName[]
   pluginId: string
   actionId: string
   hasDatabase: boolean
   frozen: boolean
   framePrefix?: string
   routes?: DevRouteOption[]
+  themes?: ShellTheme[]
   initialState?: Partial<DevSimState>
   eventsUrl?: string
   bridgeEventUrl?: string
@@ -67,6 +74,7 @@ export function defaultSimState(opts: {
     language: "en",
     thread: "dev-a",
     theme: "light",
+    palette: "",
     viewport: "100%",
     stageOnly: false,
     permissions: { ...DEFAULT_PERMISSIONS },
@@ -75,6 +83,8 @@ export function defaultSimState(opts: {
 
 // Serialized into the page. Keep all runtime dependencies inside this function.
 function host(cfg: {
+  dashboardActions: DashboardActionName[]
+  dashboardMethods: string[]
   pluginId: string
   actionId: string
   hasDatabase: boolean
@@ -82,11 +92,12 @@ function host(cfg: {
   framePrefix: string
   routes: DevRouteOption[]
   state: DevSimState
+  palettes: { id: string; light: ResolvedTheme; dark: ResolvedTheme }[]
   eventsUrl: string
   bridgeEventUrl: string
   controlUrl: string
   tabContextId: string
-}) {
+}, parseDashboard: (value: unknown) => DashboardRequest | null) {
   const {
     pluginId,
     hasDatabase,
@@ -98,12 +109,20 @@ function host(cfg: {
     tabContextId,
   } = cfg
   const state = cfg.state
+  // A theme update carries the simulator's shared state. Keep this tab's
+  // explicit stage URL so the preview doesn't resize and lose its scroll.
+  const stage = new URLSearchParams(window.location?.search).get("stage")
   const el = (id: string) => document.getElementById(id)
   const select = (id: string) => el(id) as HTMLSelectElement | null
   const thread = select("thread")!
   const theme = select("theme")!
+  const palette = select("palette")!
   const viewport = select("viewport")!
   const agent = select("agent")!
+  const dashboardMode = select("dashboardMode")
+  const operations = new Map<string, string>()
+  let serial = 0
+  if (dashboardMode) dashboardMode.onchange = () => operations.clear()
   const storageSel = select("storage")!
   const dbSel = select("database")!
   const authSel = select("authMode")
@@ -157,11 +176,13 @@ function host(cfg: {
   }
 
   function applyStateToControls(next: DevSimState) {
+    if (thread.value !== next.thread || authSel?.value !== next.authMode) operations.clear()
     currentPath = next.path || "/"
     currentActionId = next.actionId ?? ""
     Object.assign(state.permissions, next.permissions)
     if (thread && thread.value !== next.thread) thread.value = next.thread
     if (theme && theme.value !== next.theme) theme.value = next.theme
+    palette.value = next.palette ?? ""
     if (viewport && viewport.value !== next.viewport) viewport.value = next.viewport
     if (authSel && authSel.value !== next.authMode) authSel.value = next.authMode
     if (langSel && langSel.value !== next.language) langSel.value = next.language
@@ -180,12 +201,13 @@ function host(cfg: {
       const targetKey = currentPath + "|" + currentActionId
       if (routeSel.value !== targetKey) routeSel.value = targetKey
     }
+    const stageOnly = stage === null ? next.stageOnly : stage === "1"
     if (document.body) {
-      if (next.stageOnly) document.body.dataset.stage = "1"
+      if (stageOnly) document.body.dataset.stage = "1"
       else delete document.body.dataset.stage
     }
     if (frame.style) {
-      frame.style.width = next.stageOnly ? "100%" : next.viewport || "100%"
+      frame.style.width = stageOnly ? "100%" : next.viewport || "100%"
     }
     const idEl = el("identity")
     if (idEl) idEl.textContent = [pluginId, currentActionId].filter(Boolean).join(" / ")
@@ -278,26 +300,8 @@ function host(cfg: {
 
   function colors() {
     const mode = theme.value === "dark" ? "dark" : "light"
-    const tokens =
-      mode === "dark"
-        ? {
-            background: "#111827",
-            surface: "#1f2937",
-            text: "#f9fafb",
-            muted: "#bac6d6",
-            border: "#475569",
-            accent: "#5eead4",
-            primary: "#93c5fd",
-          }
-        : {
-            background: "#f8fafc",
-            surface: "#ffffff",
-            text: "#111827",
-            muted: "#475569",
-            border: "#cbd5e1",
-            accent: "#047857",
-            primary: "#1d4ed8",
-          }
+    const selected = cfg.palettes.find(item => item.id === palette.value)
+    const tokens = (selected ?? cfg.palettes[0]!)[mode]
     send("ob-theme", { type: "ob-theme", mode, tokens })
   }
 
@@ -339,6 +343,7 @@ function host(cfg: {
       "apps.embed",
       "apps.render",
     ]
+    if (authSel?.value === "owner") names.push(...cfg.dashboardMethods)
     if (perm("storage") === "allow") {
       names.push(
         "storage",
@@ -473,6 +478,29 @@ function host(cfg: {
 
   async function handle(message: Record<string, unknown>) {
     switch (message.type) {
+      case "dashboard-action": {
+        const req = parseDashboard(message.request)
+        if (!req) return fail("invalid_request", "Invalid dashboard action")
+        if (suspended || authSel?.value !== "owner" || !cfg.dashboardActions.includes(req.action))
+          return fail("unsupported", "Dashboard action unavailable")
+        if (dashboardMode?.value !== "allow") return fail("denied", "Simulated refusal")
+        if (req.action.startsWith("chat.") && !thread.value)
+          return fail("stale_context", "Select a simulated conversation")
+        if (req.action === "chat.autoRead" && !req.enabled) {
+          if (!operations.delete(req.action)) return fail("stale_context", "No simulated auto-read lease")
+        } else if (req.op) {
+          if (operations.get(req.action) !== req.handle) return fail("stale_context", "Unknown operation")
+          operations.delete(req.action)
+          if (req.action === "chat.dictate" && req.op === "stop")
+            return { ok: true as const, value: { status: "accepted" } }
+        } else if (req.action === "chat.dictate" || req.action === "chat.readMessage" || req.action === "chat.autoRead") {
+          if (operations.has(req.action)) return fail("busy", "End the previous simulated operation")
+          const handle = "mock-" + ++serial
+          operations.set(req.action, handle)
+          return { ok: true as const, value: { status: "accepted", handle } }
+        }
+        return { ok: true as const, value: { status: "completed" } }
+      }
       case "agent-request":
         if (perm("agent") === "deny")
           return fail("permission_denied", "Agent requests disabled")
@@ -763,7 +791,7 @@ function host(cfg: {
       return
     const { type, id } = message
     if (typeof type !== "string") return
-    inspect("← " + type, message)
+    inspect("← " + type, type === "dashboard-action" ? { type } : message)
     if (type === "ob-ready") {
       const stateEl = el("state")
       if (stateEl) stateEl.textContent = suspended ? "Suspended" : "Connected"
@@ -831,7 +859,10 @@ function host(cfg: {
     if (event.source !== frame.contentWindow) return
     const code = result.ok ? undefined : result.error?.code
     reportBridgeEvent("out", type, result.ok, code)
-    send(type + (result.ok ? " · OK" : " · Error"), { id, ...result })
+    if (type === "dashboard-action" && event.ports?.length === 1) {
+      event.ports[0].postMessage({source: "open-bot-shell", id, ...result})
+      event.ports[0].close()
+    } else send(type + (result.ok ? " · OK" : " · Error"), { id, ...result })
     if (type === "db-write" && result.ok)
       send("db-changed", { type: "db-changed", seq: ++seq })
   })
@@ -868,6 +899,7 @@ function host(cfg: {
   }
 
   function reload() {
+    operations.clear()
     // Give each build a fresh WindowProxy so late replies cannot cross reloads.
     const next = frame.cloneNode(false) as HTMLIFrameElement
     next.src = frameUrlForCurrent()
@@ -908,6 +940,7 @@ function host(cfg: {
   }
 
   thread.onchange = () => {
+    operations.clear()
     capabilities()
     context()
     pushControl({ thread: thread.value })
@@ -915,6 +948,10 @@ function host(cfg: {
   theme.onchange = () => {
     colors()
     pushControl({ theme: theme.value })
+  }
+  palette.onchange = () => {
+    colors()
+    pushControl({ palette: palette.value })
   }
   agent.onchange = () => {
     capabilities()
@@ -947,6 +984,8 @@ function host(cfg: {
   }
   if (authSel) {
     authSel.onchange = () => {
+      operations.clear()
+      capabilities()
       pushControl({ authMode: authSel.value })
     }
   }
@@ -979,6 +1018,7 @@ function host(cfg: {
   const pauseBtn = el("pause")
   if (pauseBtn) {
     pauseBtn.onclick = () => {
+      operations.clear()
       suspended = !suspended
       frame.inert = suspended
       pauseBtn.textContent = suspended ? "Resume" : "Suspend"
@@ -1074,7 +1114,16 @@ export function devShell(options: Options): string {
       ...(options.initialState?.permissions ?? {}),
     },
   }
+  const themes = options.themes ?? []
+  const palettes = [undefined, ...themes].map(theme => ({
+    id: theme?.id ?? "",
+    light: resolveTheme("light", theme?.light).tokens,
+    dark: resolveTheme("dark", theme?.dark).tokens,
+  }))
   const config = JSON.stringify({
+    palettes,
+    dashboardActions: options.dashboardActions ?? [],
+    dashboardMethods: dashboardCapabilities(options.dashboardActions ?? []),
     pluginId,
     actionId,
     hasDatabase,
@@ -1132,10 +1181,14 @@ body[data-stage="1"] iframe{width:100%;height:100%;border-radius:0}
 <label>Language<select id="language"><option value="en">English</option><option value="fr">Français</option></select></label>
 <label>Mock thread<select id="thread"><option value="dev-a" data-persona="assistant">Launch plan</option><option value="dev-b" data-persona="designer">Design review</option><option value="">No thread</option></select></label>
 <label>Plugin theme<select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select></label>
+<label>Palette<select id="palette"><option value="">Built-in</option>${themes
+    .map(theme => `<option value="${escapeHtml(theme.id)}">${escapeHtml(theme.name)}</option>`)
+    .join("")}</select></label>
 <label>Viewport<select id="viewport"><option value="100%">Fit available</option><option value="390px">Phone · 390 px</option><option value="400px">Split · 400 px</option><option value="768px">Tablet · 768 px</option><option value="1280px">Desktop · 1280 px</option><option value="pane" disabled>Plugin width</option></select></label>
 <small role="status" id="state"></small><button id="pause">Suspend</button><button id="reload">Reload frame</button></section>
 <article aria-label="Sandbox preview"><iframe sandbox="allow-scripts allow-forms allow-popups" referrerpolicy="no-referrer" allow="microphone 'src'; camera 'src'; autoplay 'src'; geolocation 'src'; midi 'src'; display-capture 'src'" title="Local plugin preview"></iframe></article>
 <aside aria-label="Simulator tools"><fieldset><legend>Simulated permissions</legend>
+${options.dashboardActions?.length ? '<label>Dashboard actions<select id="dashboardMode"><option value="deny">Deny</option><option value="allow">Mock receipts only</option></select></label>' : ""}
 <label>Agent request<select id="agent"><option value="deny">Deny</option><option value="sent">Mock sent</option><option value="queued">Mock queued</option></select></label>
 <label>Storage<select id="storage"><option value="allow">In memory</option><option value="deny">Deny</option></select></label>
 <label>Database<select id="database" ${hasDatabase ? "" : "disabled"}><option value="allow">${hasDatabase ? "Disposable" : "Not declared"}</option><option value="deny">Deny</option></select></label>
@@ -1145,5 +1198,5 @@ body[data-stage="1"] iframe{width:100%;height:100%;border-radius:0}
 <p>Local data only. Agent requests return a receipt without sending a message.</p></fieldset>
 <div class="row"><h2>Bridge events</h2><button id="clear">Clear</button></div>
 <small>Latest 100 · ← from frame · → to frame</small><div tabindex="0" role="region" aria-label="Event inspector" id="events"></div></aside></main>
-<script>(${host.toString()})(${config})</script></body></html>`
+<script>(${host.toString()})(${config},${dashboardParserScript()})</script></body></html>`
 }

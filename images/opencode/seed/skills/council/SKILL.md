@@ -10,22 +10,18 @@ live in a split pane beside the chat — member list, running dots, and each
 member's transcript. `ob-thread` starts the members; the council marker in
 your final reply opens the viewer.
 
-Councils are not just for big teams: they are the only way to start work
-outside this thread. A single helper, a persona teammate, a background job,
-or a detached long job is a council of one — the control plane refuses
-`ob-thread start` without `--council` (sandbox threads excepted), so the
-dashboard thread list stays the user's own conversations. `--standalone`
-exists only for a separate thread the user explicitly asked for; never use
-it for work you delegated yourself. Quick fan-out that finishes inside this
-turn can still use the built-in task tool.
+Always delegate through council members, even for one quick helper or a
+whole task. Keep work your persona can handle here. Never duplicate your
+own assignment under the same persona. Use `--standalone` only when the
+user explicitly asks for a separate thread.
 
 Start a council (run one command per member, same name every time; pass
 `--from` with your own session id — the screen id in your system line — so
 the control plane knows to wake this thread):
 
 ```sh
-ob-thread start --council auth-review --from ses_YOURID --role Researcher --model grok/grok-4.5 --title "OAuth paths" --message "Map every OAuth path in ~/project/api and write findings to workspace/auth-paths.md"
-ob-thread start --council auth-review --from ses_YOURID --role Reviewer --persona "Software manager" --model openai/gpt-5 --effort high --title "Token storage" --message "Review how tokens are stored in ~/project/api and write findings to workspace/token-storage.md"
+ob-thread start --council auth-review --from ses_YOURID --role Researcher --persona researcher --model grok/grok-4.5 --title "OAuth paths" --message "Map every OAuth path in ~/project/api and write findings to workspace/auth-paths.md"
+ob-thread start --council auth-review --from ses_YOURID --role Reviewer --persona software-manager --model openai/gpt-5 --effort high --title "Token storage" --message "Review how tokens are stored in ~/project/api and write findings to workspace/token-storage.md"
 ```
 
 Then end your final reply with the marker (the slug must match):
@@ -93,8 +89,8 @@ Rules:
   jobs=2` in `.cargo/config.toml`) and keep one browser tab per member when
   the team is large. If members report `idle` but the desktop died
   (`desktop is not running`, OOM), revive it and rerun the council.
-- If you lack expertise or a required skill or MCP tool, run `ob-persona
-  list --verbose` first. Match the specialty and check both scopes. Use
+- Before delegating, run `ob-persona list --verbose`. Exclude your active
+  persona ID, match the specialty and check both scopes. Use
   `--persona ID` for that member even on a quick task: `--role` alone
   is just a label. If you are the member and cannot do the brief, return
   the blocker to your coordinator instead of passing it on again.
@@ -130,11 +126,6 @@ Rules:
   instead) and leave a brief plain-language update (no "STEP CAP" or member IDs)
   if ending the foreground turn. Decide when you start when you can; relaunch
   when you could not.
-- Subagents you spawn inside a member with the built-in task tool show up
-  under "Subagents" in the viewer automatically, transcripts included.
-  There is no plain `ob-thread start --hidden` helper anymore — loose
-  starts are refused, so anything you would once have hidden is a member
-  here instead.
 - You do not need to poll. When the last member finishes, this thread is
   woken automatically with a `[council: name]` message — the start output
   shows `wake` ("armed"); passing `--from <your session id>` (the screen id

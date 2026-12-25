@@ -333,15 +333,19 @@ type StoreState = {
   lastStatusAt: number | null
 }
 
-let store: StoreState = {
+const emptyStore: StoreState = {
   data: null,
   loading: false,
   refreshing: false,
   error: "",
   lastStatusAt: null,
 }
-let inflightLoad: Promise<SubscriptionUsageResponse | null> | null = null
-let inflightRefresh: Promise<SubscriptionUsageResponse | null> | null = null
+let store = emptyStore
+let pending: {
+  controller: AbortController
+  refresh: boolean
+  request: Promise<SubscriptionUsageResponse | null>
+} | null = null
 const listeners = new Set<() => void>()
 
 function emit() {
@@ -355,97 +359,61 @@ function emit() {
 }
 
 export function resetSubscriptionUsageStore() {
-  store = {
-    data: null,
-    loading: false,
-    refreshing: false,
-    error: "",
-    lastStatusAt: null,
-  }
-  inflightLoad = null
-  inflightRefresh = null
+  pending?.controller.abort()
+  pending = null
+  store = emptyStore
   emit()
 }
 
-export function seedSubscriptionUsageStore(
-  data: SubscriptionUsageResponse | null,
-) {
-  store = {
-    data,
-    loading: false,
-    refreshing: false,
-    error: "",
-    lastStatusAt: data ? Date.now() : null,
-  }
-  emit()
-}
-
-export function loadSubscriptionUsage(): Promise<SubscriptionUsageResponse | null> {
-  if (inflightLoad) return inflightLoad
-  store = { ...store, loading: store.data === null, error: "" }
-  emit()
-  const req = fetchSubscriptionUsage()
+// A refresh includes the latest passive data. Readers can join it, but an
+// earlier passive read must never overwrite a refresh or a new session.
+function requestUsage(refresh: boolean) {
+  if (pending && (!refresh || pending.refresh)) return pending.request
+  pending?.controller.abort()
+  const controller = new AbortController()
+  const read = refresh ? refreshSubscriptionUsage : fetchSubscriptionUsage
+  const request = read(controller.signal)
     .then((data) => {
-      store = {
-        data,
-        loading: false,
-        refreshing: store.refreshing,
-        error: "",
-        lastStatusAt: Date.now(),
-      }
-      emit()
+      if (controller.signal.aborted) return null
+      store = { ...emptyStore, data, lastStatusAt: Date.now() }
       return data
     })
     .catch((err: unknown) => {
+      if (controller.signal.aborted) return null
       store = {
         ...store,
         loading: false,
+        refreshing: false,
         error: err instanceof Error ? err.message : "failed",
       }
-      emit()
       return null
     })
     .finally(() => {
-      if (inflightLoad === req) inflightLoad = null
+      if (pending?.controller !== controller) return
+      pending = null
+      emit()
     })
-  inflightLoad = req
-  return req
+  pending = { controller, refresh, request }
+  store = {
+    ...store,
+    loading: !refresh && !store.data,
+    refreshing: refresh,
+    error: "",
+  }
+  emit()
+  return request
 }
 
-export function triggerSubscriptionUsageRefresh(): Promise<SubscriptionUsageResponse | null> {
-  if (inflightRefresh) return inflightRefresh
-  store = { ...store, refreshing: true, error: "" }
-  emit()
-  const req = refreshSubscriptionUsage()
-    .then((data) => {
-      store = {
-        data,
-        loading: false,
-        refreshing: false,
-        error: "",
-        lastStatusAt: Date.now(),
-      }
-      emit()
-      return data
-    })
-    .catch((err: unknown) => {
-      store = {
-        ...store,
-        refreshing: false,
-        error: err instanceof Error ? err.message : "failed",
-      }
-      emit()
-      return null
-    })
-    .finally(() => {
-      if (inflightRefresh === req) inflightRefresh = null
-    })
-  inflightRefresh = req
-  return req
+export function loadSubscriptionUsage() {
+  return requestUsage(false)
+}
+
+export function triggerSubscriptionUsageRefresh() {
+  return requestUsage(true)
 }
 
 export function useSubscriptionUsage(enabled = true) {
-  const [snap, setSnap] = useState<StoreState>(() => store)
+  const [snap, setSnap] = useState<StoreState>(emptyStore)
   const { subscribe } = useEventStream(enabled)
 
   useEffect(() => {

@@ -27,6 +27,7 @@ describe(".dockerignore", () => {
       "**/.wrangler",
       "apps/marketplace/.frame-master",
       "**/.git",
+      "**/*.log",
       "**/*.sqlite",
       "**/*.sqlite-journal",
       "**/.env*",
@@ -34,6 +35,11 @@ describe(".dockerignore", () => {
       "config/ai.ts",
       "deploy/.env",
       "deploy/hosting",
+      "**/.terraform",
+      "**/*.tfstate*",
+      "**/*.tfvars",
+      "**/*.tfvars.json",
+      "**/*.tfplan",
     ]) {
       expect(index(pattern)).toBeGreaterThan(-1)
     }

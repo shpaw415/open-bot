@@ -9,7 +9,6 @@ import {
   lazy,
   Suspense,
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -41,6 +40,10 @@ import { NewCronResults } from "./CronResults"
 import { CronView } from "./CronView"
 import { ConversationsProvider } from "./conversations"
 import { Dashboard } from "./Dashboard"
+import { DashboardHost } from "./dashboard-host"
+import { checkArrival } from "./dashboard-arrival"
+import { type DashboardNavigate, dashboardUrl, dashboardPage, dashboardPair } from "./dashboard-navigation"
+import { DashboardPins, PageCommands, PlacementButtons, useDashboardSearch } from "./dashboard-placements"
 import { clearComposerSeed, setComposerSeed } from "./dashboard-data"
 import { useOverlayA11y } from "./dialog-a11y"
 import { dirtyForms } from "./dirty-form"
@@ -71,7 +74,7 @@ import {
 } from "./notices"
 import { resetSubscriptionUsageStore } from "./subscription-usage"
 import { openNotifiedThread, setNoticeFocus } from "./notify"
-import { loadNotifyPolicy } from "./notify-policy"
+import { loadNotifyPolicy, resetNotifyPolicyStore } from "./notify-policy"
 import { unsubscribePush } from "./push"
 import { PluginSurfaces } from "./PluginSurfaces"
 import { pluginActionsOf, pluginActionUrl, runTarget } from "./plugin-actions"
@@ -88,7 +91,7 @@ import {
   type PluginsViewStatus,
   pluginTabs,
 } from "./plugin-tabs"
-import { pluginThemes, SetShellTheme } from "./plugin-theme"
+import { AppearanceProvider } from "./AppearanceProvider"
 import { PluginsProvider, pluginsAwaitingRoute, usePlugins } from "./plugin-ui"
 import { WindowContext, type WindowHost } from "./plugin-window"
 import {
@@ -456,8 +459,9 @@ export function App() {
         ) {
           replyTourContext(event.properties, mobile, me.language)
         }
-        if (event.type !== "team.changed") return
-        resetTeamModeCache()
+        if (event.type === "team.changed") resetTeamModeCache()
+        else if (event.type !== "chat.model.changed" ||
+          (event.properties as { sessionId?: string })?.sessionId) return
         void api<Me>("/api/me")
           .then((next) =>
             setMe((current) => (current?.id === next.id ? next : current)),
@@ -913,19 +917,8 @@ function Shell({
   themeMode: "dark" | "light"
 }) {
   const pluginsState = usePlugins()
-  const setShellTheme = useContext(SetShellTheme)
-  const selectedTheme = useMemo(
-    () =>
-      pluginThemes(pluginsState.plugins).find(
-        (t) => t.key === pluginsState.theme?.name,
-      )?.theme,
-    [pluginsState.plugins, pluginsState.theme?.name],
-  )
-  useLayoutEffect(() => {
-    setShellTheme(selectedTheme ?? null)
-    return () => setShellTheme(null)
-  }, [selectedTheme, setShellTheme])
   const [navOpen, setNavOpen] = useState(false)
+  const [tourActive, setTourActive] = useState(false)
   useEffect(() => {
     function navigation(e: Event) {
       if (mobile) setNavOpen((e as CustomEvent).detail === true)
@@ -937,16 +930,21 @@ function Shell({
   const { rail, setRailPersisted } = useRailPreference()
   const navPaperRef = useRef<HTMLDivElement | null>(null)
 
-  // The notice center is session- and account-scoped: a new sign-in must
-  // start from an empty list, never the previous account's entries.
-  useEffect(() => {
+  // Reset before child effects request usage, and cancel reads on sign-out.
+  useLayoutEffect(() => {
     if (!me.id) return
-    clearNotices()
     resetSubscriptionUsageStore()
-    setActiveNotice(null)
-    // …and the previous account's notification policy decides nothing either:
-    // this account's copy answers at once, the server's follows.
+    return resetSubscriptionUsageStore
+  }, [me.id])
+
+  // Shell is keyed by account. Clear the bell and cancel policy work before
+  // the next sign-in can render or send requests with a different cookie.
+  useLayoutEffect(() => {
     void loadNotifyPolicy(me.id)
+    return () => {
+      resetNotifyPolicyStore()
+      clearNotices()
+    }
   }, [me.id])
 
   const tabs = useMemo(
@@ -1300,6 +1298,13 @@ function Shell({
   const commands = useShellCommands(registry, commandThread, (url, width) => {
     openPluginPane(url, width, splitOpen ? focusPane : 1)
   })
+  const fr = me.language === "fr"
+  const nativeSearch = useDashboardSearch(pluginsState.plugins, fr)
+  const searchCommands = useMemo(() => [...commands, ...nativeSearch], [commands, nativeSearch])
+  const placements = {
+    plugins: pluginsState.plugins, commands: registry.commands, fr, open: navGo,
+    windowId: onDesk ? undefined : splitWindowId(splitOpen ? focusPane : 1, reversed),
+  }
   const [commandToast, setCommandToast] = useState("")
   useEffect(() => {
     if (!onDesk) return
@@ -1644,6 +1649,7 @@ function Shell({
             }}
           />
         ))}
+        <DashboardPins key={me.id} {...placements} account={me.id} rail={railMode} close={() => setNavOpen(false)} />
       </nav>
       {railMode ? (
         // Collapsed rail: Settings categories cannot fit, so they stay one
@@ -1706,7 +1712,7 @@ function Shell({
     }
     if (route.view === "admin") {
       return me.role === "admin" ? (
-        <Admin meId={me.id} />
+        <Admin key={me.id} meId={me.id} scalingPilot={me.scalingPilot} />
       ) : (
         <Box className="ob-scroll" sx={{ p: 2 }}>
           <Alert severity="error">Administration réservée aux admins</Alert>
@@ -1718,12 +1724,16 @@ function Shell({
         <Dashboard
           me={me}
           widgets={
+            <>
+            <PlacementButtons slot="home.widget" plugins={pluginsState.plugins} fr={fr}
+              windowId={splitWindowId(pane, reversed)} />
             <HomeWidgets
               commands={registry.commands}
               statuses={statuses}
               go={paneGo}
               fr={me.language === "fr"}
             />
+            </>
           }
           tabs={tabs}
           go={paneGo}
@@ -1959,7 +1969,31 @@ function Shell({
     </Box>
   )
 
+  const dashboardNavigate: DashboardNavigate = async (destination, target, windowId, selection) => {
+    const url = dashboardUrl(destination, tabs, selection)
+    if (!url || tourActive || document.hidden || !["current", "beside"].includes(target)) return "unavailable"
+    if (path + locationSearch !== currentFullUrl()) return "stale_context"
+    if (onDesk) {
+      if (windowId !== undefined && typeof windowId !== "string") return "stale_context"
+      if (!me.desktopModeV1 || !desk.current) return "unavailable"
+      if (destination === "chat" && selection && !confirmDirty()) return "dirty_form"
+      return desk.current.navigate(url) ? "accepted" : "unavailable"
+    }
+    if (typeof windowId === "string") return "stale_context"
+    const from = windowId ?? splitWindowId(splitOpen ? focusPane : 1, reversed)
+    const pair = dashboardPair(currentFullUrl(), url, target, from, reversed)
+    if (!pair) return "stale_context"
+    const expected = followPluginPanels(pair.url)
+    // A search-only change can close a dirty editor in either pane.
+    if (currentFullUrl() !== expected && !confirmDirty()) return "dirty_form"
+    if (!goExact(pair.url, undefined, true)) return "unavailable"
+    setFocusPane(pair.pane)
+    return checkArrival(destination, pair.pane, expected, selection)
+  }
+
   return (
+    <AppearanceProvider primary={path + locationSearch} secondary={secondaryUrl}>
+    <DashboardHost identity={me.id} plugins={pluginsState.status === "ready" && !pluginsState.error && pluginsState.identityKey === me.id ? pluginsState.plugins : []} fr={fr} navigate={dashboardNavigate} tourActive={tourActive}>
     <ResourceProvider commands={registry.commands} open={openPluginPane}>
       <Box className="ob-shell">
         {layoutsOpen && splitOpen && (
@@ -1999,6 +2033,7 @@ function Shell({
           nav control, page context on the left; Profile · Theme ·
           Notifications · Search on the right (in that exact order). */}
         <Tours
+          onActivity={setTourActive}
           key={me.id}
           me={me}
           path={path}
@@ -2029,6 +2064,7 @@ function Shell({
             me={me}
             mobile={mobile}
             pageContext={pageContext}
+            pageActions={<PageCommands key={focusedPath} {...placements} page={dashboardPage(focusedParsed.route)} />}
             themeMode={mode}
             onToggleTheme={onToggleTheme}
             onToggleNav={() => {
@@ -2037,13 +2073,13 @@ function Shell({
             }}
             navCollapsed={mobile ? undefined : rail}
             appTabs={tabs}
-            commands={me.desktopModeV1 ? [...commands, {
+            commands={me.desktopModeV1 ? [...searchCommands, {
               id: "nav:desk", group: "apps" as const, title: onDesk
                 ? (me.language === "fr" ? "Changer de fenêtre" : "Switch windows")
                 : (me.language === "fr" ? "Mode bureau" : "Desktop Mode"),
               keywords: ["desk", "desktop", "bureau", "windows", "fenêtres"],
               run: () => onDesk ? desk.current?.switcher() : goExact(DESK_PATH),
-            }] : commands}
+            }] : searchCommands}
             onOpenThread={openReply}
             onOpenNotice={openNotice}
             onNewThread={() => openNewThread()}
@@ -2095,6 +2131,7 @@ function Shell({
             <div className="ob-split-row" ref={splitRowRef}>
               <section
                 className="ob-split-pane"
+                data-dashboard-window={onDesk ? undefined : splitWindowId(1, reversed)}
                 data-focused={splitOpen && focusPane === 1 ? "true" : undefined}
                 aria-label={
                   splitOpen ? `Panneau 1 : ${primaryContext}` : undefined
@@ -2118,6 +2155,7 @@ function Shell({
                   className="ob-content"
                   key={routeViewKey(parsed.route)}
                   id="ob-main"
+                  data-dashboard-page={dashboardPage(parsed.route) ?? undefined}
                   data-ob-tour="page"
                   tabIndex={-1}
                 >
@@ -2154,6 +2192,7 @@ function Shell({
               {splitOpen && secondaryPaneNav ? (
                 <section
                   className="ob-split-pane"
+                  data-dashboard-window={splitWindowId(2, reversed)}
                   data-focused={focusPane === 2 ? "true" : undefined}
                   aria-label={`Panneau 2 : ${secondaryContext}`}
                   hidden={mobile && focusPane !== 2}
@@ -2181,6 +2220,7 @@ function Shell({
                         : "split"
                     }
                     id="ob-main-2"
+                    data-dashboard-page={secondaryParsed && dashboardPage(secondaryParsed.route) || undefined}
                     tabIndex={-1}
                   >
                     <PaneNavContext.Provider value={secondaryPaneNav}>
@@ -2248,5 +2288,7 @@ function Shell({
         />
       </Box>
     </ResourceProvider>
+    </DashboardHost>
+    </AppearanceProvider>
   )
 }

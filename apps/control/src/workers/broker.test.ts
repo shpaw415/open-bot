@@ -469,7 +469,15 @@ test("a late storage refusal counts once after the caller disconnects", async ()
     abort.abort()
     await expect(delivery).rejects.toMatchObject({ status: 503 })
     expect(count()).toBe(initial)
+    let settled = false
+    const pending = p.broker.settled().then(() => {
+      settled = true
+    })
+    await Bun.sleep(0)
+    expect(settled).toBe(false)
     finish.resolve()
+    await pending
+    expect(settled).toBe(true)
     await p.broker.drain(user, [choice.provider.plugin], async () => {})
     expect(count()).toBe(initial + 1)
   } finally {

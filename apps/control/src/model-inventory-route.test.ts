@@ -337,6 +337,20 @@ test("invalid Cloudflare account ID reports invalid_account without hitting netw
   }
 })
 
+test("a superseded 401 still invalidates the old credential without setting a cooldown", () =>
+  exercise(async ({ read, rotate, calls, reply }) => {
+    expect((await read()).status).toBe("live")
+    reply(() => {
+      rotate("new-secret")
+      return new Response(null, { status: 401 })
+    })
+    expect((await read("&refresh=1")).status).toBe("failed")
+    rotate("old-secret")
+    reply(() => new Response(null, { status: 503 }))
+    expect(await read()).toMatchObject({ status: "failed", error: "upstream" })
+    expect(calls).toHaveLength(3)
+  }))
+
 for (const [status, expectedError] of [
   [401, "unauthorized"],
   [403, "forbidden"],

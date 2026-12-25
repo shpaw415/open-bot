@@ -31,6 +31,10 @@ export function selectedService(db: Db, uid: string, kind: ServiceKind, caller=(
   const current = () => caller() && db.getSetting(slot) === raw && stillCurrent(db, uid, d, spec.id)
   return {
     id: d.id, model: spec.id, dimension: spec.dimension,
+    // Keep approval state off serialized service metadata. A reconnect can
+    // reuse the same ID and model, even within one timestamp tick.
+    approvalRevision: () => createHash("sha256")
+      .update(JSON.stringify([d.frameRevision, d.revision, d.key])).digest("hex"),
     async request(body: Record<string, unknown> | FormData, signal: AbortSignal) {
       if (!current() || (body instanceof FormData ? body.get("model") : body.model) !== spec.id)
         throw Error("Plugin service changed")

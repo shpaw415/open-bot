@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test"
 import { act } from "react"
-import { Endpoints } from "./Endpoints"
 import { PluginsProvider } from "./plugin-ui"
 import { setupReactDom } from "./test-support/react-dom"
-import { WorkerPanel } from "./WorkerPanel"
+import { Workers } from "./Workers"
 import {
   period,
   target as roomTarget,
@@ -54,12 +53,6 @@ async function mount(
   globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
     const path = String(url)
     requests.push(path)
-    if (path === "/api/pages")
-      return Response.json({
-        pages: [],
-        desktop: "sleeping",
-        pagesOrigin: true,
-      })
     if (path === "/api/plugins/installed") return Response.json({ plugins: [] })
     if (path !== "/api/worker-pilot") return Response.json({}, { status: 404 })
     if (!init?.body) return Response.json(overview)
@@ -88,13 +81,9 @@ async function mount(
   try {
     await act(async () =>
       root.render(
-        fr ? (
-          <WorkerPanel plugins fr />
-        ) : (
-          <PluginsProvider active identity="alice">
-            <Endpoints />
-          </PluginsProvider>
-        ),
+        <PluginsProvider active identity="alice">
+          <Workers fr={fr} onSites={() => {}} />
+        </PluginsProvider>,
       ),
     )
     await act(async () => {
@@ -133,9 +122,7 @@ test("Worker-only account can inspect receipts and safely rotate without a page 
   await mount(
     { installed: [item], staged: [] },
     async (el, click, requests) => {
-      expect(el.textContent).toContain(
-        "No plugins expose a public page endpoint",
-      )
+      expect(requests).not.toContain("/api/pages")
       expect(requests.filter((r) => r === "/api/worker-pilot")).toHaveLength(1)
       expect(el.textContent).toContain("Shared with order-ledger")
       expect(el.textContent).toContain("Idle")
@@ -234,13 +221,11 @@ for (const outcome of ["rejected", "ambiguous"] as const)
     )
   })
 
-test("a legacy endpoint response cannot take down Endpoints or enable Worker actions", async () => {
+test("a legacy endpoint response cannot enable Worker actions", async () => {
   await mount(
     { enabled: true, path: "/hooks/demo" },
     async (el, _, requests) => {
-      expect(el.textContent).toContain(
-        "No plugins expose a public page endpoint",
-      )
+      expect(requests).not.toContain("/api/pages")
       expect(el.textContent).toContain("Worker status unavailable")
       expect(el.textContent).not.toContain("Rotate secret")
       expect(requests.some((r) => r.includes('"confirmed"'))).toBe(false)
@@ -440,7 +425,54 @@ test("French activation and grant confirmations disclose owner WebSocket access"
   )
 })
 
-test("Endpoints warns about an interrupted promotion after reload", async () => {
+test("the overview counts actual deployments separately from staged bundles", async () => {
+  await mount(
+    {
+      installed: [
+        item,
+        {
+          ...provider,
+          name: "Ledger",
+          version: "1",
+          enabled: false,
+          digest: "d",
+        },
+      ],
+      staged: [{ ...target, id: "staged", version: "2", digest: "e" }],
+    },
+    async (el) => {
+      expect(
+        [...el.querySelectorAll("dl > div")].map((row) => row.textContent),
+      ).toEqual(["Installed2", "Enabled1", "Paused1", "Ready to activate1"])
+      expect(el.textContent).toContain("SQLite provider")
+      expect(el.textContent).not.toContain("Cold starts")
+    },
+  )
+})
+
+test("losing owner access removes prior operation details and controls", async () => {
+  const staged = [{ ...target, id: "staged", version: "2", digest: "e" }]
+  await mount({ installed: [item], staged }, async (el, click) => {
+    const get = globalThis.fetch
+    let operation = ""
+    globalThis.fetch = (async (input, init) => {
+      if (!init?.body) return get(input, init)
+      operation = JSON.parse(String(init.body)).action.operationId
+      return Response.json({ state: "unknown" })
+    }) as typeof fetch
+    await click("Activate reviewed bundle")
+    expect(operation).toBeTruthy()
+    expect(el.textContent).toContain(operation)
+    globalThis.fetch = (async (_input) =>
+      Response.json({}, { status: 404 })) as typeof fetch
+    await click("Refresh")
+    expect(el.textContent).toContain("Worker management is unavailable")
+    expect(el.textContent).not.toContain(operation)
+    expect(el.textContent).not.toContain("Rotate secret")
+  })
+})
+
+test("Workers warns about an interrupted promotion after reload", async () => {
   const id = crypto.randomUUID()
   await mount(
     { installed: [item], staged: [], latest: { id, state: "unknown" } },

@@ -1,11 +1,11 @@
 ---
 name: plugin-creator
-description: Create, extend or publish OpenBot plugins under ~/plugins-create/<slug>. Write DIRECTIVE.md first. Default to React for interactive UI. Covers dashboards, FABs, floating widgets, AI connectors, Desktop Mode and media.
+description: Create, extend or publish OpenBot plugins under ~/plugins-create/<slug>. Verify the project and write DIRECTIVE.md before coding. React by default. Navigation, Chat STT/TTS, FABs, widgets, AI, Desktop Mode and media.
 ---
 
 # Plugin creator
 
-You build OpenBot plugins the token-cheap way: reuse first, clarify unclear choices once, write `DIRECTIVE.md`, pick the smallest shape, and **load ONLY the cards, reference docs, and companion skills for the features the user actually asked for**. Never preload unrelated cards, skills, or the full manifest schema "just in case".
+You build OpenBot plugins the token-cheap way: reuse first, clarify unclear choices once, pick the smallest shape, scaffold and verify the project, write `DIRECTIVE.md`, and **load ONLY the cards, reference docs, and companion skills for the features the user actually asked for**. Never preload unrelated cards, skills, or the full manifest schema "just in case".
 
 For a one-time dialog to gather preferences in the current conversation, load `ui` and use `ob-ask ui`. For a modal that belongs to the installed app, use the shell surfaces guide below.
 
@@ -24,11 +24,13 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 | **Scheduled automations & lifecycle hooks** (`cron[]`, `hooks[]` — script/auto/endpoint) | `tools-cron.md` (+ `cron` / `processes` skill if running live) |
 | **External MCP servers & OpenCode extensions** (`opencode.mcp`, `plugin[]`, `agents`, `agentTools`) | `tools-cron.md` (+ `reference/manifest-advanced.md` for `plugin[]`/`agents`/`agentTools`) |
 | **Custom AI / media / embedding providers** (`providers[]` — HTTP, adapter, ACP/CLI) | `reference/manifest-advanced.md` |
+| **Theme, appearance pack or chat mascot** (`--template theme`, no server) | `pages-theme.md` |
 | **Read-only dashboard cards & external embeds** (`kind: "page"` cards, `kind: "iframe"`) | `pages-theme.md` |
 | **React plugin UI** (default dashboard, floating action button, widget or combined app) | Read [react.md](react.md) before scaffolding, then `pages-theme.md` and `server.md` |
 | **Interactive dashboard app & page server** (`kind: "app"`, `@open-bot/plugin-server`, WS/SSE, theme) | `server.md` + `pages-theme.md` (+ `reference/server-testing-api.md` for extra exports/env/harness) |
 | **Webcam, microphone, camera + audio or screen sharing** in an app tab | `media-capture.md` for working `navigator.mediaDevices` examples (+ `server.md` and `pages-theme.md` for a new app) |
 | **Desktop Mode** (`/desk`), multiple app windows, `openbot.window`, snap, minimize, dirty edits, titles and recovery | `desktop-mode.md` (+ `apps-handoff.md` for choosing a receiver) |
+| **Open dashboard pages, pin actions, add Chat controls, dictate (STT), read replies (TTS), auto-read or append to a draft** | [dashboard-actions.md](dashboard-actions.md) for `permissions.dashboardActions` and `dashboard.nativeCommands` (API 1.7.0) |
 | **Chat action buttons, badges, thread context & thread images** (`dashboard.actions`, `window.openbot`) | `panels.md` |
 | **Synced SQLite DB, Team Pack sharing, pack-level DBs & live listeners** (`dashboard.database`, `resources.databases[]`, `packDb`, `onChange`) | `panels.md` + `reference/databases-sync.md` (+ `db` / `pack` / `team` skill when configuring or querying pack DBs) |
 | **Cross-plugin "Open with…", launching & inline iframe embedding** (`dashboard.tabs[].extensions`, `openbot.apps`) | `apps-handoff.md` |
@@ -47,9 +49,9 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 
 | Step | Card / skill |
 | --- | --- |
-| 1. Check user technical level in memory, clarify unclear choices, write `DIRECTIVE.md` | `directive.md` |
+| 1. Check user technical level in memory, clarify unclear choices | `directive.md` |
 | 2. Search marketplace first (`ob-plugin search`); if nothing fits, pick the smallest shape | `shape.md` |
-| 3. Choose the starter, scaffold once, strip unused parts, fill manifest & `CONFIG.md` | `manifest.md` + `react.md` for React |
+| 3. Choose the starter, scaffold once, verify the project, write `DIRECTIVE.md`, strip unused parts, fill manifest & `CONFIG.md` | `manifest.md` + `react.md` for React |
 | 4. Read-only review council **before executing code, installing, or publishing** — Security, Good practices, Directive, and UI/UX (for dashboards, textbox buttons/renderers or `chat.renderers`) | `review.md` (+ `council` skill; `watchdog` on watchdog stop) |
 | 5. Isolated tests, static checks, live framed simulator & installed checks | `testing.md` (+ `sandbox`, `processes`, `desktop` skills as needed) |
 | 6. Install locally, stress-test from user's seat, file defects, iterate | load **`stress-test`** (+ `report` / `improve` skills when filing) |
@@ -60,8 +62,9 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 
 1. **Adapt to the user** (`directive.md`): check `viking://~/memories/preferences/open-bot-setup.md` (and `preferences/`). Default to plain everyday language (no manifest/CLI/council jargon); switch to concise technical detail only when memory confirms or they ask.
 2. **Search first:** `ob-plugin search <keywords>` (+ `ob-plugin info <id>`). If a maintained plugin fits, install it and stop.
-3. **Clarify & plan** (`directive.md`): ask one brief round only for genuinely unclear choices, pick the smallest shape (`shape.md`), use `ob-plugin new <slug>` for the default React dashboard or choose another [React starter](react.md) for a widget or FAB. Use `--template plain` for plain TypeScript or a plugin without a UI, strip unused parts, and write `~/plugins-create/<slug>/DIRECTIVE.md` (NOT in `files[]`, zero secrets/PII) before coding.
-4. **Implement** strictly from `DIRECTIVE.md` + only the surface card(s) from the table above. Strict TypeScript for Bun; page servers use `@open-bot/plugin-server` with `compatibility.minApiVersion` of at least `1.1.0` (React requires `1.5.0`) and a hermetic `selfTest(t)`; never declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules` in `files[]`. Every `kind: "app"` tab requires a bilingual (`en`/`fr`) guided tour unless opted out in `DIRECTIVE.md`.
+3. **Clarify & plan** (`directive.md`): ask one brief round only for genuinely unclear choices, pick the smallest shape (`shape.md`), use `ob-plugin new <slug>` for the default React dashboard or choose another [React starter](react.md) for a widget or FAB. Use `--template theme` for appearance packs or `--template plain` for plain TypeScript or other plugins without a UI, strip unused parts, and write `~/plugins-create/<slug>/DIRECTIVE.md` (NOT in `files[]`, zero secrets/PII) before coding.
+   - **Check Projects.** Run the starter before creating the folder. For a manual or cloned checkout, or if the starter did not confirm registration, run `ob-plugin project DIR` as soon as the manifest exists. Use the actual checkout under `~/plugins-create`. This checks the exact folder and adds a missing entry. Never recreate an existing folder to repair its link.
+4. **Implement** strictly from `DIRECTIVE.md` + only the surface card(s) from the table above. Strict TypeScript for Bun; page servers use `@open-bot/plugin-server` with `compatibility.minApiVersion` of at least `1.1.0` (React requires `1.5.0`, dashboard actions require `1.7.0`) and a hermetic `selfTest(t)`; never declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules` in `files[]`. Every `kind: "app"` tab requires a bilingual (`en`/`fr`) guided tour unless opted out in `DIRECTIVE.md`.
 5. **Review before execution** (`review.md`): `ob-plugin council start DIR --from SESSION`. On wake inspect verdicts, run `ob-plugin council finish DIR` before closing, require unanimous approval + `ob-plugin council check DIR`. Any edit returns here.
 6. **Test & stress-test** (`testing.md` → `stress-test`): sandboxed `tsc` + `bun test`, `ob-plugin compat-test` / `test` / `validate` / `doctor`, `ob-plugin dev` (4 live browser gates for dashboards), `ob-plugin install --path`, installed checks, then stress-test.
 7. **Cleanup** (`cleanup.md`) — remove mock and fake data from normal use and verify the installed plugin before handoff or release. Any checkout edit restarts review at step 5.

@@ -270,10 +270,6 @@ export function scheduleDeferredPost(
   message: string,
   atMs: number,
 ): { job: CronJob; replaced: boolean } {
-  // No await between the read and the insert: two concurrent requests
-  // cannot both find the slot empty.
-  const previous = db.postJobsForTarget(userId, sessionId)
-  for (const job of previous) db.deleteCronJob(job.id, userId)
   const job: CronJob = {
     id: crypto.randomUUID(),
     userId,
@@ -298,8 +294,13 @@ export function scheduleDeferredPost(
     script: null,
     targetSessionId: sessionId,
   }
-  db.createCronJob(job)
-  return { job, replaced: previous.length > 0 }
+  // A failed replacement must preserve the original job and its notices.
+  // Take the write lock before reading the slot, including across processes.
+  return db.atomic(() => {
+    const replaced = db.deleteCronJobsForTarget(userId, sessionId) > 0
+    db.createCronJob(job)
+    return { job, replaced }
+  })
 }
 
 export type DeferredPostView = {
@@ -442,7 +443,7 @@ function memberCouncilIds(
 // coordinator. The queue row carries `kind: "notice"`, which the flush
 // never drops — the relaunch already happened, and a council closed since
 // does not un-send it.
-function recordOutcome(
+export function recordDeferredPostOutcome(
   db: Db,
   job: CronJob,
   target: string | null,
@@ -508,11 +509,15 @@ async function runDeferredPost(
   base: string,
   headers: Record<string, string>,
   target: string,
+  checkCurrent: () => void,
 ): Promise<DeferredPostOutcome> {
   const session = await fetch(`${base}/session/${encodeURIComponent(target)}`, {
     headers,
+    redirect: "error",
     signal: AbortSignal.timeout(10_000),
   })
+  void session.body?.cancel().catch(() => {})
+  checkCurrent()
   // Only a definite 404 means the session is gone; anything else retries.
   if (session.status === 404) return { kind: "skipped", reason: "session_gone" }
   if (!session.ok) throw new Error(`session read failed (${session.status})`)
@@ -520,35 +525,44 @@ async function runDeferredPost(
     fetchSessionStatusMap(base, headers),
     fetch(`${base}/session/${encodeURIComponent(target)}/message`, {
       headers,
+      redirect: "error",
       signal: AbortSignal.timeout(10_000),
     }),
   ])
-  if (!messageRes.ok)
+  if (!messageRes.ok) {
+    void messageRes.body?.cancel().catch(() => {})
     throw new Error(`message list failed (${messageRes.status})`)
+  }
   const messages: unknown = await messageRes.json().catch(() => null)
+  checkCurrent()
   if (!Array.isArray(messages)) throw new Error("message list unreadable")
   if (newestTurnIsPost(messages, job.message)) {
     rearmSubject(db, job.userId, target)
     return { kind: "delivered" }
   }
-  // A member that asked the user and stopped is not stalled: the answer
-  // resumes it, and a relaunch here would talk over that answer.
-  if (waitingQuestion(db, job.userId, target))
-    return { kind: "skipped", reason: "waiting_for_user" }
+  // Keep the observed council IDs even if closing a council also removes
+  // the membership and watch while we prepare the member's screen.
   const councilIds = memberCouncilIds(db, job.userId, target)
   const observed = sessionObservation(statusMap, target, messages)
-  const decision = deferredPostDecision({
-    sessionExists: true,
-    councilClosed: [...councilIds].some((id) =>
-      councilClosed(db, job.userId, id),
-    ),
-    busy: observed.running,
-    newestTurnAt: newestTurnAt(messages),
-    scheduledAt: job.createdAt,
-  })
-  if (decision === "unverified")
-    throw new Error("member transcript carries no timestamps")
-  if (decision.kind === "skipped") return decision
+  const latest = newestTurnAt(messages)
+  function eligibility(): DeferredPostOutcome {
+    if (waitingQuestion(db, job.userId, target))
+      return { kind: "skipped", reason: "waiting_for_user" }
+    const decision = deferredPostDecision({
+      sessionExists: true,
+      councilClosed: [...councilIds].some((id) =>
+        councilClosed(db, job.userId, id),
+      ),
+      busy: observed.running,
+      newestTurnAt: latest,
+      scheduledAt: job.createdAt,
+    })
+    if (decision === "unverified")
+      throw new Error("member transcript carries no timestamps")
+    return decision
+  }
+  const initial = eligibility()
+  if (initial.kind === "skipped") return initial
   const promptBody = await threadPostBody(
     db,
     job.userId,
@@ -556,35 +570,30 @@ async function runDeferredPost(
     job.message,
     threadModelChoice(db.threadModel(job.userId, target)),
   )
+  checkCurrent()
+  const ready = eligibility()
+  if (ready.kind === "skipped") return ready
   const posted = await fetch(
     `${base}/session/${encodeURIComponent(target)}/prompt_async`,
     {
       method: "POST",
       headers,
       body: JSON.stringify(promptBody),
+      redirect: "error",
       signal: AbortSignal.timeout(30_000),
     },
   )
+  void posted.body?.cancel().catch(() => {})
+  checkCurrent()
   if (!posted.ok) throw new Error(`prompt failed (${posted.status})`)
   // The relaunched turn must wake the coordinator again when it goes idle.
   rearmSubject(db, job.userId, target)
   return { kind: "delivered" }
 }
 
-/**
- * Fires a deferred post: delivers its message into the target session or
- * steps aside, and records the outcome. Returns an error string only when
- * the job stays armed for another attempt or has given up — the caller
- * records it on the row and deletes the row on a null return.
- */
-/**
- * The prelude (desktop start, endpoint) failed before the delivery could
- * run, with `nextRunAt` already nulled: without this the deferred relaunch
- * would sit on a row that is never due again, with no notice. Same bounded
- * retry as a delivery failure; the last attempt retires the job with a
- * failed outcome the coordinator can read. Returns the error to record.
- */
-export function deferredPostPreludeFailure(
+// Both desktop startup and delivery failures spend the same attempt budget.
+// Keep the retry and its count together across controller restarts.
+export function deferredPostFailure(
   db: Db,
   job: CronJob,
   error: string,
@@ -593,11 +602,12 @@ export function deferredPostPreludeFailure(
 ): string {
   const attempt = job.runCount + 1
   if (attempt < DEFERRED_POST_MAX_ATTEMPTS) {
-    db.setCronNextRun(job.id, now + DEFERRED_POST_RETRY_MS)
-    return `attempt ${attempt} of ${DEFERRED_POST_MAX_ATTEMPTS} failed (${error}); retrying in ${Math.round(DEFERRED_POST_RETRY_MS / 60_000)} min`
+    const message = `attempt ${attempt} of ${DEFERRED_POST_MAX_ATTEMPTS} failed (${error}); retrying in ${Math.round(DEFERRED_POST_RETRY_MS / 60_000)} min`
+    db.recordCronRun(job.id, message, now + DEFERRED_POST_RETRY_MS)
+    return message
   }
   try {
-    recordOutcome(
+    recordDeferredPostOutcome(
       db,
       job,
       job.targetSessionId ?? null,
@@ -620,40 +630,28 @@ export async function fireDeferredPost(
   job: CronJob,
   base: string,
   headers: Record<string, string>,
+  checkCurrent: () => void,
   hub?: EventHub,
   now = Date.now(),
 ): Promise<string | null> {
   const target = job.targetSessionId ?? null
-  // The job is spent whatever the bookkeeping does: an outcome that fails
-  // to record must never re-arm a prompt that already went out.
-  const record = (outcome: DeferredPostResult) => {
-    try {
-      recordOutcome(db, job, target, outcome, hub, now)
-    } catch (caught) {
-      console.error("deferred post outcome not recorded", caught)
-    }
-  }
   let outcome: DeferredPostOutcome
   try {
     outcome = target
-      ? await runDeferredPost(db, job, base, headers, target)
+      ? await runDeferredPost(db, job, base, headers, target, checkCurrent)
       : { kind: "skipped", reason: "no_target" }
   } catch (caught) {
+    checkCurrent()
     const error =
       caught instanceof Error ? caught.message : "deferred post failed"
-    const attempt = job.runCount + 1
-    if (attempt < DEFERRED_POST_MAX_ATTEMPTS) {
-      // Stays armed; the caller records the error and keeps the row.
-      db.setCronNextRun(job.id, now + DEFERRED_POST_RETRY_MS)
-      return `attempt ${attempt} of ${DEFERRED_POST_MAX_ATTEMPTS} failed (${error}); retrying in ${Math.round(DEFERRED_POST_RETRY_MS / 60_000)} min`
-    }
-    record({
-      kind: "failed",
-      error: `${attempt} attempts, last error: ${error}`,
-    })
-    db.deleteCronJob(job.id, job.userId, { keepNotices: true })
-    return error
+    return deferredPostFailure(db, job, error, hub, now)
   }
-  record(outcome)
+  checkCurrent()
+  // A failed receipt must never re-arm a prompt that already went out.
+  try {
+    recordDeferredPostOutcome(db, job, target, outcome, hub, now)
+  } catch (caught) {
+    console.error("deferred post outcome not recorded", caught)
+  }
   return null
 }

@@ -13,6 +13,7 @@ import {
   type VikingProvider,
   vikingProviderReady,
 } from "@open-bot/db"
+import { type PtyOptions, spawnDesktopPty } from "./project-shell"
 import { manualPackages } from "./apt-snapshot"
 import {
   CLI_BRIDGE_KEY,
@@ -23,6 +24,11 @@ import {
   parseCliStatus,
 } from "./cli-bridge/providers"
 import type { SubscriptionUsageSnapshot } from "./cli-bridge/subscription-usage"
+import {
+  desktopDefaults,
+  personalMemoryLimits,
+  screenLimits,
+} from "./desktop-placement"
 import {
   computerImage,
   controlName,
@@ -1361,9 +1367,9 @@ function vikingContainerArgs(
     "--label",
     `open-bot-user=${n.key}`,
     "--memory",
-    "1.5g",
+    `${personalMemoryLimits.memoryMb}m`,
     "--cpus",
-    "1",
+    String(personalMemoryLimits.cpuCores),
     "-e",
     `OPENVIKING_CONF_CONTENT=${JSON.stringify(vikingConfig(desktop, viking, vlm))}`,
     ...(vlm.backend === "openai-codex"
@@ -1910,9 +1916,13 @@ async function startDesktopInner(
     "--label",
     `open-bot-user=${n.key}`,
     "--memory",
-    desktop.memoryMb && desktop.memoryMb > 0 ? `${desktop.memoryMb}m` : "4g",
+    `${desktop.memoryMb && desktop.memoryMb > 0 ? desktop.memoryMb : desktopDefaults.memoryMb}m`,
     "--cpus",
-    desktop.cpuCores && desktop.cpuCores > 0 ? String(desktop.cpuCores) : "2",
+    String(
+      desktop.cpuCores && desktop.cpuCores > 0
+        ? desktop.cpuCores
+        : desktopDefaults.cpuCores,
+    ),
     "--shm-size",
     "1g",
     "--security-opt",
@@ -2095,9 +2105,9 @@ async function startDesktopInner(
     "--label",
     `open-bot-user=${n.key}`,
     "--memory",
-    "512m",
+    `${screenLimits.memoryMb}m`,
     "--cpus",
-    "0.5",
+    String(screenLimits.cpuCores),
     "-v",
     `${n.x11}:/tmp/.X11-unix`,
     computerImage,
@@ -2156,7 +2166,7 @@ export async function applyDesktopMemoryLimit(
 ) {
   const n = names(userId)
   if (!(await isRunning(n.opencode))) return false
-  const cap = memoryMb && memoryMb > 0 ? memoryMb : 4096
+  const cap = memoryMb && memoryMb > 0 ? memoryMb : desktopDefaults.memoryMb
   const result = await sh(
     [
       "docker",
@@ -2188,7 +2198,7 @@ export async function applyDesktopCpuLimit(
 ) {
   const n = names(userId)
   if (!(await isRunning(n.opencode))) return false
-  const cap = cpuCores && cpuCores > 0 ? cpuCores : 2
+  const cap = cpuCores && cpuCores > 0 ? cpuCores : desktopDefaults.cpuCores
   const result = await sh(
     ["docker", "update", "--cpus", String(cap), n.opencode],
     undefined,
@@ -2306,10 +2316,19 @@ async function destroyDesktopInner(userId: string) {
   await sh(["docker", "network", "rm", n.network], undefined, 30_000)
 }
 
-export async function desktopPhase(userId: string) {
-  const n = names(userId)
+export async function desktopPhase(
+  userId: string,
+  inventory?: (userId: string) => string | undefined,
+) {
   if (starting.has(userId)) return phaseDuringStart(startingWarm.has(userId))
-  if (await isRunning(n.opencode)) return "running" as const
+  if (inventory) {
+    const state = inventory(userId)
+    if (state === "running") return "running" as const
+    if (state === undefined || state === "exited" || state === "created")
+      return "sleeping" as const
+    // Keep Docker's exact Running verdict for transitional states.
+  }
+  if (await isRunning(names(userId).opencode)) return "running" as const
   return "sleeping" as const
 }
 
@@ -2359,118 +2378,19 @@ export async function endpoint(
   return `http://${ip}:${port}`
 }
 
-export type LoginProc = {
-  terminal: {
-    write(data: string | BufferSource): number
-    resize(cols: number, rows: number): void
-    close(): void
-  }
-  exited: Promise<number>
-  kill(): void
-}
-
 export function spawnLogin(
   userId: string,
-  opts: {
-    provider?: string
-    method?: string
-    cols: number
-    rows: number
-    onData: (data: Uint8Array) => void
-  },
-): LoginProc {
-  const n = names(userId)
-  const args = [
-    "docker",
-    "exec",
-    "-it",
-    "-u",
-    "agent",
-    "-e",
-    "HOME=/home/agent",
-    "-e",
-    "TERM=xterm-256color",
-    ...(opts.provider ? ["-e", `OB_AUTH_PROVIDER=${opts.provider}`] : []),
-    ...(opts.method ? ["-e", `OB_AUTH_METHOD=${opts.method}`] : []),
-    "-w",
-    "/home/agent/workspace",
-    n.opencode,
-    "/opt/open-bot/opencode-auth.sh",
-    "login",
-  ]
-  const proc = Bun.spawn(args, {
-    terminal: {
-      cols: opts.cols,
-      rows: opts.rows,
-      data(_terminal: unknown, data: Uint8Array) {
-        opts.onData(data.slice())
-      },
-    },
-  } as Parameters<typeof Bun.spawn>[1])
-  const terminal = (
-    proc as {
-      terminal?: LoginProc["terminal"] & { setRawMode(enabled: boolean): void }
-    }
-  ).terminal
-  if (!terminal) throw new Error("login pty missing")
-  terminal.setRawMode(true)
-  return {
-    terminal,
-    exited: proc.exited,
-    kill() {
-      proc.kill()
-    },
-  }
-}
-
-export function spawnProjectShell(
-  userId: string,
-  opts: {
-    cwd: string
-    cols: number
-    rows: number
-    onData: (data: Uint8Array) => void
-  },
-): LoginProc {
-  const n = names(userId)
-  const args = [
-    "docker",
-    "exec",
-    "-it",
-    "-u",
-    "agent",
-    "-e",
-    "HOME=/home/agent",
-    "-e",
-    "TERM=xterm-256color",
-    "-w",
-    opts.cwd,
-    n.opencode,
-    "bash",
-  ]
-  const proc = Bun.spawn(args, {
-    terminal: {
-      cols: opts.cols,
-      rows: opts.rows,
-      data(_terminal: unknown, data: Uint8Array) {
-        opts.onData(data.slice())
-      },
-    },
-  } as Parameters<typeof Bun.spawn>[1])
-  const terminal = (
-    proc as {
-      terminal?: LoginProc["terminal"] & { setRawMode(enabled: boolean): void }
-    }
-  ).terminal
-  if (!terminal) throw new Error("project shell pty missing")
-  terminal.setRawMode(true)
-  return {
-    terminal,
-    exited: proc.exited,
-    kill() {
-      proc.kill()
-    },
-  }
+  opts: PtyOptions & { provider?: string; method?: string },
+) {
+  const env: string[] = []
+  if (opts.provider) env.push(`OB_AUTH_PROVIDER=${opts.provider}`)
+  if (opts.method) env.push(`OB_AUTH_METHOD=${opts.method}`)
+  return spawnDesktopPty(
+    userId,
+    opts,
+    ["/opt/open-bot/opencode-auth.sh", "login"],
+    env,
+  )
 }
 
 export const RESTART_DRAIN_MAX_MS = 600_000
@@ -2500,21 +2420,26 @@ async function opencodeServing(userId: string, desktop: Desktop | null) {
       headers: {
         authorization: `Basic ${Buffer.from(`opencode:${desktop.opencodePassword}`).toString("base64")}`,
       },
+      redirect: "error",
       signal: AbortSignal.timeout(5_000),
     })
+    void response.body?.cancel().catch(() => {})
     return response.ok
   } catch {
     return false
   }
 }
 
-// In-flight deferred restarts per user, so concurrent requests coalesce into
-// one poll-and-kill cycle. Production never awaits these; tests do.
-const deferredRestarts = new Map<string, Promise<void>>()
+// Concurrent callers share one drain per user. Confirmation watchers can
+// wait for it without blocking the caller that requested the restart.
+const deferredRestarts = new Map<
+  string,
+  { run: Promise<void>; guard: { current: () => boolean } }
+>()
 
 /** The pending deferred restart for a user, if one is scheduled. */
 export function pendingRestart(userId: string) {
-  return deferredRestarts.get(userId)
+  return deferredRestarts.get(userId)?.run
 }
 
 function runDeferredRestart(
@@ -2524,10 +2449,12 @@ function runDeferredRestart(
   hub: EventHub | undefined,
   deadline: number,
   pollMs: number,
+  current: () => boolean,
 ) {
   return (async () => {
     let announced = false
     while (await busy(userId)) {
+      if (!current()) return
       if (!announced) {
         announced = true
         hub?.emit(userId, {
@@ -2547,8 +2474,10 @@ function runDeferredRestart(
         break
       }
       await Bun.sleep(pollMs)
+      if (!current()) return
     }
-    if (await serving(userId)) await killOpencode(userId)
+    if (current() && (await serving(userId)) && current())
+      await killOpencode(userId)
   })()
 }
 
@@ -2571,15 +2500,29 @@ export async function restartOpencode(
     pollMs?: number
     busy?: (id: string) => Promise<boolean>
     serving?: (id: string) => Promise<boolean>
+    /** Recheck a conditional restart after asynchronous probes and drains. */
+    current?: () => boolean
   } = {},
 ) {
   const maxWaitMs = opts.force ? 0 : (opts.maxWaitMs ?? RESTART_DRAIN_MAX_MS)
   const desktop = opts.desktop ?? opts.db?.desktop(userId) ?? null
   const busy = opts.busy ?? ((id: string) => desktopBusy(id, desktop))
   const serving = opts.serving ?? ((id: string) => opencodeServing(id, desktop))
-  if (maxWaitMs > 0 && desktop && (await busy(userId))) {
+  if (opts.current && !opts.current()) return
+  const defer = maxWaitMs > 0 && desktop && (await busy(userId))
+  if (opts.current && !opts.current()) return
+  if (defer) {
     const existing = deferredRestarts.get(userId)
-    if (existing) return
+    if (existing?.guard.current()) {
+      // A conditional catalog check cannot cancel a separate configuration
+      // change that joined the same drain.
+      if (!opts.current) existing.guard.current = () => true
+      return
+    }
+    // A replaced desktop needs new probes. Stop its previous poller even
+    // if a busy or serving request has yet to return.
+    if (existing) existing.guard.current = () => false
+    const guard = { current: opts.current ?? (() => true) }
     const run = runDeferredRestart(
       userId,
       busy,
@@ -2587,11 +2530,12 @@ export async function restartOpencode(
       opts.hub,
       Date.now() + maxWaitMs,
       opts.pollMs ?? RESTART_DRAIN_POLL_MS,
+      () => guard.current(),
     )
-    deferredRestarts.set(userId, run)
+    deferredRestarts.set(userId, { run, guard })
     run
       .finally(() => {
-        if (deferredRestarts.get(userId) === run)
+        if (deferredRestarts.get(userId)?.run === run)
           deferredRestarts.delete(userId)
       })
       .catch(() => {})
@@ -3058,8 +3002,10 @@ export async function disconnectOpencodeProvider(
 export async function enableOpencodeProvider(
   userId: string,
   providerId: string,
+  current?: () => boolean,
 ): Promise<boolean> {
   const config = await readOpencodeConfig(userId)
+  if (current && !current()) return false
   if (!config || !applyProviderEnable(config, providerId)) return false
   return writeOpencodeConfig(userId, config)
 }
@@ -3144,8 +3090,10 @@ export function applyOpenAiBrokerToOpencodeConfig(
 export async function syncOpenAiBrokerConfig(
   userId: string,
   active: boolean,
+  current?: () => boolean,
 ): Promise<boolean> {
   const config = await readOpencodeConfig(userId)
+  if (current && !current()) return false
   if (!config) throw new Error("broker config unavailable")
   if (!applyOpenAiBrokerToOpencodeConfig(config, active)) {
     return false
@@ -3259,19 +3207,23 @@ export async function syncChatAuth(
   auth: string,
   entries: ChatKeyEntry[],
   revoke: ChatKeyEntry[] = [],
+  current?: () => boolean,
 ): Promise<{ applied: boolean; changed: string[]; removed: string[] }> {
   const none = { applied: false, changed: [], removed: [] }
   if (entries.length === 0 && revoke.length === 0) return none
   const n = names(userId)
-  if (!(await isRunning(n.opencode))) return none
+  if (!(await isRunning(n.opencode)) || (current && !current())) return none
   const known = new Set<string>()
   try {
     const base = await endpoint(userId, "opencode", 4096)
+    if (current && !current()) return none
     const response = await fetch(`${base}/provider`, {
       headers: { authorization: auth },
       signal: AbortSignal.timeout(10_000),
+      redirect: "error",
     })
-    if (response.ok) {
+    if (!response.ok) void response.body?.cancel().catch(() => {})
+    else {
       const body = (await response.json()) as { all?: { id?: string }[] }
       for (const item of body.all ?? []) {
         if (item.id) known.add(item.id)
@@ -3280,6 +3232,7 @@ export async function syncChatAuth(
   } catch {
     // catalog unreadable; sync by slug identity
   }
+  if (current && !current()) return none
   const matches = (slug: string) => known.size === 0 || known.has(slug)
   const payloadEntries = entries
     .filter((item) => matches(item.slug))
@@ -3430,8 +3383,10 @@ export async function fetchDesktopSubscriptionUsage(
 export async function syncCliAuth(
   userId: string,
   auth: string,
+  current?: () => boolean,
 ): Promise<{ applied: boolean; status: CliStatus[] | null }> {
   const status = await probeCliProviders(userId)
+  if (current && !current()) return { applied: false, status: null }
   cliProbeCache.set(userId, { at: Date.now(), status })
   if (!status) return { applied: false, status: null }
   const byId = new Map(status.map((row) => [row.id, row]))
@@ -3445,66 +3400,18 @@ export async function syncCliAuth(
       revoke.push({ slug: provider.id, key: CLI_BRIDGE_KEY })
     }
   }
-  const synced = await syncChatAuth(userId, auth, entries, revoke)
+  const synced = await syncChatAuth(userId, auth, entries, revoke, current)
   return { applied: synced.applied, status }
 }
 
-/**
- * Interactive subscription login for a CLI provider (`claude auth
- * login`, `muse login`, `agy login`) over the same PTY path as
- * spawnLogin.
- */
 export function spawnCliLogin(
   userId: string,
   providerId: CliId,
-  opts: {
-    cols: number
-    rows: number
-    onData: (data: Uint8Array) => void
-  },
-): LoginProc {
+  opts: PtyOptions,
+) {
   const provider = cliProviderById(providerId)
-  if (!provider) throw new Error(`unknown CLI provider: ${providerId}`)
-  const n = names(userId)
-  const args = [
-    "docker",
-    "exec",
-    "-it",
-    "-u",
-    "agent",
-    "-e",
-    "HOME=/home/agent",
-    "-e",
-    "TERM=xterm-256color",
-    "-w",
-    "/home/agent/workspace",
-    n.opencode,
-    provider.bin,
-    ...provider.loginArgs,
-  ]
-  const proc = Bun.spawn(args, {
-    terminal: {
-      cols: opts.cols,
-      rows: opts.rows,
-      data(_terminal: unknown, data: Uint8Array) {
-        opts.onData(data.slice())
-      },
-    },
-  } as Parameters<typeof Bun.spawn>[1])
-  const terminal = (
-    proc as {
-      terminal?: LoginProc["terminal"] & { setRawMode(enabled: boolean): void }
-    }
-  ).terminal
-  if (!terminal) throw new Error("login pty missing")
-  terminal.setRawMode(true)
-  return {
-    terminal,
-    exited: proc.exited,
-    kill() {
-      proc.kill()
-    },
-  }
+  if (!provider) throw new Error("unknown CLI provider")
+  return spawnDesktopPty(userId, opts, [provider.bin, ...provider.loginArgs])
 }
 
 /**
@@ -4335,9 +4242,10 @@ export async function desktopExec(
   userId: string,
   role: "opencode" | "computer",
   args: string[],
+  timeoutMs?: number,
 ) {
   const n = names(userId)
-  return sh(["docker", "exec", n[role], ...args])
+  return sh(["docker", "exec", n[role], ...args], undefined, timeoutMs)
 }
 
 // Mirrors one OpenViking skill to ~/.config/opencode/skills/<name>/SKILL.md

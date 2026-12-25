@@ -281,7 +281,7 @@ set -euo pipefail
 mkdir -p "\${BUN_INSTALL}/bin"
 cat <<'BUN' > "\${BUN_INSTALL}/bin/bun"
 #!/usr/bin/env bash
-echo "1.4.5-mock"
+echo "1.5.0-mock"
 BUN
 chmod +x "\${BUN_INSTALL}/bin/bun"
 EOS
@@ -310,7 +310,7 @@ EOS
     )
     expect(installed.code).toBe(0)
     expect(installed.stdout).toContain("Bun not found — installing Bun")
-    expect(installed.stdout).toContain("Installed Bun 1.4.5-mock")
+    expect(installed.stdout).toContain("Installed Bun 1.5.0-mock")
     expect(installed.stdout).toContain("export PATH=")
     expect(existsSync(join(customBunRoot, "bin/bun"))).toBe(true)
 
@@ -325,7 +325,7 @@ EOS
     )
     expect(reused.code).toBe(0)
     expect(reused.stdout).not.toContain("Bun not found — installing Bun")
-    expect(reused.stdout).toContain("bun 1.4.5-mock")
+    expect(reused.stdout).toContain("bun 1.5.0-mock")
 
     // 4. Missing Docker fails BEFORE attempting to install Bun (no machine mutation)
     const freshBunRoot = join(fakeHome, "should-not-install-bun")
@@ -376,8 +376,12 @@ EOS
     expect(pkg.scripts.images).toBe("bun scripts/build-images.ts")
 
     const dockerfile = readFileSync(join(root, "deploy/Dockerfile"), "utf8")
-    expect(dockerfile).toContain("amd64) docker_arch=x86_64")
-    expect(dockerfile).toContain("arm64) docker_arch=aarch64")
+    expect(dockerfile).toContain("arch=$(dpkg --print-architecture)")
+    expect(dockerfile).toContain("amd64|arm64) ;;")
+    expect(dockerfile).toContain(
+      '*) echo "unsupported architecture: $arch" >&2; exit 1 ;;',
+    )
+    expect(dockerfile).not.toContain("--platform=linux/amd64")
 
     const crlf =
       "---\r\nname: demo\r\ndescription: >\r\n  Handles Windows\r\n  CRLF line endings.\r\n---\r\nBody\r\n"

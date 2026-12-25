@@ -35,6 +35,36 @@ The Assistant allows all desktop skills by default. Built-in personas allow the 
 
 A scoped session failure never retries through a less restrictive transport. These settings curate discovery and tool access. All four providers retain the desktop shell, workspace and permission to read files as the desktop user. A persona is not a filesystem sandbox. OpenCode's own subagent implementation and providers' native tools can differ.
 
+## Plugin Creator reviews
+
+Start a council from a creator chat using Codex, Claude Code or a native OpenCode model. Control checks the creator thread, desktop selection and Team chat in that order. A locked Team member uses only Team chat. Muse and Antigravity remain ineligible. The daily guard keeps its native reviewer and text-only fallback. The marketplace runs its own review on publish.
+
+Control sends each CLI reviewer to a dedicated model ID hidden from the chat picker. It checks the desktop catalog before creating sessions. A missing route requires an updated desktop or a different model. There is no retry through ordinary CLI chat. After a sign-in or version failure, wait for idle and resolve the problem before retrying.
+
+A visible JSON report can arrive before OpenCode records the final stop and completion time. Run `ob-plugin council finish DIR` before closing, including when a reviewer requests changes. Control rechecks incomplete transcripts twice while the reviewer is quiet. A “Review completion unverified” notice means at least one reviewer still lacks a clean ending. Check `ob-thread council status NAME` and run `finish` again. If the status is unavailable, restore the desktop connection first.
+
+For an older stalled council with its sessions still open, run `ob-plugin council finish DIR` on the unchanged checkout before resuming. OpenCode 1.19.6 can request automatic compaction after a large review has already stopped. The isolated bridge refuses that separate request. Control recognizes the linked compaction request and failed summary, verifies the original stop, completion time, model, prompt and reads, and records the original report ID. The summary still counts toward the step cap. A missing stop, an extra prompt or a different summary cannot establish a verdict. A closed council can reuse only previously saved receipts.
+
+If `finish` reports `review_compaction_interrupted`, an older bridge stopped after reads and the reviewer never returned a verdict. Update control and rebuild the desktop image before resuming the unchanged revision. A failed summary or a read result cannot count as a report.
+
+### Large plugin reviews
+
+OpenCode reads the checklist, manifest, applicable directive and decoded skill index under the council’s read-only permissions. The bridge keeps the original brief and that first batch on every page. It groups later results by serialized UTF-8 size, targeting up to 320 KiB depending on the selected model’s context and output allowance. A single read can exceed this target. The hard limit is 1 MiB per CLI request. The full OpenCode transcript can be larger.
+
+Each page runs in a fresh isolated process on the selected subscription. When another page is needed, the same reviewer records checks, confirmed blockers, recommendations and outstanding questions. The bridge carries those notes and the exact read requests forward. It stores checkpoints with the next read batch in the same OpenCode turn. Each result stays whole. The reviewer still needs to follow truncated reads with `offset` and `limit` and cover the full required source. Only OpenCode can execute reads, up to twelve per batch.
+
+A checkpoint cannot approve a plugin. The final report must include every confirmed blocker. Control checks the recorded model, original prompt, completed reads and final JSON against the same revision. The bridge logs a numeric estimate of the OpenCode transcript under `reviewUsageEstimate`. It omits the optional usage frame on isolated reviews because OpenCode would use that estimate to trigger automatic compaction. Ordinary chat usage is unchanged.
+
+Run `ob-plugin council finish DIR` and inspect `ob-plugin council show DIR`. If a reviewer stops before a verdict, use the diagnostic to decide what to fix.
+
+- `review_history_limit` means one request still exceeded 1 MiB. On older desktop images this limit applied to the entire history. Update control and the desktop image before retrying.
+- `review_replay_failed` means the CLI failed on a large input. Check the provider’s context window and sign-in.
+- `review_checkpoint_failed` means a page could not be verified or the final report omitted a confirmed blocker.
+
+Once all reviewers are idle, use `ob-plugin council resume DIR` once on unchanged source. This preserves approvals and reruns unapproved roles. Never post a second prompt or retry a watchdog stop. If the failure persists, run `finish` and report the affected roles. Normal close is available when every current role has a verdict or one of these recorded failures. A failed review stays unapproved after close. Neither a checkpoint nor a failure grants offline tests, installation or publication.
+
+Codex requires app-server 0.179.0 or later with isolated dynamic tools, empty environments and a read-only sandbox. Claude Code requires safe mode, restricted mode, strict MCP configuration and an empty tool list. Never enable ordinary chat transports as a fallback.
+
 ## Verification and deployment
 
 Run the suites in separate processes because some desktop and UI tests install process-wide mocks.
@@ -42,6 +72,13 @@ Run the suites in separate processes because some desktop and UI tests install p
 ```sh
 bun test images/opencode/tool-guards.test.ts
 bun scripts/verify-harness-transfer.ts
+bun scripts/verify-plugin-cli-reviews.ts
+bun test apps/control/src/session-state.test.ts
+bun test apps/control/src/delegations.test.ts
+bun test apps/control/src/councils.test.ts
+bun test apps/control/src/council-receipt-contract.test.ts
+bun test apps/control/src/plugin-council.test.ts
+bun test apps/control/src/plugin-guard.test.ts
 TEST_CODEX_OFFLINE=1 bun test apps/control/src/cli-bridge
 bun test apps/control/src/{harness-steps,events,messages-sync,messages-trim,personas,thread-post,prompt-send,threads}.test.ts
 bun test apps/control/src/mcp.test.ts
@@ -53,6 +90,8 @@ bun run --cwd apps/web build
 ```
 
 The transfer check uses the local `open-bot-opencode:local` Docker image with external networking disabled. It runs the real OpenCode server with the checkout’s bridge and plugin, local provider fixtures, all 20 ordered provider switches, a bridge restart and compaction.
+
+The plugin review check runs the installed Codex and Claude Code executables against local model fixtures in a Docker container with external networking disabled. Set `TEST_DESKTOP_IMAGE` to test a specific local desktop build. It checks all four roles for persisted stop markers, completion times and receipt message IDs. It verifies isolation, source reads and closed approval and retries one invalid Directive report. Each role reads roughly 470,000 declared UTF-16 units plus tests and docs, then a final file. The check verifies more than 1 MiB of reads in one OpenCode turn, bounded CLI requests, an early blocker that survives pagination and closure, and a malformed checkpoint that requires a new Security reviewer. A signed-in check also needs an account on each subscription.
 
 The optional Codex check uses a temporary home and local test servers. It needs the Codex binary. For a signed-in smoke test, start a conversation with a restricted persona, run two tools, reload while one is running and check that each call has one step. Change the persona instructions and effort, then disable all skills and servers. Verify the next turn uses the new settings. Repeat on each provider.
 

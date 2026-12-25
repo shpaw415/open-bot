@@ -1,3 +1,4 @@
+import { strict as assert } from "node:assert"
 import { expect, test, mock } from "bun:test"
 import { openDatabase } from "@open-bot/db"
 import { hashPassword } from "./passwords"
@@ -41,6 +42,16 @@ test("OpenAI waits for all commits and replaces deltas in audio order", () => {
   expect(events.at(-1)).toEqual({ type: "partial", text: "bonjour vous" })
   emit(prefix + "completed", { item_id: "a", transcript: "Bonjour à" })
   expect(events.at(-1)).toEqual({ type: "done", text: "Bonjour à vous" })
+})
+
+test("OpenAI forwards only the received PCM view from a shared buffer", () => {
+  const { emit, sent, stream } = fixture({ provider: "openai-stt", model: "gpt-4o-transcribe", apiKey: "key" })
+  assert(stream)
+  emit("session.updated")
+  const storage = Uint8Array.of(9, 0, 1, 2, 3, 9)
+  stream.message(storage.subarray(1, 5))
+  expect(sent.at(-1)).toEqual({ type: "input_audio_buffer.append", audio: "AAECAw==" })
+  stream.close()
 })
 
 test("OpenAI replays early updates per item in commit order after finish", () => {
@@ -90,6 +101,39 @@ test("OpenAI fails safely on excessive unacknowledged updates", () => {
     emit(delta, { item_id: "a", delta: "" })
     expect(events.at(-1)).toEqual({ type: "error" })
   }
+})
+
+test("OpenAI counts untrimmed deltas across turns, including updates before commit acknowledgements", () => {
+  const delta = "conversation.item.input_audio_transcription.delta"
+  for (const early of [false, true]) {
+    const { events, emit, stream, socket } = fixture({ provider: "openai-stt", model: "gpt-4o-transcribe", apiKey: "key" })
+    assert(stream)
+    emit("session.updated")
+    stream.message(Buffer.alloc(48000))
+    stream.message(Buffer.alloc(48000))
+    emit("input_audio_buffer.committed", { item_id: "first" })
+    emit(delta, { item_id: "first", delta: " ".repeat(32768) })
+    if (!early) emit("input_audio_buffer.committed", { item_id: "next" })
+    emit(delta, { item_id: "next", delta: " ".repeat(32768) })
+    if (early) emit("input_audio_buffer.committed", { item_id: "next" })
+    expect(socket.close).not.toHaveBeenCalled()
+    emit(delta, { item_id: "next", delta: "x" })
+    expect(events.at(-1)).toEqual({ type: "error" })
+    expect(socket.close).toHaveBeenCalledTimes(1)
+  }
+})
+
+test("Whisper replacements free their previous text and duplicate partials never suppress the final", () => {
+  const { events, emit, stream } = fixture({ provider: "openai-stt", model: "whisper-1", apiKey: "key" })
+  assert(stream)
+  emit("session.updated")
+  stream.message(Buffer.alloc(48000))
+  emit("input_audio_buffer.committed", { item_id: "a" })
+  const prefix = "conversation.item.input_audio_transcription."
+  for (let i = 0; i < 4; i++) emit(`${prefix}delta`, { item_id: "a", delta: "hello".padEnd(65536) })
+  stream.message("finish")
+  emit(`${prefix}completed`, { item_id: "a", transcript: "hello" })
+  expect(events).toEqual([{ type: "ready" }, { type: "partial", text: "hello" }, { type: "done", text: "hello" }])
 })
 
 test("xAI stitches utterances without repeating chunk finals", () => {

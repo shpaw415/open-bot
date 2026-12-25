@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -36,7 +37,7 @@ export type PluginSnapshot = {
 
 // An underscore keeps Worker ledgers outside every valid desktop plugin ID.
 // Only private user inventories may carry these host-derived names.
-function storageId(id: string, privateDb: boolean) {
+export function storageId(id: string, privateDb: boolean) {
   return (
     PLUGIN_ID_PATTERN.test(id) ||
     (privateDb && /^worker_[a-f0-9]{64}$/.test(id))
@@ -112,12 +113,37 @@ export function checkFile(path: string, bytes: number) {
     throw new Error(`Invalid backup file: ${path}`)
 }
 
-export function checkSqlite(path: string) {
+export function checkSqlite(path: string, receiptTable?: string) {
   if (lstatSync(path).size < 512) throw new Error("Invalid SQLite snapshot")
   const db = new Database(path, { readonly: true })
   try {
     if (db.query("PRAGMA quick_check").values()[0]?.[0] !== "ok")
       throw new Error("Invalid SQLite snapshot")
+    if (receiptTable !== undefined) {
+      const table = db
+        .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+        .get(receiptTable)
+      const columns = db
+        .query<
+          { name: string; type: string; required: number; pk: number },
+          [string]
+        >(
+          'SELECT name, type, "notnull" AS required, pk FROM pragma_table_info(?)',
+        )
+        .all(receiptTable)
+      if (
+        !table ||
+        columns.filter((c) => c.pk).length !== 1 ||
+        !columns.some(
+          (c) => c.name === "receipt" && c.type === "TEXT" && c.pk === 1,
+        ) ||
+        !columns.some(
+          (c) =>
+            c.name === "fingerprint" && c.type === "TEXT" && c.required === 1,
+        )
+      )
+        throw changed()
+    }
   } finally {
     db.close()
   }
@@ -161,13 +187,44 @@ const changed = () => Error("Worker ledger inventory changed")
 // A control-only rollback cannot orphan newer private files. Recheck at
 // startup in case another ledger was opened after restore preflight.
 export function checkControlLedgers(control: string, root = pluginDbRoot()) {
-  const reserved = reservedLedgers(control)
+  checkReservedFiles(root, reservedLedgers(control))
+}
+
+function checkReservedFiles(root: string, reserved: ReadonlySet<string>) {
   for (const owner of entries(root)) {
     if (!/^[a-f0-9]{32}$/.test(owner)) continue
     for (const file of ledgerFiles(join(root, owner))) {
       if (!reserved.has(join(owner, file))) throw changed()
     }
   }
+}
+
+// Offline fleet inspection requires both directions of the inventory. A
+// reservation alone cannot establish that an absent ledger was never used.
+export function checkFleetLedgers(
+  ledgers: readonly { installation: string; owner: string; table: string }[],
+  root: string,
+) {
+  const reserved = new Set<string>()
+  for (const { installation, owner, table } of ledgers) {
+    const file = join(
+      basename(pluginDbDir(owner)),
+      `${workerLedgerId(installation)}.sqlite`,
+    )
+    if (reserved.has(file)) throw changed()
+    reserved.add(file)
+    const path = join(root, file)
+    const stat = lstatSync(path)
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1 ||
+      realpathSync.native(path) !== path
+    )
+      throw changed()
+    checkSqlite(path, table)
+  }
+  checkReservedFiles(root, reserved)
+  return reserved.size
 }
 
 // Check inside the private restore fence before touching any volumes.

@@ -10,6 +10,8 @@ import { ConfigSection, type ConfigStatus } from "./ConfigSection"
 import { Chip } from "./chip"
 import { MemoryIcon, RefreshIcon } from "./icons"
 import Stack from "./stack"
+import type { ChartColors } from "./tool-colors"
+import { useChartColors } from "./use-tool-palette"
 import {
   cellTone,
   isTotalRow,
@@ -74,7 +76,7 @@ function formatTime(at: number) {
 
 function componentChartOption(
   component: VikingComponentHealth,
-  theme: { text: string },
+  theme: ChartColors,
 ) {
   if (component.name === "vikingdb")
     return vikingdbChartOption(component, theme)
@@ -257,7 +259,10 @@ export function VikingHealth() {
   const [error, setError] = useState("")
   const alive = useRef(true)
   const themeRef = useRef<HTMLDivElement>(null)
-  const [theme, setTheme] = useState<{ text: string }>({ text: "#1c1b1f" })
+  const [defaultTheme, setTheme] = useState<{ text: string }>({
+    text: "#1c1b1f",
+  })
+  const theme = useChartColors(defaultTheme)
 
   const check = useCallback(async () => {
     setLoading(true)

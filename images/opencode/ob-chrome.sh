@@ -4,7 +4,7 @@ if [ "${1:-}" != "--session" ] || [ -z "${2:-}" ]; then
   echo "usage: ob-chrome --session SESSION navigate URL | tab [list [--full]|new [URL]|close [N] [--last]|switch N] | newtab URL | tabs [--full] | switch N | closetab [N] [--last] | dialog stay|leave [--text TEXT] | url [--frame[=MATCH]] | back | forward | reload [--fresh] [--frame[=MATCH]] | cache clear [--origin URL] [--cookies] [--reload] | console [--frame] [--level L] [--all | --since ISO|+5m] [--origin URL] [--limit N] [--clear] | network [--frame] [N] [--body] | metrics | dom | eval [--frame[=MATCH]] [--raw] [--timeout SEC] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]" >&2
   echo "SESSION is the screen id in the system instructions. Every call prints one JSON line; on a typed receipt exit 1 is a definite refusal, 2 sent-but-unverified, 3 waitable (usage and connection errors exit 1 with no JSON line)." >&2
   echo "       ob-chrome --session SESSION emulate color-scheme light|dark|auto" >&2
-  echo "       ob-chrome --session SESSION login HTTPS_ORIGIN (vault login; end turn) | vault REQUEST read|click X Y|type X Y TEXT|scroll DY|navigate /path|close" >&2
+  echo "       ob-chrome --session SESSION login HTTPS_LOGIN_URL (verify inputs first; end turn only if waiting=true) | vault REQUEST read|click X Y|type X Y TEXT|scroll DY|navigate /path|close" >&2
   echo "       ob-chrome --session SESSION sign-in HTTPS_ORIGIN (one-time private report; end turn)" >&2
   exit 1
 fi
@@ -21,8 +21,26 @@ case "$session" in
     ;;
 esac
 if [ "${1:-}" = login ]; then
+  mode=auto
+  case "${2:-}" in
+    discover) mode=discover; shift ;;
+    status) [ "$#" = 3 ] || exit 2; exec ob-ask website --session "$session" --mode status --operation "$3" ;;
+    select) [ "$#" = 5 ] || exit 2; exec ob-ask website --session "$session" --mode select --discovery "$3" --revision "$4" --handle "$5" ;;
+    request)
+      [ "$#" -ge 8 ] || exit 2
+      id=$3 revision=$4; shift 4
+      case "$*" in *--session*|*--mode*|*--operation*|*--revision*|*--discovery*) exit 2;; esac
+      exec ob-ask website --session "$session" --mode request --discovery "$id" --revision "$revision" "$@" ;;
+  esac
   [ "$#" = 2 ] || exit 1
-  exec ob-ask website --session "$session" --origin "$2"
+  case "$2" in
+    https://*) ;;
+    *) echo "Use the site's HTTPS login URL." >&2; exit 1 ;;
+  esac
+  site=${2#https://}
+  origin=https://${site%%/*}
+  path=${2#"$origin"}
+  exec ob-ask website --session "$session" --mode "$mode" --origin "$origin" --path "${path:-/}"
 fi
 if [ "${1:-}" = vault ]; then
   [ "$#" -ge 3 ] || exit 1

@@ -30,7 +30,12 @@ export async function recoverReactFiles(
   manifest: PluginManifest,
   frozen: PluginToolFile[] | undefined,
   readReviewed = async () =>
-    readLocalPluginFiles(row.userId, await checkReactSnapshot(row), manifest),
+    readLocalPluginFiles(
+      row.userId,
+      await checkReactSnapshot(row),
+      manifest,
+      row.applied.reactUi?.runtimeDigest,
+    ),
 ) {
   const entry = manifest.dashboard?.pages?.entry
   const local = row.source === "local" && row.localPath
@@ -41,7 +46,12 @@ export async function recoverReactFiles(
       "plugin_react_revision",
     )
   const files = local ? await readReviewed() : frozen!
-  const receipt = reactReceipt(manifest, files, row.applied.review?.revision)
+  const receipt = reactReceipt(
+    manifest,
+    files,
+    row.applied.review?.revision,
+    row.applied.reactUi?.runtimeDigest,
+  )
   verifyReceipt(row.applied.reactUi, receipt)
   return reactFiles(files, receipt, entry)
 }

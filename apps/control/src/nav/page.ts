@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs"
-import { resolve } from "node:path"
 import {
   type ActionObservation,
   actionExitCode,
@@ -122,15 +120,6 @@ async function view(page: PageSession, deadline = Date.now() + 6000) {
   } catch (error) {
     throw page.failure(error)
   }
-}
-
-export function uploadPathsError(paths: string[]): string | null {
-  if (paths.length === 0) return "upload needs at least one file path"
-  for (const path of paths) {
-    if (!path.startsWith("/home/agent/") || path.split("/").includes(".."))
-      return `upload path must be a file under /home/agent: ${path}`
-  }
-  return null
 }
 
 const USAGE =
@@ -321,54 +310,13 @@ export function parseUploadArgs(tail: string[]): {
   files: string[]
 } {
   const [id, ...files] = tail
-  if (!id || files.length === 0) throw new Error(USAGE)
-  return { id, files }
-}
-
-// Sets `files` on the file input stamped `id` and verifies by reading the
-// input back. CDP needs absolute paths in the browser's filesystem (the
-// same container), and DOM.setFileInputFiles fires the input/change
-// events pages listen for — no synthetic events of our own.
-async function upload(
-  socket: Parameters<typeof evaluate>[0],
-  id: string,
-  files: string[],
-) {
-  const absolute = files.map((file) => resolve(file))
-  for (const file of absolute) {
-    if (!existsSync(file)) throw new Error(`upload: no such file: ${file}`)
+  if (!id) throw new Error(USAGE)
+  if (!files.length) throw new Error("upload needs at least one file path")
+  for (const path of files) {
+    if (!path.startsWith("/home/agent/") || path.split("/").includes(".."))
+      throw new Error(`upload path must be a file under /home/agent: ${path}`)
   }
-  const find = obnavFindExpr(JSON.stringify(id))
-  const kind = await evaluate(
-    socket,
-    `(() => { const el = ${find}; return el ? String(el.tagName || "") + ":" + String(el.type || "") : "" })()`,
-  )
-  if (kind === "")
-    throw new Error(
-      `no element ${id} on this page — run ob-page read for fresh ids (the page reloaded or the active tab changed)`,
-    )
-  if (kind !== "INPUT:file")
-    throw new Error(
-      `element ${id} is not a file input (${String(kind).toLowerCase()}) — upload needs the <input type=file> id from ob-page read`,
-    )
-  const evaluated = (await socket.call("Runtime.evaluate", {
-    expression: find,
-    returnByValue: false,
-  })) as { result?: { objectId?: string } }
-  const objectId = evaluated.result?.objectId
-  if (!objectId) throw new Error(`upload: could not resolve element ${id}`)
-  await socket.call("DOM.enable")
-  await socket.call("DOM.setFileInputFiles", { objectId, files: absolute })
-  const names = await evaluate(
-    socket,
-    `(() => { const el = ${find}; return el && el.files ? Array.from(el.files, (f) => f.name) : [] })()`,
-  )
-  const landed = Array.isArray(names) ? names.map(String) : []
-  if (landed.length !== absolute.length)
-    throw new Error(
-      `upload set ${landed.length} of ${absolute.length} files on ${id} — the input may not accept multiple files`,
-    )
-  return { uploaded: id, files: landed }
+  return { id, files }
 }
 
 async function run(session: string | undefined) {
@@ -596,11 +544,7 @@ async function run(session: string | undefined) {
           // chooser can land in the browser address bar when the chooser
           // loses focus; assigning files to the input by protocol never
           // touches native windows at all.
-          const id = verbTail[0] ?? ""
-          const paths = verbTail.slice(1)
-          if (!id) throw new Error(USAGE)
-          const bad = uploadPathsError(paths)
-          if (bad) throw new Error(bad)
+          const { id, files: paths } = parseUploadArgs(verbTail)
           const liveEvalOpts = page.evalTargetOptions()
           const objectId = await evaluateObjectId(
             socket,

@@ -46,6 +46,7 @@ export type BackupScope = "agent" | "user" | "admin"
 export type BackupApiContext = {
   actor: User
   scope: BackupScope
+  sessionCurrent?: () => boolean
   /** Expected browser Origin for cookie-authenticated CSRF checks. */
   origin?: string | null
 }
@@ -93,6 +94,32 @@ function recordRateHit(
   const recent = pruneHits(store.get(key) ?? [], windowMs, now)
   recent.push(now)
   store.set(key, recent)
+}
+
+// Reserve attempts while verification runs. Concurrent requests must not all
+// observe the same unused allowance before the first failure is recorded.
+const verifying = new Map<string, number>()
+async function checkPassword(db: Db, ctx: BackupApiContext, password: string) {
+  const { actor } = ctx
+  const pending = verifying.get(actor.id) ?? 0
+  if (!checkRateLimit(passwordFailHits, actor.id, PASSWORD_FAIL_MAX - pending,
+      PASSWORD_FAIL_WINDOW_MS, false))
+    return json({ error: "too many failed password attempts; try again later" }, 429)
+  verifying.set(actor.id, pending + 1)
+  try {
+    const valid = await verifyPassword(password, actor.passwordHash)
+    const current = db.userById(actor.id)
+    if (!current || current.disabled || current.passwordHash !== actor.passwordHash ||
+        (ctx.scope === "admin" && current.role !== "admin") ||
+        ctx.sessionCurrent?.() === false)
+      return json({ error: "account changed" }, 403)
+    if (!valid) recordRateHit(passwordFailHits, actor.id, PASSWORD_FAIL_WINDOW_MS)
+    return valid
+  } finally {
+    const left = (verifying.get(actor.id) ?? 1) - 1
+    if (left) verifying.set(actor.id, left)
+    else verifying.delete(actor.id)
+  }
 }
 
 export function resetBackupApiRateLimitsForTest() {
@@ -314,8 +341,11 @@ export async function handleBackupApi(
     if (!config.bucket)
       return json({ error: "no remote bucket configured" }, 400)
     try {
-      const backups = await listRemoteBackups(config.bucket)
-      return json({ backups })
+      let unavailable = 0
+      const backups = await listRemoteBackups(config.bucket, (count) => {
+        unavailable = count
+      })
+      return json({ backups, ...(unavailable ? { unavailable } : {}) })
     } catch (error) {
       return json(
         {
@@ -515,25 +545,9 @@ export async function handleBackupApi(
             400,
           )
         }
-        if (
-          !checkRateLimit(
-            passwordFailHits,
-            actor.id,
-            PASSWORD_FAIL_MAX,
-            PASSWORD_FAIL_WINDOW_MS,
-            false,
-          )
-        ) {
-          return json(
-            { error: "too many failed password attempts; try again later" },
-            429,
-          )
-        }
-        const stored = db.userById(actor.id)?.passwordHash
-        if (!stored || !verifyPassword(String(body.password ?? ""), stored)) {
-          recordRateHit(passwordFailHits, actor.id, PASSWORD_FAIL_WINDOW_MS)
-          return json({ error: "wrong password" }, 400)
-        }
+        const valid = await checkPassword(db, ctx, String(body.password ?? ""))
+        if (valid instanceof Response) return valid
+        if (!valid) return json({ error: "wrong password" }, 400)
         opIds.push(
           startControlDbRestore(db, hub, actor.id, backupId, { passphrase }).id,
         )
@@ -612,33 +626,14 @@ export async function handleBackupApi(
   if (approveMatch && method === "POST") {
     if (scope === "agent")
       return json({ error: "agents cannot approve their own requests" }, 403)
-    if (
-      !checkRateLimit(
-        passwordFailHits,
-        actor.id,
-        PASSWORD_FAIL_MAX,
-        PASSWORD_FAIL_WINDOW_MS,
-        false,
-      )
-    ) {
-      return json(
-        { error: "too many failed password attempts; try again later" },
-        429,
-      )
-    }
     const body = await readJson(req)
     const id = decodeURIComponent(approveMatch[1] ?? "")
-    const outcome = approvals.approve(
-      id,
-      actor.id,
-      String(body.password ?? ""),
-      verifyPassword,
-      db.userById(actor.id)?.passwordHash ?? null,
-    )
+    if (!approvals.get(id, actor.id)) return json({ error: "request not found" }, 400)
+    const valid = await checkPassword(db, ctx, String(body.password ?? ""))
+    if (valid instanceof Response) return valid
+    // Re-check ownership, expiry and status after the asynchronous check.
+    const outcome = approvals.approve(id, actor.id, valid)
     if (outcome.error || !outcome.record) {
-      if (outcome.error?.includes("wrong password")) {
-        recordRateHit(passwordFailHits, actor.id, PASSWORD_FAIL_WINDOW_MS)
-      }
       return json({ error: outcome.error }, 400)
     }
     const action = outcome.record.action
@@ -705,25 +700,9 @@ export async function handleBackupApi(
     const body = await readJson(req)
     if (String(body.confirm ?? "") !== "RESET")
       return json({ error: "type RESET to confirm" }, 400)
-    if (
-      !checkRateLimit(
-        passwordFailHits,
-        actor.id,
-        PASSWORD_FAIL_MAX,
-        PASSWORD_FAIL_WINDOW_MS,
-        false,
-      )
-    ) {
-      return json(
-        { error: "too many failed password attempts; try again later" },
-        429,
-      )
-    }
-    const stored = db.userById(actor.id)?.passwordHash
-    if (!stored || !verifyPassword(String(body.password ?? ""), stored)) {
-      recordRateHit(passwordFailHits, actor.id, PASSWORD_FAIL_WINDOW_MS)
-      return json({ error: "wrong password" }, 400)
-    }
+    const valid = await checkPassword(db, ctx, String(body.password ?? ""))
+    if (valid instanceof Response) return valid
+    if (!valid) return json({ error: "wrong password" }, 400)
     const op = startFactoryReset(db, hub, actor.id, {
       backup: body.backup !== false,
     })

@@ -17,6 +17,7 @@ import { desktopPhase, endpoint, pluginSetupInFlight } from "./docker"
 import { names, pagesOrigin, publicOrigin, trustProxy, webDist } from "./env"
 import { HttpError, httpErrorResponse, RetryableError } from "./http-error"
 import { instanceLanguage } from "./language"
+import { backgroundInventory } from "./maintenance"
 import { effectiveProto } from "./origin-guard"
 import { randomToken } from "./passwords"
 import { PLUGIN_UI_FILE_NAME } from "./plugin-artifact"
@@ -1930,8 +1931,19 @@ async function reconcileAlwaysOnPages(db: Db, hub: PageHub) {
     }
     return phase
   }
-  for (const row of db.activeDesktops(0)) {
-    const userId = row.userId
+  const active = db.enabledPluginUsers()
+  if (!active.length) {
+    awakeSince.clear()
+    return
+  }
+  const inventory = await backgroundInventory()
+  for (const [id, at] of awakeSince)
+    if (now - at >= 2 * PAGE_IDLE_SWEEP_MS) awakeSince.delete(id)
+  for (const { userId } of active) {
+    if (inventory(userId) !== "running") {
+      awakeSince.delete(userId)
+      continue
+    }
     // The boot re-apply puts the always-on servers' own payload files back.
     // A start that lands inside it can run before they are there, fail, and
     // put the plugin in a backoff the desktop-up hook then has to wait out;

@@ -119,6 +119,12 @@ function ActivityList({
   )
 }
 
+const progressLabels = {
+  queued: "En attente de capacité",
+  provisioning: "Préparation du serveur",
+  prepared: "Serveur préparé, en attente d’attribution",
+}
+
 function Environment({
   initial,
   visible,
@@ -131,25 +137,60 @@ function Environment({
   const [phase, setPhase] = useState(initial)
   const [confirmed, setConfirmed] = useState(false)
   const [waking, setWaking] = useState(false)
+  const [progress, setProgress] = useState<string | null>(null)
+  const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const seq = useRef(0)
+  const checking = useRef(false)
+  const unconfirm = useCallback(() => {
+    clearTimeout(expiry.current)
+    setProgress(null)
+    setConfirmed(false)
+  }, [])
   const probe = useCallback(async () => {
+    if (checking.current) return
+    checking.current = true
     const id = ++seq.current
+    const started = performance.now()
     try {
-      const status = await api<DesktopStatus>("/api/desktop")
+      const status = await api<DesktopStatus>("/api/desktop", {
+        signal: AbortSignal.timeout(15000),
+      })
       if (id !== seq.current) return
-      setConfirmed(true)
+      clearTimeout(expiry.current)
       setPhase(status.phase)
       onError(status.phase === "running" ? "" : status.error || "")
+      const info = status.provisioning
+      if (status.phase === "starting" && info !== undefined) {
+        if (
+          status.error ||
+          !info ||
+          typeof info.stage !== "string" ||
+          !Object.hasOwn(progressLabels, info.stage) ||
+          !Number.isSafeInteger(info.validForMs) ||
+          info.validForMs > 15000
+        )
+          return unconfirm()
+        const remaining = info.validForMs - (performance.now() - started)
+        if (remaining <= 0) return unconfirm()
+        setProgress(progressLabels[info.stage])
+        expiry.current = setTimeout(unconfirm, remaining)
+      } else setProgress(null)
+      setConfirmed(true)
     } catch {
-      if (id === seq.current) setConfirmed(false)
+      if (id === seq.current) unconfirm()
+    } finally {
+      if (id === seq.current) checking.current = false
     }
-  }, [onError])
+  }, [onError, unconfirm])
   useEffect(() => {
     if (visible) void probe()
+    else unconfirm()
     return () => {
+      clearTimeout(expiry.current)
+      checking.current = false
       seq.current++
     }
-  }, [visible, probe])
+  }, [visible, probe, unconfirm])
   useEffect(() => {
     if (!visible || waking) return
     const timer =
@@ -164,6 +205,7 @@ function Environment({
   async function wake() {
     if (waking || phase !== "sleeping") return
     seq.current++
+    checking.current = false
     setWaking(true)
     onError("")
     try {
@@ -181,10 +223,10 @@ function Environment({
     <div className="dash-status">
       <span
         data-phase={confirmed ? current : undefined}
-        title={desktop.detail}
+        title={confirmed ? (progress ?? desktop.detail) : undefined}
         aria-live="polite"
       >
-        {desktop.label}
+        {progress ?? desktop.label}
         {!confirmed ? " — état à confirmer" : current === "starting" ? "…" : ""}
       </span>
       {current === "sleeping" && (
@@ -370,6 +412,7 @@ export function Dashboard({
       <div className="dash-inner">
         <header className="dash-head dash-assistant">
           <Environment
+            key={me.id}
             initial={me.desktop ?? "sleeping"}
             visible={visible}
             onError={setStartError}
@@ -379,7 +422,11 @@ export function Dashboard({
 
         {(alerts.length > 0 || questions.pending.length > 0) && (
           <section
-            aria-label={alerts.length || needsAnswer ? "Attention requise" : "Vues des agents"}
+            aria-label={
+              alerts.length || needsAnswer
+                ? "Attention requise"
+                : "Vues des agents"
+            }
             className="dash-list"
           >
             {questions.pending.length > 0 && (

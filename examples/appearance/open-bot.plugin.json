@@ -1,0 +1,43 @@
+{
+  "$schema": "../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "night-garden",
+  "name": "Night Garden",
+  "version": "1.0.0",
+  "description": "A fern palette, pixel blossom, quiet navigation and a curious cat. Mix individual styles or apply the garden pack.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot-plugin-night-garden",
+  "category": "themes",
+  "tags": ["theme", "appearance", "desktop"],
+  "compatibility": { "minApiVersion": "1.6.0" },
+  "dashboard": {
+    "themes": [{
+      "id": "fern", "name": "Fern",
+      "light": { "background": "#eff6f1", "surface": "#ffffff", "text": "#102d25", "muted": "#3e5d50", "border": "#c6dace", "accent": "#0b6143", "primary": "#146447" },
+      "dark": { "background": "#101b1a", "surface": "#162826", "text": "#f4fff9", "muted": "#b2cdc2", "border": "#39534a", "accent": "#86e9b2", "primary": "#146447" }
+    }],
+    "appearance": {
+      "tokens": [{
+        "id": "soft", "name": "Garden paths", "radius": "rounded", "density": "spacious",
+        "shadowStyle": "soft", "borderStyle": "subtle", "motion": "calm", "font": "serif", "weight": "medium",
+        "colors": {
+          "light": { "nav": "#e8f0ea", "elevated": "#f4f7f5", "message": "#dfefe7" },
+          "dark": { "nav": "#12211f", "elevated": "#1c3029", "message": "#21372e" }
+        }
+      }],
+      "chromes": [{ "id": "vine", "name": "Vine", "surface": "bordered", "indicator": "bar", "scrollbar": "accent" }],
+      "desktops": [{ "id": "dawn", "name": "Dawn", "wallpaper": "aurora", "dock": "floating", "title": "accent" }],
+      "chats": [
+        { "id": "cat", "name": "Garden cat", "mascot": "cat", "thinking": "dots", "bubble": "bubble", "composer": "pill", "code": "tinted" },
+        { "id": "paper", "name": "Notebook", "bubble": "card", "composer": "bordered", "thinking": "pulse" }
+      ],
+      "brands": [{ "id": "bloom", "name": "Bloom", "badge": "Garden", "art": "...aa....aaaaaa..aappa...appppa...appa.....tt...aa.tt.aa..atta.." }],
+      "cursors": [{ "id": "drops", "name": "Raindrops", "shape": "ring", "effect": "ripple" }],
+      "sounds": [{ "id": "chime", "name": "Wind chime", "preset": "bell", "events": "both", "volume": 0.15 }],
+      "tools": [{ "id": "forest", "name": "Woodland tools", "editor": "palette", "terminal": "palette", "charts": "palette" }],
+      "packs": [{
+        "id": "garden", "name": "Night Garden", "theme": "fern", "tokens": "soft", "chrome": "vine",
+        "desktop": "dawn", "chat": "cat", "brand": "bloom", "cursor": "drops", "sounds": "chime"
+      }]
+    }
+  }
+}

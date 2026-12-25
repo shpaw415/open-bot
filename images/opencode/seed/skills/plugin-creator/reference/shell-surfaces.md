@@ -1,6 +1,8 @@
 # Shell Surfaces, Modals, FAB, Voice, UI Control & Tours Reference
 
-Read only when using `dashboard.modals[]`, `dashboard.floating[]`, `openbot.voice`, `openbot.ui`, `openbot.agent.*`, `openbot.images`, `openbot.vault`, `dashboard.tours[]` constraints, or public webhook/mention rules.
+Read only when using `permissions.dashboardActions`, `dashboard.nativeCommands`, `dashboard.modals[]`, `dashboard.floating[]`, `openbot.voice`, `openbot.ui`, `openbot.agent.*`, `openbot.images`, `openbot.vault`, `dashboard.tours[]` constraints, or public webhook/mention rules.
+
+For native navigation, pins, page actions, Chat STT/TTS and draft insertion read [dashboard actions](../dashboard-actions.md) (API 1.7.0).
 
 ## Desktop Mode
 
@@ -17,7 +19,7 @@ Requires `permissions.modals: true` + `dashboard.pages.entry`.
 
 Requires at least one of `path`, `command`, or `menu`.
 - Manifest entry: `{ id, title (≤48), path?, command?, menu?: [{ command, icon? }] (1–16), icon? (≤48), color? (#RRGGBB), width?, height?, expanded?: { width, height }, position?: "top-left"|"top-right"|"bottom-left"|"bottom-right", transparent?, draggable?, enabledByDefault?: boolean, enabledWhen?: { setting, equals: boolean }, loading?: "awake"|"lazy"|"on-demand", visibility?: "global" | { include?: string[], exclude?: string[], requiresThread?: boolean } }`.
-- `dashboard.contributions[]` with `slot: "floating.action"` accepts optional `{ icon, color, position, draggable, enabledByDefault, enabledWhen, visibility }` (rejected on the other 7 slots).
+- `dashboard.contributions[]` with `slot: "floating.action"` accepts optional `{ icon, color, position, draggable, enabledByDefault, enabledWhen, visibility }` (rejected on all other slots).
 - Update via `ctx.openbot.fab.{update,hide,show,reset}`, `openbot.fab.*` from frames, or `ob-plugin fab update|hide|show|reset`. `FabPatch`: `{ badge?, label?, tooltip?, color?, icon?, progress?, active?, pulse?, visible?, disabled?, loading?, reset? }`.
 - Inside a floating iframe: `openbot.floating.{expand,collapse,hide,resize,onExpand,onCollapse,onVisibilityChange}`.
 
@@ -46,7 +48,7 @@ For a user preference, add a public `bool` to root `configs` and reference its k
 ## Presence, voice, UI control, agent helpers, images & native vault
 
 - **Presence (`permissions.presence: true`):** `ctx.openbot.user.presence()`, `openbot.user.presence()`, or `ob-plugin presence <id>` → `{ online, connections, graceMs }`.
-- **Voice (`permissions.voice: true` + page server):** `openbot.voice.availability()`, `openbot.voice.start({ personality: "user", language: "auto", maxDurationSeconds, instructions })` → `{ on("listening"|"speaking"|"thinking"|"interrupted"|"audioLevel"|"transcript"|"ended"|"error", fn), mute(), unmute(), interrupt(), stop() }`. Check availability, show billing and duration, and request host approval only on an explicit user action. Pass a positive integer within the offered duration and a string of at most 2,000 characters for `instructions`. Stop a session that arrives after cancellation, hide or teardown. Test with a simulated provider.
+- **Voice (`permissions.voice: true` + page server):** `openbot.voice.availability()`, `openbot.voice.start({ personality: "user", language: "auto", instructions })` → `{ on("listening"|"speaking"|"thinking"|"interrupted"|"audioLevel"|"transcript"|"ended"|"error", fn), mute(), unmute(), interrupt(), stop() }`. Show the price and maximum duration from the current offer. Request host approval only on an explicit user action. Omit `maxDurationSeconds` from `start()` by default so the user chooses the time limit in Open-bot. A hardcoded cap ends the stream even while the user is speaking. Keep `instructions` within 2,000 characters. Stop a session that arrives after cancellation, hide or teardown. Test with a simulated provider.
 - **Dashboard UI control (`permissions.uiControl: "read" | "act"` + page server):** `openbot.ui.{state,read,navigate,click,type,select,scroll,key,wait,release}` (`pane: "primary"|"secondary"|"auto"`, `selector`, `name`, `includeText`, `replaceSelf`, `route`, `timeoutMs`). Load `ui-control` for conventions.
 - **Agent draft helpers (`agentRequests: true`):** alongside `openbot.agent.request(text, opts?)`, frames get `agent.summarize(text, opts?)`, `agent.extract(text, fields, opts?)`, `agent.classify(text, labels, opts?)`, `agent.generate(prompt, opts?)`, and `agent.translate(text, to, opts?)`.
 - **Thread images (`dashboard.actions[].threadImages: true`, requires `context: ["thread"]`):** `openbot.images.list()` → `{ id, name, mime, bytes, createdAt }[]`, `openbot.images.read(item)` → `Blob`, `openbot.images.onChange(listener)`.

@@ -1,0 +1,1 @@
+ALTER TABLE `desktops` ADD `stt_language` text;

@@ -8,6 +8,7 @@ import AccessibleDialog, {
 import { api } from "./api"
 import { AppTileIcon, SplitScreenIcon } from "./icons"
 import { readNotices, subscribeNotices } from "./notices"
+import { dashboardEntries, PlacementButtons } from "./dashboard-placements"
 import { runTarget } from "./plugin-actions"
 import type { Command } from "./plugin-commands"
 import { type InstalledPluginInfo, usePlugins } from "./plugin-ui"
@@ -198,7 +199,7 @@ export function WorkspaceBar({
   thread,
   openDock,
 }: Surfaces & { thread: string; openDock: (cmd: Command) => void }) {
-  const { dock, layout, refresh } = usePlugins()
+  const { dock, layout, refresh, plugins } = usePlugins()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -208,7 +209,9 @@ export function WorkspaceBar({
     .sort(
       (a, b) => (statuses.get(b.id)?.at ?? 0) - (statuses.get(a.id)?.at ?? 0),
     )
-  if (!panels.length && !tray.length) return null
+  const hasNative = dashboardEntries({ plugins, fr }, "workspace.dock").length ||
+    dashboardEntries({ plugins, fr }, "status.tray").length
+  if (!panels.length && !tray.length && !hasNative) return null
   const pinned = panels.find((c) => c.id === dock?.name)
   const title = fr ? "Espace de travail" : "Workspace"
   async function change(key: "dock" | "layout", alias?: string) {
@@ -293,6 +296,8 @@ export function WorkspaceBar({
         <DialogTitle>{title}</DialogTitle>
         <DialogContent>
           {error && <p role="alert">{error}</p>}
+          <PlacementButtons slot="workspace.dock" plugins={plugins} fr={fr} onClose={() => setOpen(false)} />
+          <PlacementButtons slot="status.tray" plugins={plugins} fr={fr} onClose={() => setOpen(false)} />
           {panels.length > 0 && (
             <>
               <strong>{fr ? "Ouvrir à côté" : "Open alongside"}</strong>

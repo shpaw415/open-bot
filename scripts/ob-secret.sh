@@ -1,12 +1,13 @@
 #!/bin/bash
 set -euo pipefail
-OB_SECRET_CLI_CAPABILITIES="custom-slots,endpoints,plugin-store,fetch,list-vault,capabilities,github-git"
+OB_SECRET_CLI_CAPABILITIES="custom-slots,endpoints,plugin-store,provider-store,fetch,list-vault,capabilities,github-git"
 REQUEST_FLAGS="--session --operation --target --source --destination --method --expires-in --auth-header --query --endpoint --json --account --base-url"
 FETCH_FLAGS="--endpoint --query --json"
 usage() {
   cat <<'HELP'
 ob-secret capabilities
   Print this desktop CLI's supported commands, flags, and capabilities as JSON.
+ob-secret providers         List available provider targets and key status (no secrets)
 ob-secret request --session SESSION --operation OP [--target TARGET] [--source SLOT]
   vault.store               protected/github, protected/cloudflare or SLOT (save and link)
     For an API: --target api/SERVICE/ALIAS --destination https://api.example.com/path
@@ -19,6 +20,14 @@ ob-secret request --session SESSION --operation OP [--target TARGET] [--source S
     GET: repeat --query 'name=value' (unencoded). POST: --json '{"count":2}'
     Query and JSON are public request data. Never put credentials in them.
   vault.link | vault.revoke SLOT (link or unlink the matching protected token)
+  voice.test                 Use ob-config test stt|tts instead
+  voice.language             Use ob-config set-language instead
+  voice.speaker              Use ob-config set-voice instead
+  voice.select               Use ob-config set-model stt|tts instead
+  provider.store             --target voice/PROVIDER_ID or keys/SLUG
+    Use an exact target from ob-secret providers (e.g. voice/groq-stt,
+    voice/openai-tts, keys/anthropic). Only the dashboard accepts credentials.
+    Voice changes just that speech service. API Keys are desktop-readable.
   plugin.store               --target plugin/PLUGIN_ID --source SLUG|config/KEY
     SLUG is one of the plugin's manifest vaultCreate keys; config/KEY is one of
     its secret-typed settings. Optional --account A and --base-url URL ride a
@@ -55,7 +64,7 @@ bad_flag() {
 }
 bad_cmd() {
   local cmd="$1"
-  printf 'ob-secret: unknown command %q (supported: capabilities, vault, list, fetch, git, request, status, cancel)\n' "$cmd" >&2
+  printf 'ob-secret: unknown command %q (supported: capabilities, providers, vault, list, fetch, git, request, status, cancel)\n' "$cmd" >&2
   printf 'ob-secret: if a documented subcommand is missing, this desktop CLI may be stale — refresh the desktop image (`bun run images && bun run update`). Do not hand-roll curl to /api/secrets/*.\n' >&2
   usage 2
 }
@@ -90,11 +99,11 @@ case ${1:-} in
       '{
         cli: "ob-secret",
         capabilities: ($caps | split(",")),
-        commands: ["capabilities","vault","list","fetch","git","request","status","cancel"],
+        commands: ["capabilities","providers","vault","list","fetch","git","request","status","cancel"],
         requestFlags: ["--session","--operation","--target","--source","--destination","--method","--expires-in","--auth-header","--query","--endpoint","--json","--account","--base-url"],
         fetchFlags: ["--endpoint","--query","--json"],
         gitCommands: ["grants","clone","fetch","pull","push","ls-remote"],
-        operations: ["vault.store","vault.link","vault.revoke","api.request","quick-tool.use","plugin.store","github.repo.check","github.git.read","github.git.push","cloudflare.token.verify","cloudflare.pages.retry"]
+        operations: ["vault.store","vault.link","vault.revoke","api.request","quick-tool.use","chat.select","chat.default","voice.select","voice.speaker","voice.language","voice.test","provider.store","plugin.store","github.repo.check","github.git.read","github.git.push","cloudflare.token.verify","cloudflare.pages.retry"]
       }'
     exit 0 ;;
   git)
@@ -428,6 +437,11 @@ case ${1:-} in
       shift 2
     done
     [[ -n $session && -n $operation ]] || usage 2
+    if [[ $operation == provider.store ]]; then
+      [[ $target =~ ^(voice/[a-z0-9-]+|keys/[a-z0-9-]+(/gatewayToken)?)$ ]] || usage 2
+      [[ -z $source$destination$method$expiry$auth_header$json$account$base_url ]] || usage 2
+      (( ${#endpoints[@]} == 0 && ${#query[@]} == 0 )) || usage 2
+    fi
     if [[ $operation == plugin.store ]]; then
       [[ $target =~ ^plugin/[a-z0-9][a-z0-9-]{1,62}$ && -n $source ]] || usage 2
       [[ -z $destination$method$expiry$auth_header$json ]] || usage 2
@@ -458,6 +472,9 @@ case ${1:-} in
        + (if $baseUrl == "" then {} else {baseUrl:$baseUrl} end)
        + (if ($ARGS.positional|length)>0 then {query:$ARGS.positional} else {} end)' -- "${query[@]}")
     set -- -H 'Content-Type: application/json' --data "$body" "$base" ;;
+  providers)
+    [[ $# == 1 ]] || usage 2
+    set -- "$secrets_base/providers" ;;
   status|cancel)
     [[ $# == 2 && $2 =~ ^sr_[a-f0-9-]+$ ]] || usage 2
     method=GET

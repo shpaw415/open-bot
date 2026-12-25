@@ -322,6 +322,15 @@ describe("fullstack framed simulator (examples/stock-dashboard)", () => {
       true,
     )
 
+    for (const [palette, expected] of [["forest", "forest"], ["missing", "forest"], ["", ""]]) {
+      const change = await fetch(report.controlUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ palette }),
+      })
+      expect(await change.json()).toMatchObject({ state: { palette: expected }, reloaded: false })
+    }
+
     const closedPromise = new Promise<number>((resolve) => {
       ws.onclose = (e) => resolve(e.code)
     })
@@ -1260,3 +1269,118 @@ test("Worker test validates frozen source and service bindings without executing
   })
   expect(check(false, "dev").error).toContain("disabled")
 }, 20000)
+
+test("theme-only dev previews the frozen catalog and rejects invalid or cross-origin changes atomically", async () => {
+  const dir = join(cwd, "theme")
+  cpSync(join(import.meta.dir, "../examples/appearance"), dir, {
+    recursive: true,
+  })
+  const manifestPath = join(dir, "open-bot.plugin.json")
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
+  manifest.dashboard.appearance.tokens[0].colors.light.nav = "#000000"
+  writeFileSync(manifestPath, JSON.stringify(manifest))
+  const { report } = await spawnDev(cli, dir, "--frozen")
+  expect(report).toMatchObject({
+    ok: true,
+    mode: "theme",
+    frozen: true,
+    pluginId: manifest.id,
+  })
+  const url = new URL(report.url)
+  expect(url.hostname).toBe("127.0.0.1")
+  expect((await fetch(new URL("/", url))).status).toBe(404)
+  expect((await fetch(url, { headers: { host: "example.org" } })).status).toBe(
+    403,
+  )
+  expect((await fetch(new URL("open-bot.plugin.json", url))).status).toBe(404)
+  const events = new URL("events", url)
+  expect((await fetch(events)).status).toBe(403)
+  expect(
+    (await fetch(events, { headers: { origin: "https://other.test" } })).status,
+  ).toBe(403)
+  const stage = await fetch(report.stageUrl)
+  expect(stage.headers.get("content-security-policy")).toContain(
+    "script-src 'self'",
+  )
+  const state = async () => (await fetch(report.stateUrl)).json()
+  const before = await state()
+  expect(before).toMatchObject({
+    theme: "light",
+    view: "chat",
+    pack: "garden",
+    selection: { chat: "cat" },
+  })
+  const post = (body: object, origin = url.origin, type = "application/json") =>
+    fetch(report.controlUrl, {
+      method: "POST",
+      headers: { "content-type": type, origin },
+      body: JSON.stringify(body),
+    })
+  expect((await post({ theme: "dark" }, "https://other.test")).status).toBe(403)
+  expect((await post({ theme: "dark" }, url.origin, "text/plain")).status).toBe(
+    403,
+  )
+  for (const body of [
+    { theme: "dark", view: "bad" },
+    { viewport: "-1" },
+    { selection: { brand: "missing" } },
+    { pack: "other" },
+    { audioEnabled: true },
+    { selection: { custom: "url()" } },
+  ])
+    expect((await post(body)).status).toBe(400)
+  expect(await state()).toEqual(before)
+  const diag = await (await fetch(report.diagnosticsUrl)).json()
+  expect(diag.ok).toBe(false)
+  expect(diag.light.rejected).toEqual(["nav"])
+  expect(diag.dark.ok).toBe(true)
+  writeFileSync(manifestPath, "{}")
+  const stale = Bun.spawnSync(
+    [
+      process.execPath,
+      cli,
+      "dev",
+      dir,
+      "--theme",
+      "--frozen",
+      "--revision",
+      report.revision,
+    ],
+    { cwd },
+  )
+  expect(stale.exitCode).toBe(1)
+  expect(stale.stdout.toString()).toContain("changed after council approval")
+  expect(
+    (await post({ theme: "dark", selection: { tools: "forest" } })).status,
+  ).toBe(200)
+  expect((await post({ pack: "garden" })).status).toBe(200)
+  expect(await state()).toMatchObject({
+    theme: "dark",
+    selection: { tools: "forest", chat: "cat" },
+  })
+  expect((await post({ reset: true })).status).toBe(200)
+  expect((await state()).selection).toEqual({})
+})
+
+test("explicit theme studio never builds or runs a mixed plugin's pages", async () => {
+  const { dir, app, ranFile } = makeStockCopy(true)
+  writeFileSync(app, "const invalid = ;")
+  const { report } = await spawnDev(cli, dir, "--theme", "--frozen")
+  expect(report).toMatchObject({
+    ok: true,
+    mode: "theme",
+    pluginId: "stock-dashboard",
+  })
+  const catalog = await (await fetch(new URL("catalog", report.url))).json()
+  expect(Object.keys(catalog).sort()).toEqual([
+    "appearance",
+    "name",
+    "pluginId",
+    "revision",
+    "themes",
+  ])
+  expect((await (await fetch(report.stateUrl)).json()).selection.theme).toBe(
+    catalog.themes[0].id,
+  )
+  expect(existsSync(ranFile)).toBe(false)
+})

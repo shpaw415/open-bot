@@ -990,6 +990,15 @@ export type ResolvedQuota = {
   behavior: "block" | "warn"
 }
 
+export function weeklyLimit(
+  weeklyTokens: number | null,
+  defaultTokens: number | null,
+) {
+  // A zero override explicitly removes even a nonzero host limit.
+  const limit = weeklyTokens ?? defaultTokens
+  return limit === 0 ? null : limit
+}
+
 export function resolveQuota(
   db: Db,
   userId: string,
@@ -997,18 +1006,11 @@ export function resolveQuota(
 ): ResolvedQuota {
   const config = getTeamConfig(db)
   const quota = db.getUserQuota(userId)
-  // 0 means unlimited for both the per-user override and the host default.
-  const fallback =
-    config.quotaDefaultTokens !== null && config.quotaDefaultTokens > 0
-      ? config.quotaDefaultTokens
-      : null
-  const limit =
-    quota && quota.weeklyTokens !== null
-      ? quota.weeklyTokens === 0
-        ? null
-        : quota.weeklyTokens
-      : fallback
-  const used = db.usageSumSince(userId, weeklyWindowStart(now))
+  const limit = weeklyLimit(
+    quota?.weeklyTokens ?? null,
+    config.quotaDefaultTokens,
+  )
+  const used = userWeeklyUsage(db, userId, now)
   return {
     limitTokens: limit,
     used,

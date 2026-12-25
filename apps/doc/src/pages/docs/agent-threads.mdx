@@ -5,15 +5,15 @@ import { DocsShell } from "../../components/DocsShell";
 
 # Agent threads
 
-The desktop agent can start its own threads — background jobs and visible side-conversations — with `ob-thread` (seed skill `thread`). The control-plane route is `POST /api/threads` (`apps/control/src/threads.ts`).
+The desktop agent keeps your task in the current conversation. It uses [councils](/docs/councils) for all delegation, including a single specialist or a background job. Ask explicitly for a separate thread to start a new conversation. The control-plane route is `POST /api/threads` (`apps/control/src/threads.ts`).
 
 ## Usage
 
 ```sh
-ob-thread start [--title TEXT] [--persona NAME] [--model PROVIDER/MODEL] [--effort LEVEL]
+ob-thread start (--council NAME | --standalone | --sandbox PROFILE)
+                [--title TEXT] [--persona NAME] [--model PROVIDER/MODEL] [--effort LEVEL]
                 [--display] [--hidden] [--dir NAME] [--message TEXT]
-                [--steps unlimited] [--from SESSION_ID] [--council NAME]
-                [--sandbox PROFILE] [--copy-in PATH]
+                [--steps unlimited] [--from SESSION_ID] [--copy-in PATH]
 ob-thread list | wait ID [--timeout MIN|Ns|Nm] | read ID [N] | activity ID [N] [--json]
 ob-thread post ID TEXT | stop ID | delete ID
 ob-thread model ID [--model PROVIDER/MODEL | --effort LEVEL]
@@ -22,7 +22,8 @@ ob-thread dirs | councils | council status NAME | council close NAME
 
 - `start` creates the OpenCode session directly (reusing cron's `createSession`).
 - `--message TEXT` posts the text via `prompt_async` as the first prompt.
-- **Without `--display`** the title gets the reserved `worker:` prefix: the dashboard thread list and the media vault skip it — a hidden background-job thread.
+- `--standalone` is reserved for a separate thread you explicitly request. Use `--display` to show it on the dashboard. The CLI shows standalone threads with a persona by default.
+- `--council NAME` creates a hidden member. Its title has the reserved `worker:` prefix so the dashboard thread list and media vault skip it.
 - `--dir NAME` (alias `--topic`) files the new thread into a dashboard folder, creating the folder when the name is new; it implies a visible thread.
 - `--model` / `--effort` validate against the desktop's connected models at start; `ob-thread models` lists what is available.
 - `--steps unlimited` opts the thread out of the per-turn step cap (see below).
@@ -35,9 +36,7 @@ For prompts you do not trust, `--sandbox PROFILE` runs the thread in a disposabl
 
 ## Delegation wake-ups
 
-`--from SESSION_ID` (the coordinator's own session id) records a **delegation watch**: when the new thread finishes its turn, the coordinator is re-prompted with a `[teammate]` message so delegated work never strands the caller. A busy coordinator defers until its own turn ends; follow-up posts to the subject re-arm the watch. Omitted, the control plane infers the one busy top-level chat.
-
-For multi-agent teams, `--council NAME` turns the thread into a council member — see [Councils](/docs/councils) for the roster, viewer, per-member models, and stall reporting.
+`--from SESSION_ID` identifies the coordinator. When the last member finishes, the coordinator receives a `[council: name]` message and checks the results. A busy coordinator receives it after its current turn ends. Follow-up posts to a member re-arm the watch. If you omit `--from`, the control plane looks for a single busy top-level chat.
 
 ## Model and effort per thread
 
@@ -50,7 +49,7 @@ Every thread carries its own model/effort pick, separate from the desktop defaul
 
 ## Step caps
 
-Each turn runs under a per-user step guard (default 512, set in Config → Chat « Limite d'étapes par tour », empty = default). A capped turn is forced into a text-only reply and cannot resume. The caller opts out per session: `ob-thread start --steps unlimited`, or the blank composer's « Sans limite d'étapes » checkbox on the dashboard.
+Each turn runs under a per-user step guard (default 512, set in Config → Chat « Limite d'étapes par tour », empty = default). A capped turn is forced into a text-only reply and cannot resume. The caller opts out per session: `ob-thread start --council research --steps unlimited`, or the blank composer's « Sans limite d'étapes » checkbox on the dashboard.
 
 ## Title rules
 
@@ -75,7 +74,7 @@ ob-cron list | set ID ... | run ID | remove ID
 On the dashboard's Automations page, every job card and result dialog carries **« Ouvrir le fil »** — the full result, its files and screen are reachable in the delivery thread, and follow-up prompts can continue there. The per-plugin guard jobs created by publishing group under one collapsed **« Garde des plugins »** section instead of one card per plugin.
 
 <Callout type="tip">
-Hidden threads are perfect for multi-step work you do not want cluttering the dashboard — the agent uses them for plugin hooks and long jobs.
+For a second opinion, ask for a reviewer in the current chat. The reviewer appears in the council viewer and the answer comes back to this conversation.
 </Callout>
 
 </DocsShell>

@@ -3,6 +3,9 @@
 export const MEDIA_SHIM = `
 var media = new Map();
 var mediaPrefix = "m" + Math.random().toString(36).slice(2) + "-";
+// Desktop already has its own attested port. In Classic bind the reply to
+// this document, even when another page takes over the same iframe.
+var mediaFrame = typeof deskPort === "undefined" && location.pathname?.split("/")[4]?.slice(0,20);
 function stopPlayout(p) {
   if (!p.playout) return;
   p.playout.pause();
@@ -26,7 +29,9 @@ function finishMedia(p, reason, release) {
   if (!media.delete(p.id)) return;
   if (p.timer) clearTimeout(p.timer);
   stopPlayout(p);
-  if (release) say({type:"media-release",id:p.id});
+  if (p.beforeLoad) window.removeEventListener("load",p.beforeLoad);
+  else if (release) say({type:"media-release",id:p.id});
+  if (p.port) p.port.close();
   if (p.pc) p.pc.close();
   var remaining = Array.from(p.tracks.values());
   p.tracks.clear();
@@ -54,9 +59,34 @@ function ask(c, display) {
     var id = mediaPrefix + (++mid);
     var p = {id:id,resolve:resolve,reject:reject,tracks:new Map()};
     media.set(id,p);
-    waitMedia(p,12000);
-    say({type:"media-request",id:id,relay:2,display:display,
-      audio:c.audio || false,video:display ? (c.video || true) : (c.video || false)});
+    var request = {type:"media-request",id:id,relay:2,display:display,
+      audio:c.audio || false,video:display ? (c.video || true) : (c.video || false)};
+    function sendRequest() {
+      if (!media.has(id)) return;
+      p.beforeLoad = null;
+      waitMedia(p,12000);
+      if (display || !mediaFrame || typeof MessageChannel === "undefined") return say(request);
+      var channel = new MessageChannel();
+      p.port = channel.port1;
+      p.port.onmessage = function(event) {
+        var d = event.data;
+        if (d && d.source === "open-bot-shell" && d.id === id) {
+          p.bound = true;
+          receiveMedia(d);
+        }
+      };
+      request.source = "open-bot-frame";
+      request.frame = mediaFrame;
+      try { parent.postMessage(request,"*",[channel.port2]); }
+      catch(e) { finishMedia(p,"media bridge unavailable",false); }
+    }
+    // The dashboard retires the previous Classic document on iframe load.
+    // Waiting for page resources must not consume the host's acknowledgement time.
+    if (!display && mediaFrame && document.readyState !== "complete") {
+      p.beforeLoad = sendRequest;
+      p.timer = setTimeout(function(){ finishMedia(p,"App load timed out",false); },120000);
+      window.addEventListener("load",sendRequest,{once:true});
+    } else sendRequest();
   });
 }
 function gUM(c) {
@@ -118,7 +148,9 @@ async function acceptMedia(p, d) {
       if (done || !media.has(p.id)) return;
       done = true;
       if (!pc.localDescription) return finishMedia(p,"no local description",true);
-      say({type:"media-answer",id:p.id,sdp:pc.localDescription.sdp});
+      var answer = {type:"media-answer",id:p.id,sdp:pc.localDescription.sdp};
+      if (p.bound) p.port.postMessage(answer);
+      else say(answer);
     }
     if (pc.iceGatheringState === "complete") sendAnswer();
     else {

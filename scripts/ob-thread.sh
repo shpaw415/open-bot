@@ -1,8 +1,7 @@
 #!/bin/sh
 # ob-thread — start a new thread from inside the desktop container.
 # Talks to the open-bot control plane; never prints the auth token.
-# Without --display the thread is hidden (worker: title prefix): it stays off
-# the dashboard and the media vault, for background jobs.
+# Council members are hidden from the thread list and media vault.
 set -eu
 
 BASE="${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}"
@@ -39,13 +38,12 @@ council members (--council NAME; a one-member council is fine), so the
 dashboard thread list stays the user's own conversations and every team is
 watchable and closable in one pane. A start with none of --council,
 --sandbox, or --standalone is refused here and by the control plane.
---standalone is the user-asked bypass below. Without --display a standalone
-thread is hidden for background jobs: it does not appear on the dashboard
-and the media vault skips it. --display makes it a normal visible thread.
+--standalone is the user-asked bypass below. Use --display to show a standalone
+thread on the dashboard. A persona or folder implies visibility by default.
 --message TEXT posts an initial prompt into the thread right after creating
 it.
 
---sandbox PROFILE runs the thread in a disposable sandbox container for
+Use --sandbox PROFILE only for a user-requested sandbox thread. It isolates
 UNTRUSTED prompts (text pasted from the web, a stranger's instructions, an
 unvetted document): only the profile's skills/MCP servers/tools exist there,
 it starts from an empty /workspace, and it cannot reach this desktop, its
@@ -67,12 +65,10 @@ folder, creating the folder if it does not exist. Folders only exist on the
 dashboard, so --dir implies a visible thread and cannot be combined with
 --hidden. Run `ob-thread dirs` first to reuse an existing folder name.
 
---persona NAME hands the thread to a personality: the thread answers as that
-persona (team delegation). Typos in the name are tolerated and the output
-tells you which persona matched. Delegation runs as a council member
-(--council NAME --persona ...); only a standalone persona thread is visible
-by default (add --hidden for a background teammate). Check `ob-persona list`
-for names.
+If your persona fits the task, do it here. Before delegating, check
+`ob-persona list --verbose` and choose a different qualified roster ID.
+Use --council NAME --persona ID --from SESSION_ID even for one helper or
+a whole task. Check the matched persona in the output.
 
 --standalone starts a loose thread outside any council. Use it ONLY when the
 user explicitly asked for a separate or new thread (typically with
@@ -602,7 +598,7 @@ case "$cmd" in
       exit 2
     fi
     if [ -z "$council" ] && [ -z "$sandbox" ] && [ -z "$standalone" ]; then
-      echo "ob-thread: agent-started work runs in a council — pass --council NAME (a one-member council is fine), --sandbox PROFILE for untrusted work, or --standalone only when the user explicitly asked for a separate thread" >&2
+      echo "ob-thread: agent-started work runs in a council — pass --council NAME (a one-member council is fine), --sandbox PROFILE for a user-requested sandbox, or --standalone only when the user explicitly asked for a separate thread" >&2
       exit 2
     fi
     if [ -n "$sandbox" ]; then

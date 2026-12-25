@@ -13,6 +13,7 @@
     "@open-bot/db": "workspace:*",
     "@open-bot/nav-dom": "workspace:*",
     "@open-bot/plugin-kit": "workspace:*",
-    "tldts": "7"
+    "tldts": "7",
+    "undici": "7.29.1"
   }
 }

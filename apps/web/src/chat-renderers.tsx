@@ -13,6 +13,7 @@ import { connectRenderer, type RendererBundle } from "./chat-renderer-frame"
 import { MarkdownCodeBlock, nodeText, type MarkdownPreProps } from "./code-copy"
 import { useNearViewport } from "./MediaDownload"
 import { subscribeEventSocket } from "./hooks"
+import { FrameTheme } from "./plugin-theme"
 import { usePluginsOptional } from "./plugin-ui"
 
 type Choice = { key: string; plugin: string; url: string; spec: ChatRenderer }
@@ -233,6 +234,7 @@ function Preview({
   fr: boolean
   children: ReactNode
 }) {
+  const theme = useContext(FrameTheme)
   const streaming = useContext(AssistantStreaming)
   const [container, visible] = useNearViewport<HTMLDivElement>()
   const frame = useRef<HTMLIFrameElement>(null)
@@ -262,6 +264,9 @@ function Preview({
       connection.current = null
     }
   }, [visible, bundle, failed, choice.spec.autoHeight])
+  useLayoutEffect(() => {
+    if (theme) connection.current?.sendTheme(theme)
+  }, [theme, visible, bundle, choice.spec.autoHeight])
   useLayoutEffect(() => {
     connection.current?.send({ language, source, streaming })
   }, [language, source, streaming, visible, bundle])

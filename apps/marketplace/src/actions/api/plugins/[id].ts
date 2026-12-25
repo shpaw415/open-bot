@@ -5,7 +5,7 @@ import {
   workerDistributionRefusal,
   workerMarketplace,
 } from "@open-bot/plugin-kit"
-import { detailFromRows, getPluginRow, getVersions } from "../../../lib/db"
+import { getPluginDetail, getPluginRow } from "../../../lib/db"
 import {
   getTrustSummary,
   isPluginAuthor,
@@ -23,25 +23,22 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
     return Response.json({ error: "plugin is pending review" }, { status: 403 })
   }
   const url = new URL(context.request.url)
-  const versions = await getVersions(context.env.DB, id)
   const requestedVersion = url.searchParams.get("version") ?? undefined
-  const detail = detailFromRows(row, versions, requestedVersion)
-  if (!detail) {
+  const selected = await getPluginDetail(context.env.DB, row, requestedVersion)
+  if (!selected) {
     return Response.json({ error: "version not found" }, { status: 404 })
   }
+  const { detail, reviewRequester } = selected
   if (declaresWorker(detail.manifest))
     return Response.json(
       workerDistributionRefusal(detail.manifest, workerMarketplace.contract),
       { status: 403, headers: { "cache-control": "no-store" } },
     )
-  const matchedVer = versions.find(
-    (item) => item.version === detail.manifest.version,
-  )
   const auth = await trustUserAuth(context.env.DB, context.request, false)
   const viewerUserId = auth && "userId" in auth ? auth.userId : null
   const viewerIsAuthor = isPluginAuthor(
     row.owner_user_id,
-    matchedVer?.review_requester,
+    reviewRequester,
     viewerUserId,
   )
   const trust = await getTrustSummary(

@@ -26,7 +26,7 @@ Worker publishing and installation through the marketplace are disabled. Operato
 
 ## Ask an agent
 
-The built-in `worker` skill on an updated desktop has one index and 13 short feature guides. The agent opens the guides relevant to your request and can copy a bundled starter into a new project.
+The built-in `worker` skill on an updated desktop has one index and 19 short feature guides. The agent opens the guides relevant to your request and can copy a bundled starter into a new project.
 
 - “Package my landing page as a standalone site and check the archive before I upload it.”
 - “Prepare an order webhook and SQLite receipt provider. Show me which grants they need.”
@@ -40,6 +40,16 @@ The agent can prepare files and explain the checks. You control promotion, audie
 2. Put `open-bot.app.json` beside your built assets. Start with the [field notes example](/docs/standalone-sites#publish-the-example) or follow the [project format](/docs/standalone-sites#project-format-and-limits). You can use any framework that produces static files.
 3. Open **Config → Public access & webhooks → Hosting → Sites**. Upload the archive, check the inventory and open the private preview. Choose an audience and confirm **Promote**.
 4. Invite [private viewers](/docs/standalone-sites#private-viewers) or [connect a custom domain](/docs/standalone-sites#custom-domains). For repeat deployments, a [CLI upload token](/docs/standalone-sites#upload-from-a-cli-or-ci-job) lets CI stage a revision. The owner still decides when to publish.
+
+## Manage Workers
+
+Administrators can open **Config → Workers** (`/config/workers`) or search for **Workers**. The **Manage Workers** shortcuts in Installed plugins and Public access lead to the same page. Only the designated owner on the isolated pilot can see deployments or perform actions. If management is unavailable, check the account and pilot address with the operator. A successful startup readiness check alone leaves management closed.
+
+- Compare enabled and paused Workers with the bundles ready for activation. **Jump to a Worker** selects an installation by ID and role. Press **Go** to focus its controls.
+- Use **Refresh** for a new snapshot. The call totals include sites on this controller. Expand **Worker operations** for memory, queue, quota, storage and WebSocket details. Save any one-time secret privately before refreshing.
+- Review the revision before approving placement, changing a service grant, rotating a webhook secret or authorizing a room. Use **View receipts** to confirm delivery without sending another event.
+
+Standalone sites remain under **Public access & webhooks**. The **Hosted sites and public pages** link works even when Worker management is unavailable.
 
 ## Try the isolated Worker pilot
 

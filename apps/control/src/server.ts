@@ -1,5 +1,5 @@
 import { syncInference } from "./plugin-providers"
-import { createReadStream, readFileSync } from "node:fs"
+import { createReadStream } from "node:fs"
 import { stat } from "node:fs/promises"
 import { join, normalize, sep } from "node:path"
 import type { AiConfig } from "@open-bot/ai"
@@ -26,7 +26,6 @@ import { desktopAppCatalog, launchDesktopApp } from "./apps"
 import { csrfErrorForCookieMutation, handleBackupApi } from "./backup-api"
 import { handleCatalogDirs } from "./catalog-dirs"
 import {
-  type CliId,
   cliProviderById,
   cliProviders,
   filterCliModels,
@@ -58,6 +57,8 @@ import {
 } from "./delegations"
 import { handleDeskFrame } from "./desk-frames"
 import { desktopModeEnabled, desktopRequestCheck } from "./desktop-lease"
+import type { desktopHistory } from "./nodes/history"
+import { type ScalingAdmin, scalingAdmin } from "./nodes/scaling-admin"
 import { DesktopProxyTargets } from "./desktop-proxy-target"
 import {
   type ChatKeyEntry,
@@ -74,9 +75,6 @@ import {
   probeCliProviders,
   probeCliProvidersCached,
   restartOpencode,
-  spawnCliLogin,
-  spawnLogin,
-  spawnProjectShell,
   startDesktop,
   startError,
   stopDesktop,
@@ -104,7 +102,7 @@ import {
   validateModelChoice,
 } from "./effort"
 import { cookieSecure, names, trustProxy, webDist } from "./env"
-import type { EventHub, EventsSocketData, Upstream } from "./events"
+import { dashboardSessionCurrent, type EventHub, type EventsSocketData, type Upstream } from "./events"
 import {
   AUTH_BODY_MAX,
   bodyLimitResponse,
@@ -151,13 +149,9 @@ import {
 import { oauthCallback } from "./connector-oauth"
 import { gatewayBase, grantPath, grantSettings, handleGateway } from "./ai-gateway"
 import { handleLlm } from "./llm"
-import { startLoginBrowser } from "./login-browser"
-import {
-  createLoginUrlScanner,
-  desktopLoginLinks,
-  isLocalUrl,
-  parseLocalCallbackUrl,
-} from "./login-urls"
+import { ProviderLogins, providerLoginAccess } from "./provider-login"
+import { parseLocalCallbackUrl } from "./login-urls"
+import { searchSettings, webSearch } from "./web-search"
 import { managedModels, managedSettings } from "./managed-ai"
 import { handleMcp } from "./mcp"
 import { handleMedia, isMediaRequest, pluginThreadImages } from "./media-vault"
@@ -171,6 +165,7 @@ import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { serveMessageSync } from "./messages-sync"
 import { trimDashboardMessages } from "./messages-trim"
 import { RetiredModelError, retiredModel, retiredChatModel } from "./model-lifecycle"
+import { dashboardApproval, checkSpeechApproval } from "./dashboard-approval"
 import { effectiveSpeech } from "./speech-auto"
 import { queueInventoryRefresh } from "./model-inventory-refresh"
 import { incompatibleModel, isRetired, markRetired } from "./model-inventory-service"
@@ -192,7 +187,8 @@ import {
 import { effectiveProto, insecureRedirect } from "./origin-guard"
 import { activePackCronMap, teamPackReferenceView } from "./pack-references"
 import { ensureEssentialPacks } from "./pack-sync"
-import { hashPassword, randomToken, sha256, verifyPassword } from "./passwords"
+import { bootstrapLoginHash, consumeBootstrap } from "./admin-bootstrap"
+import { hashPasswordAsync, randomToken, sha256, verifyPassword } from "./passwords"
 import { handlePersonas, personaScope, resolvePersona } from "./personas"
 import {
   handlePackDb,
@@ -254,6 +250,7 @@ import {
 import {
   agentPreviewDaemon,
   mintPreviewFrame,
+  previewAccess,
   proxyPreviewFrame,
 } from "./preview"
 import {
@@ -305,6 +302,8 @@ import {
   screenHeldBounded,
   setScreenHold,
 } from "./screens"
+import { chatModelRequests } from "./chat-model-request"
+import { providerSecretsFor } from "./provider-secret-store"
 import { secretRequests } from "./secret-requests"
 import { websiteOwner } from "./website-login"
 import { closeBrowserSignIns, handleSignIn } from "./secure-sign-in"
@@ -340,6 +339,11 @@ import {
 } from "./team"
 import { refreshTeamOpencodeAuth } from "./team-apply"
 import { handlePacks } from "./team-packs"
+import {
+  enqueueThreadDeletions,
+  startThreadDeletions,
+  threadDeletionStatus,
+} from "./thread-deletions"
 import { handleThreadDirs } from "./thread-dirs"
 import {
   broadcastUpdatedDraftsSince,
@@ -385,7 +389,8 @@ import {
   revokeUiControlUser,
   UiControlHub,
 } from "./ui-control-hub"
-import { parseTtyControl, ttyExitFrame, ttySizeOr } from "./tty"
+import { projectTerminal } from "./project-terminal"
+import { ttySizeOr } from "./tty"
 import {
   handleTwoFactor,
   handleTwoFactorLogin,
@@ -539,6 +544,11 @@ import {
   workspaceModel3dResponse,
 } from "./workspace-model3d"
 import {
+  fetchWorkspaceContent,
+  liveWorkspaceKind,
+  missingWorkspaceFile,
+} from "./workspace-read"
+import {
   ADOPT_MAX,
   adoptSessionMedia,
   adoptTarget,
@@ -586,52 +596,17 @@ type LoginSocket = {
   rows: number
 }
 
-type TermSocket = {
-  kind: "term"
-  userId: string
-  path: string
-  cols: number
-  rows: number
-  proc: ReturnType<typeof spawnProjectShell> | null
-  done: boolean
-}
-
-type EventsSocket = EventsSocketData
+type EventsSocket = Required<EventsSocketData>
 
 type SocketData =
+  | import("./nodes/screen-socket").ScreenSocket
   | RoomSocket
   | ProxySocket
   | LoginSocket
-  | TermSocket
+  | ReturnType<typeof projectTerminal>
   | EventsSocket
   | DictationSocket
   | CompanionSocket
-
-type LoginSession = {
-  id: string
-  userId: string
-  provider?: string
-  // Set when this login drives a CLI subscription binary (claude/muse)
-  // instead of `opencode auth login`.
-  cli?: CliId
-  method?: string
-  started: boolean
-  done: boolean
-  cancelled: boolean
-  code: number | null
-  proc: ReturnType<typeof spawnLogin> | null
-  stopBrowser?: () => void
-  scanner: ReturnType<typeof createLoginUrlScanner>
-  urls: string[]
-  urlFlush: ReturnType<typeof setTimeout> | null
-  sockets: Set<Bun.ServerWebSocket<SocketData>>
-  expire: ReturnType<typeof setTimeout> | null
-  db?: Db
-  hub?: EventHub
-}
-
-const logins = new Map<string, LoginSession>()
-const browserUsers = new Set<string>()
 
 const approvals = new ResetApprovals()
 setInterval(() => approvals.sweep(), 60_000).unref?.()
@@ -871,8 +846,10 @@ function recentLoginHits(key: string) {
   return recent
 }
 
+const loginChecks = new Map<string, number>()
 function loginLimited(req: Request, email: string) {
-  return recentLoginHits(loginKey(req, email)).length >= LOGIN_WINDOW_MAX
+  const key = loginKey(req, email)
+  return recentLoginHits(key).length + (loginChecks.get(key) ?? 0) >= LOGIN_WINDOW_MAX
 }
 
 function noteLoginFailure(req: Request, email: string) {
@@ -1578,6 +1555,14 @@ async function ensure(user: User, db: Db) {
   return desktop
 }
 
+async function deletionDesktop(db: Db, user: User) {
+  const desktop = await ensure(user, db)
+  return {
+    base: await opencodeBase(user.id),
+    headers: basic(desktop.opencodePassword),
+  }
+}
+
 const types: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -1690,13 +1675,22 @@ export function createServer(
     port?: number
     idleTimeout?: number
     sites?: SiteService
+    historyPilot?: ReturnType<typeof desktopHistory>
+    scalingPilot?: ScalingAdmin
     workerPilot?: WorkerPilot
     uiControl?: UiControlHub
     uiControlSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"]
   } = {},
 ) {
+  const scaling = options.scalingPilot
+  if (scaling && (scaling.db !== db || hostname !== "127.0.0.1"))
+    throw new Error("Scaling requires its own loopback pilot server")
+  const history = options.historyPilot
+  if (history && (history.db !== db || history.hub !== hub || hostname !== "127.0.0.1"))
+    throw new Error("Desktop history requires its own loopback pilot server")
   const workers = options.workerPilot && workerHttp(db, hub, options.workerPilot)
   bindInferenceHub(db, hub)
+  const logins = new ProviderLogins(db, hub)
   const uiControl = options.uiControl ?? new UiControlHub()
   const unregisterUiControl = registerUiControlHub(uiControl)
   const uiSessionLookup =
@@ -1713,6 +1707,16 @@ export function createServer(
     maxRequestBodySize: LARGE_ROUTE_BODY_MAX,
     async fetch(rawReq, server) {
       const url = new URL(rawReq.url)
+      // The setup token prefix is covered by the stored session hash. Check
+      // before dispatch, including upgrades and proxies that bypass api().
+      if (rawReq.headers.get("cookie")?.includes("ob_session=setup-") &&
+          readCookie(rawReq).startsWith("setup-") &&
+          (rawReq.headers.has("upgrade") || url.pathname.startsWith("/desktop/") ||
+            (url.pathname.startsWith("/api/") &&
+              !["/api/auth/login", "/api/auth/config", "/api/auth/credentials",
+                "/api/auth/logout", "/api/me", "/api/build", "/api/health"].includes(url.pathname)))) {
+        return json({ error: "password change required" }, 403)
+      }
       const sites = options.sites
       const authority = rawReq.headers.get("host")?.toLowerCase().split(":")[0].replace(/\.$/, "")
       if (authority && sites?.siteAuthority(authority)) return siteMissing()
@@ -1764,6 +1768,39 @@ export function createServer(
               captureTeamOpenAiRateLimitHeaders(db, headers, hub),
           })
         }
+        if (url.pathname === "/api/admin/scaling" || url.pathname === "/api/admin/scaling/pause") {
+          const cookie = readCookie(req)
+          return scalingAdmin(scaling, req, url, cookie ? sha256(cookie) : "", server.port ?? 0)
+        }
+        // Classic reads the install list before opening a tab. Use its
+        // passive path so the pilot never starts updates or local probes.
+        if (history?.pages && req.method === "GET" && url.pathname === "/api/plugins/installed")
+          url.searchParams.set("preview", "1")
+        const framePilot = history?.pages?.handles(url.pathname) ? history.pages
+          : history?.preview?.handles(url.pathname) ? history.preview : undefined
+        if (framePilot) {
+          const cookie = readCookie(req)
+          return framePilot.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0, holdOpen)
+        }
+        if (history?.files?.handles(url.pathname)) {
+          const cookie = readCookie(req)
+          return history.files.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0, holdOpen)
+        }
+        if (history?.wake?.handles(url.pathname) &&
+            (!history.screen || url.pathname === "/api/desktop" || url.pathname === "/api/desktop/start" || url.pathname === "/api/desktop/stop")) {
+          const cookie = readCookie(req)
+          return history.wake.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0, holdOpen)
+        }
+        if (history?.screen?.handles(url.pathname)) {
+          const cookie = readCookie(req)
+          return history.screen.serve(req, url, cookie ? sha256(cookie) : "", server.port ?? 0, (data) =>
+            server.upgrade(rawReq, { data }),
+          )
+        }
+        if (history && (history.handlesMemory(url.pathname) || url.pathname.startsWith("/api/opencode/"))) {
+          const cookie = readCookie(req)
+          return history.serve(req, url, cookie ? sha256(cookie) : "", rpInfoFor(req, url, db).origin, holdOpen)
+        }
         if (url.pathname === "/viking/mcp") {
           holdOpen()
           return await handleVikingMcp(req, url, db, { hub })
@@ -1783,7 +1820,7 @@ export function createServer(
           rawReq.headers.get("upgrade")?.toLowerCase() === "websocket" &&
           url.pathname.startsWith("/api/providers/login/")
         ) {
-          return await loginTtyUpgrade(rawReq, url, db, server)
+          return await loginTtyUpgrade(rawReq, url, db, server, logins)
         }
         if (
           rawReq.headers.get("upgrade")?.toLowerCase() === "websocket" &&
@@ -1837,7 +1874,7 @@ export function createServer(
           return redeemPluginPageEmbed(req, url, db)
         }
         if (url.pathname === "/api/pages/frame" && req.method === "POST") {
-          return await api(req, url, db, hub, holdOpen)
+          return await api(req, url, db, hub, logins, holdOpen)
         }
         if (url.pathname.startsWith("/api/pages/")) {
           // Plugin pages proxy long-lived responses (SSE); no idle timeout.
@@ -1866,17 +1903,27 @@ export function createServer(
           return await handlePluginPagesStatus(db, pageUser)
         }
         if (url.pathname === "/api/build") return json({ build: uiBuildId() })
+        // Assigned desktops must never dispatch messages or deletions to local Docker.
+        if (
+          history &&
+          (url.pathname === "/api/thread-deletions" ||
+            (isThreadQueuePath(url.pathname) && req.method !== "GET"))
+        )
+          return json({ error: "Queue unavailable on an assigned desktop", code: "remote_queue_unavailable" }, 409)
         if (url.pathname.startsWith("/api/")) {
           const result = await api(
             req,
             url,
             db,
             hub,
+            logins,
             holdOpen,
             server,
             uiControl,
             uiSessionLookup,
             ai,
+            history?.wake?.phase,
+            !!scaling,
           )
           if (result?.ok && ["PUT", "DELETE", "POST"].includes(req.method) &&
               /^\/api\/(keys|image|video|model3d|system1|voice|watchdog\/config|viking|admin\/team(?:\/(?:keys|import))?)$/.test(url.pathname)) {
@@ -1922,8 +1969,13 @@ export function createServer(
     },
     websocket: {
       open(ws) {
+        if (ws.data.kind === "assigned-screen") return ws.data.open(ws)
         if (ws.data.kind === "worker-room") return ws.data.open(ws)
         if (ws.data.kind === "dictation") {
+          if (!checkSpeechApproval(db, ws.data.userId, ws.data.approval ?? null, "stt", "check")) {
+            ws.close(1008, "stale_context")
+            return
+          }
           ws.data.stream = openDictation(ws, ws.data)
           return
         }
@@ -1932,21 +1984,16 @@ export function createServer(
           return
         }
         if (ws.data.kind === "events") {
-          if (ws.data.tabId) {
-            const attached = uiControl.attachSocket(ws, {
-              tabId: ws.data.tabId,
-              userId: ws.data.userId,
-              sessionTokenHash: ws.data.sessionTokenHash ?? "",
-              sessionExpiresAt: ws.data.sessionExpiresAt ?? Date.now() + 86_400_000,
-            })
-            if (!attached) {
-              try {
-                ws.close(1013, "too_many_tabs")
-              } catch {}
-              return
-            }
+          const data = ws.data
+          const current = () => dashboardSessionCurrent(db, data)
+          if (!uiControl.attachSocket(ws, { ...data, current })) {
+            safeCloseSocket(ws, 1013, "too_many_tabs")
+            return
           }
-          hub.attach(ws, ws.data.userId)
+          if (!hub.attach(ws, data.userId, current)) {
+            uiControl.detachSocket(ws)
+            return
+          }
           sendDraftsHello(ws, ws.data)
           const { userId } = ws.data
           updatePluginPresence(userId, ws, true, (event) => {
@@ -1955,13 +2002,10 @@ export function createServer(
           return
         }
         if (ws.data.kind === "login") {
-          openLogin(ws)
+          logins.open(ws, ws.data.sessionId, ws.data.cols, ws.data.rows)
           return
         }
-        if (ws.data.kind === "term") {
-          openTerm(ws)
-          return
-        }
+        if (ws.data.kind === "term") return ws.data.open(ws)
         const data = ws.data
         if (data.onActivity?.() === false) {
           safeCloseSocket(ws, 1008, "revoked")
@@ -2011,11 +2055,23 @@ export function createServer(
             // Already closed.
           }
         }, PROXY_WS_CONNECT_TIMEOUT_MS)
+        const stillActive = () => {
+          if (data.onActivity?.() !== false) return true
+          safeCloseSocket(ws, 1008, "revoked")
+          try {
+            upstream.close()
+          } catch {
+            // Already closed.
+          }
+          return false
+        }
         upstream.addEventListener("open", () => {
           clearConnectTimer()
           const pending = data.queue
           data.queue = []
           data.queueBytes = 0
+          // Access can change while the upstream handshake is in flight.
+          if (!stillActive()) return
           for (const item of pending) {
             try {
               upstream.send(item)
@@ -2031,15 +2087,7 @@ export function createServer(
           }
         })
         upstream.addEventListener("message", (event) => {
-          if (data.onActivity?.() === false) {
-            safeCloseSocket(ws, 1008, "revoked")
-            try {
-              upstream.close()
-            } catch {
-              // Already closed.
-            }
-            return
-          }
+          if (!stillActive()) return
           try {
             ws.send(event.data)
           } catch {
@@ -2066,9 +2114,16 @@ export function createServer(
         })
       },
       message(ws, message) {
+        if (ws.data.kind === "assigned-screen") return ws.data.message(message)
         if (ws.data.kind === "worker-room") return ws.data.message(message)
-        if (ws.data.kind === "dictation")
+        if (ws.data.kind === "dictation") {
+          if (!checkSpeechApproval(db, ws.data.userId, ws.data.approval ?? null, "stt", "check")) {
+            ws.data.stream?.close()
+            ws.close(1008, "stale_context")
+            return
+          }
           return ws.data.stream?.message(message)
+        }
         if (ws.data.kind === "companion")
           return ws.data.stream?.message(message)
         if (ws.data.kind === "events") {
@@ -2093,13 +2148,10 @@ export function createServer(
           return
         }
         if (ws.data.kind === "login") {
-          writeLogin(ws, message)
+          logins.write(ws, ws.data.sessionId, message)
           return
         }
-        if (ws.data.kind === "term") {
-          writeTerm(ws, message)
-          return
-        }
+        if (ws.data.kind === "term") return ws.data.message(message)
         if (ws.data.onActivity?.() === false) {
           safeCloseSocket(ws, 1008, "revoked")
           try {
@@ -2145,6 +2197,7 @@ export function createServer(
         }
       },
       close(ws) {
+        if (ws.data.kind === "assigned-screen") return ws.data.close()
         if (ws.data.kind === "worker-room") return ws.data.close()
         if (ws.data.kind === "dictation") return ws.data.stream?.close()
         if (ws.data.kind === "companion") return ws.data.stream?.close()
@@ -2158,13 +2211,10 @@ export function createServer(
           return
         }
         if (ws.data.kind === "login") {
-          closeLogin(ws)
+          logins.disconnect(ws, ws.data.sessionId)
           return
         }
-        if (ws.data.kind === "term") {
-          closeTerm(ws)
-          return
-        }
+        if (ws.data.kind === "term") return ws.data.close()
         if (ws.data.connectTimer) {
           clearTimeout(ws.data.connectTimer)
           ws.data.connectTimer = null
@@ -2180,8 +2230,13 @@ export function createServer(
       },
     },
   })
+  const stopDeletions = !history && typeof db.pendingThreadDeletions === "function"
+    ? startThreadDeletions(db, hub, deletionDesktop)
+    : undefined
   const origStop = server.stop.bind(server)
   server.stop = ((closeActiveConnections?: boolean) => {
+    stopDeletions?.()
+    logins.shutdown()
     unregisterUiControl()
     workers?.rooms?.shutdown()
     return origStop(closeActiveConnections)
@@ -2431,11 +2486,14 @@ async function api(
   url: URL,
   db: Db,
   hub: EventHub,
+  logins: ProviderLogins,
   holdOpen?: () => void,
   server?: Bun.Server<SocketData>,
   uiControl?: UiControlHub,
   uiSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"],
   ai?: AiConfig,
+  assignedPhase?: (owner: string) => "sleeping" | "starting" | "running",
+  scalingPilot = false,
 ) {
   if (url.pathname === "/api/health") return json({ ok: true })
   if (url.pathname === "/api/auth/config" && req.method === "GET") {
@@ -2458,14 +2516,30 @@ async function api(
     if (loginLimited(req, email)) {
       return json({ error: "too many login attempts" }, 429)
     }
-    const user = db.userByEmail(email)
-    if (!user || !verifyPassword(password, user.passwordHash)) {
-      noteLoginFailure(req, email)
-      return json({ error: "invalid login" }, 401)
+    const key = loginKey(req, email)
+    const before = db.userByEmail(email)
+    loginChecks.set(key, (loginChecks.get(key) ?? 0) + 1)
+    let user: User | null
+    try {
+      const valid = before && await verifyPassword(password, bootstrapLoginHash(before.passwordHash))
+      user = valid ? db.userByEmail(email) : null
+      if (!user || user.id !== before?.id || user.passwordHash !== before.passwordHash) {
+        noteLoginFailure(req, email)
+        return json({ error: "invalid login" }, 401)
+      }
+    } finally {
+      const remaining = (loginChecks.get(key) ?? 1) - 1
+      if (remaining) loginChecks.set(key, remaining)
+      else loginChecks.delete(key)
     }
     if (user.disabled) return json({ error: "account disabled" }, 403)
     const blocked = insecureOriginBlock(req, url, db)
     if (blocked) return blocked
+    if (user.passwordHash.startsWith("bootstrap:")) {
+      if (twoFactorEnabled(db, user.id)) return json({ error: "invalid login" }, 401)
+      return consumeBootstrap(db, user, () => sessionResponse(req, url, db, user))
+        ?? json({ error: "invalid login" }, 401)
+    }
     // Second factor: no session yet — only a short-lived pending-login
     // challenge the client trades for a TOTP/recovery code or a passkey.
     const pending = startPendingLogin(db, user.id)
@@ -2496,22 +2570,35 @@ async function api(
     const code = String(body.code ?? "")
     if (!email || password.length < 8)
       return json({ error: "email and 8+ character password required" }, 400)
-    if (!db.takeInvite(code)) return json({ error: "invalid invite" }, 400)
+    if (!db.inviteAvailable(code)) return json({ error: "invalid invite" }, 400)
     if (db.userByEmail(email))
       return json({ error: "email already registered" }, 409)
     const user = {
       id: crypto.randomUUID(),
       email,
-      passwordHash: hashPassword(password),
+      passwordHash: await hashPasswordAsync(password),
       role: "user" as const,
       createdAt: Date.now(),
       mustChangePassword: false,
       disabled: false,
     }
-    db.createUser(user)
+    const conflict = db.atomic(() => {
+      if (db.userByEmail(email)) return json({ error: "email already registered" }, 409)
+      if (!db.takeInvite(code)) return json({ error: "invalid invite" }, 400)
+      db.createUser(user)
+    })
+    if (conflict) return conflict
     initializeSetup(db, user.id)
     db.ensureDesktop(freshDesktop(user.id))
     return sessionResponse(req, url, db, user)
+  }
+  if (url.pathname === "/api/web-search" && req.method === "POST") {
+    const agent = userFromLlmToken(req, db)
+    if (!agent) return json({ error: "unauthorized" }, 401)
+    if (passwordChangeBlocked(agent, url.pathname))
+      return json({ error: "password change required" }, 403)
+    holdOpen?.()
+    return webSearch(req, db, agent.id, () => userFromLlmToken(req, db))
   }
   if (url.pathname === "/api/improvements") {
     const agent = userFromLlmToken(req, db)
@@ -2640,9 +2727,15 @@ async function api(
       if (passwordChangeBlocked(agent, url.pathname))
         return json({ error: "password change required" }, 403)
       holdOpen?.()
+      const active = previewAccess(db, agent.id, null)
       const body = await readJson(req)
-      return mintPreviewFrame(db, agent, String(body.sessionId ?? ""), () =>
-        agentPreviewDaemon(db, agent),
+      return mintPreviewFrame(
+        db,
+        agent,
+        String(body.sessionId ?? ""),
+        () => agentPreviewDaemon(db, agent),
+        active,
+        req.signal,
       )
     }
   }
@@ -2898,6 +2991,27 @@ async function api(
       userId,
       origin: bearer ? null : rpInfoFor(req, url, db).origin,
       plugins: pluginSecretsFor(db, actor, hub),
+      chat: chatModelRequests(
+        db,
+        userId,
+        () => bearer ? userFromLlmToken(req, db) : userFrom(req, db),
+        async (user) => (await connectedModels(user, db, true)).models,
+        (pick) => syncDefaultChatModel(db, hub, userId, pick.providerID, pick.modelID),
+        (sessionId) => hub.emit(userId, { type: "chat.model.changed", properties: { sessionId } }),
+      ),
+      providers: providerSecretsFor(
+        db,
+        userId,
+        () => {
+          const current = bearer ? null : userFrom(req, db)
+          return (
+            current?.id === userId &&
+            !current.disabled &&
+            !current.mustChangePassword
+          )
+        },
+        (change) => applyVaultChange(actor, db, change, [], hub),
+      ),
       valid: async (id) =>
         !((await relayTargetError(db, actor, id)) instanceof Response),
       changed: (sessionId) =>
@@ -2916,7 +3030,8 @@ async function api(
   }
   const user = userFrom(req, db)
   const inventory = url.pathname === "/api/model-inventory"
-  const authHeaders = inventory ? { "cache-control": "no-store" } : undefined
+  const workspaceKind = req.method === "GET" ? liveWorkspaceKind(url.pathname) : null
+  const authHeaders = inventory || workspaceKind ? { "cache-control": "no-store" } : undefined
   if (!user)
     return json(
       { error: "unauthorized", reason: sessionAuthError(req, db) },
@@ -2949,7 +3064,7 @@ async function api(
     ) ||
     url.pathname === "/api/preview/frame" ||
     url.pathname === "/api/personas/skill-catalog" ||
-    /^\/api\/workspace\/(image|video|model3d|file)$/.test(url.pathname)
+    workspaceKind
   )
     holdOpen?.()
   // Two-factor management is session-only (never the desktop LLM token)
@@ -2995,6 +3110,18 @@ async function api(
     const handled = handleThreadDirs(req, url, db, user, hub)
     if (handled) return handled
     return json({ error: "not found" }, 404)
+  }
+  if (url.pathname === "/api/thread-deletions") {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    if (req.method === "GET") return threadDeletionStatus(db, user.id)
+    if (req.method !== "POST") return json({ error: "method not allowed" }, 405)
+    const csrf = csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+    if (csrf) return json({ error: csrf }, 403)
+    const body = await readJson(req).catch((error) => {
+      if (error instanceof HttpError) throw error
+      return null
+    })
+    return enqueueThreadDeletions(db, user.id, body?.ids)
   }
   if (url.pathname === "/api/thread-drafts/sync") {
     const handled = await handleThreadDraftsHttp(
@@ -3478,6 +3605,7 @@ async function api(
       {
         actor: user,
         scope: user.role === "admin" ? "admin" : "user",
+        sessionCurrent: () => userFrom(req, db)?.id === user.id,
         origin: rpInfoFor(req, url, db).origin,
       },
       approvals,
@@ -3522,11 +3650,27 @@ async function api(
     if (password === "changeme") {
       return json({ error: "choose a password other than changeme" }, 400)
     }
-    const existing = db.userByEmail(email)
-    if (existing && existing.id !== user.id) {
-      return json({ error: "email already registered" }, 409)
+    const initial = user.passwordHash.startsWith("bootstrap:")
+    if (initial) {
+      const blocked = insecureOriginBlock(req, url, db)
+      if (blocked) return blocked
     }
-    db.setCredentials(user.id, email, hashPassword(password))
+    const passwordHash = await hashPasswordAsync(password)
+    const response = db.atomic(() => {
+      const current = userFrom(req, db)
+      if (!current || current.disabled || current.id !== user.id ||
+          !current.mustChangePassword || current.passwordHash !== user.passwordHash)
+        return json({ error: "credentials no longer current" }, 409)
+      const existing = db.userByEmail(email)
+      if (existing && existing.id !== user.id)
+        return json({ error: "email already registered" }, 409)
+      db.setCredentials(user.id, email, passwordHash)
+      if (initial) {
+        db.deleteUserSessions(user.id)
+        return sessionResponse(req, url, db, db.userById(user.id)!)
+      }
+    })
+    if (response) return response
     revokeUiControlUser(user.id)
     const next = db.userById(user.id)
     if (!next) return json({ error: "user missing" }, 500)
@@ -3547,7 +3691,7 @@ async function api(
     return json({ ok: true }, 200, { "set-cookie": cookie("", 0) })
   }
   if (url.pathname === "/api/me") {
-    const phase = await desktopPhase(user.id)
+    const phase = assignedPhase ? assignedPhase(user.id) : await desktopPhase(user.id)
     const desktop = db.desktop(user.id)
     const selection = effectiveSelection(db, user)
     return json({
@@ -3558,6 +3702,7 @@ async function api(
       twoFactorEnabled: twoFactorEnabled(db, user.id),
       language: instanceLanguage(db),
       desktopModeV1: desktopModeEnabled(),
+      ...(scalingPilot && user.role === "admin" && !user.disabled && !user.mustChangePassword ? { scalingPilot: true } : {}),
       setup: setupMe(db, user),
       agentStepCap: desktop?.agentStepCap ?? null,
       agentStepCapDefault: DEFAULT_AGENT_STEP_CAP,
@@ -3569,20 +3714,23 @@ async function api(
             thinkingEffort: desktop.thinkingEffort,
           }
         : null,
-    })
+    }, 200, assignedPhase || scalingPilot ? { "cache-control": "no-store" } : undefined)
   }
   if (url.pathname === "/api/quota" && req.method === "GET") {
     return json(resolveQuota(db, user.id, Date.now()))
   }
-  if (url.pathname === "/api/subscription-usage" && req.method === "GET") {
-    return json(await readSubscriptionUsage(db, user.id, hub))
-  }
   if (
-    url.pathname === "/api/subscription-usage/refresh" &&
-    req.method === "POST"
+    (url.pathname === "/api/subscription-usage" && req.method === "GET") ||
+    (url.pathname === "/api/subscription-usage/refresh" && req.method === "POST")
   ) {
-    holdOpen?.()
-    return json(await refreshSubscriptionUsage(db, user.id, hub))
+    if (req.method === "POST") holdOpen?.()
+    const read = req.method === "POST" ? refreshSubscriptionUsage : readSubscriptionUsage
+    const usage = await read(db, user.id, hub)
+    const current = userFrom(req, db)
+    const headers = { "cache-control": "no-store" }
+    if (current?.id !== user.id || current.disabled || current.mustChangePassword)
+      return json({ error: "unauthorized" }, 401, headers)
+    return json(usage, 200, headers)
   }
   if (url.pathname.startsWith("/api/admin/")) {
     return handleAdmin(
@@ -3593,6 +3741,15 @@ async function api(
       hub,
       holdOpen,
       rpInfoFor(req, url, db).origin,
+      () => {
+        const current = userFrom(req, db)
+        return (
+          current?.id === user.id &&
+          current.role === "admin" &&
+          !current.disabled &&
+          !current.mustChangePassword
+        )
+      },
     )
   }
   if (url.pathname === "/api/invites" && req.method === "POST") {
@@ -3702,16 +3859,21 @@ async function api(
     )
   }
   if (url.pathname === "/api/preview/frame" && req.method === "POST") {
+    const active = previewAccess(db, user.id, sha256(readCookie(req)))
     const body = await readJson(req)
-    const desktop = await ensure(user, db)
     return mintPreviewFrame(
       db,
       user,
       String(body.sessionId ?? ""),
-      async () => ({
-        base: await opencodeBase(user.id),
-        headers: basic(desktop.opencodePassword),
-      }),
+      async () => {
+        const desktop = await ensure(user, db)
+        return {
+          base: await opencodeBase(user.id),
+          headers: basic(desktop.opencodePassword),
+        }
+      },
+      active,
+      req.signal,
     )
   }
   const deskLifecycle = /^\/api\/desk-frames\/(renew|retire|embed)$/.test(
@@ -4656,6 +4818,8 @@ async function api(
           : null,
       },
       language: saved.language,
+      sttLanguage: saved.sttLanguage ?? saved.language,
+      ttsLanguage: saved.language,
     })
   }
   if (url.pathname === "/api/voice" && req.method === "PUT") {
@@ -4821,6 +4985,14 @@ async function api(
     if (!updated) return json({ error: "not found" }, 404)
     return json({ ok: true, finding: findingPublic(updated) })
   }
+  if (url.pathname === "/api/dashboard-actions" && req.method === "POST") {
+    const input = await readJson(req)
+    try {
+      const review = dashboardApproval(db, user.id, input)
+      if (review) return Response.json(review, { headers: { "cache-control": "no-store" } })
+    } catch { /* Never include provider configuration in a refusal. */ }
+    return json({ error: "unavailable" }, 409)
+  }
   const streamStt = url.pathname === "/api/stt/stream" && req.method === "GET"
   if (streamStt || (url.pathname === "/api/stt" && req.method === "POST")) {
     if (
@@ -4829,6 +5001,10 @@ async function api(
     ) {
       return json({ error: "invalid origin" }, 403)
     }
+    const protocol = streamStt ? req.headers.get("sec-websocket-protocol") : null
+    const approval = protocol?.startsWith("ob-speech.") ? protocol.slice(10) : req.headers.get("x-ob-speech-approval")
+    if (!checkSpeechApproval(db, user.id, approval, "stt", streamStt ? "stream" : "post"))
+      return json({error: "stale_context"}, 409)
     const service = voiceService(db, user.id, "stt")
     if (service === "stale")
       return json(
@@ -4836,6 +5012,7 @@ async function api(
         409,
       )
     const resolved = resolveVoiceConfig(db, user.id)
+    const sttLanguage = resolved.value.sttLanguage ?? resolved.value.language
     if (!service && !resolved.value.sttProvider) {
       return json({ error: "configure a speech-to-text provider first" }, 400)
     }
@@ -4866,11 +5043,13 @@ async function api(
         return json({ error: "streaming unavailable" }, 400)
       if (
         server?.upgrade(req, {
+          ...(protocol && approval && { headers: { "sec-websocket-protocol": protocol } }),
           data: {
             kind: "dictation",
+            approval,
             userId: user.id,
             config: sttConfig,
-            language: resolved.value.language,
+            language: sttLanguage,
           },
         })
       )
@@ -4878,6 +5057,8 @@ async function api(
       return json({ error: "websocket required" }, 400)
     }
     const form = await req.formData().catch(() => null)
+    if (!checkSpeechApproval(db, user.id, approval, "stt", "check"))
+      return json({error: "stale_context"}, 409)
     const file = form?.get("audio")
     if (!(file instanceof File)) {
       return json({ error: "audio file is required" }, 400)
@@ -4892,7 +5073,7 @@ async function api(
           text: await serviceTranscription(
             service,
             file,
-            resolved.value.language,
+            sttLanguage,
             req.signal,
           ),
         })
@@ -4904,10 +5085,12 @@ async function api(
       }
     }
     const audio = new Uint8Array(await file.arrayBuffer())
+    if (!checkSpeechApproval(db, user.id, approval, "stt", "check"))
+      return json({error: "stale_context"}, 409)
     try {
       const text = await runStt({
         config: sttConfig!,
-        language: resolved.value.language,
+        language: sttLanguage,
         audio,
         mime: file.type,
       })
@@ -4933,6 +5116,8 @@ async function api(
     const body = (await readJson(req)) as Record<string, unknown>
     const text = String(body.text ?? "")
     if (!text.trim()) return json({ error: "text is required" }, 400)
+    if (!checkSpeechApproval(db, user.id, req.headers.get("x-ob-speech-approval"), "tts", "post"))
+      return json({error: "stale_context"}, 409)
     const service = voiceService(db, user.id, "tts")
     if (service === "stale")
       return json(
@@ -5515,42 +5700,41 @@ async function api(
         403,
       )
     }
-    await ensure(user, db)
-    const body = await readJson(req)
-    if (String(body.provider).startsWith(pluginPrefix))
+    const denied = () => json({ error: "login no longer available" }, 403)
+    const hash = sha256(readCookie(req))
+    const token = db.desktop(user.id)?.llmToken
+    if (!token) return denied()
+    const current = providerLoginAccess(db, user.id, hash, token)
+    const active = () => !req.signal.aborted && current()
+    if (!active()) return denied()
+    const body = await readJson(req, AUTH_BODY_MAX)
+    if (!active()) return denied()
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body) ||
+      (body.provider != null &&
+        (typeof body.provider !== "string" || body.provider.includes("\0"))) ||
+      (body.method != null &&
+        (typeof body.method !== "string" || body.method.includes("\0")))
+    )
+      return json({ error: "invalid login options" }, 400)
+    const provider = body.provider || undefined
+    const method = body.method || undefined
+    if (provider?.startsWith(pluginPrefix))
       return json({ error: "plugin managed" }, 409)
-    // A provider disconnected at the config level (logout fallback) is
-    // excluded by the daemon; re-enable it so this login can proceed.
-    if (typeof body.provider === "string" && !isCliProviderId(body.provider)) {
-      await enableOpencodeProvider(user.id, body.provider).catch(() => false)
-      if (body.provider === "openai" && teamMode(db) === "team") {
-        await syncOpenAiBrokerConfig(user.id, false).catch(() => false)
+    await ensure(user, db)
+    if (!active()) return denied()
+    // A disconnected provider is excluded by the daemon until re-enabled.
+    if (provider && !isCliProviderId(provider)) {
+      await enableOpencodeProvider(user.id, provider, active).catch(() => false)
+      if (!active()) return denied()
+      if (provider === "openai" && teamMode(db) === "team") {
+        await syncOpenAiBrokerConfig(user.id, false, active).catch(() => false)
+        if (!active()) return denied()
       }
     }
-    const id = crypto.randomUUID()
-    const session: LoginSession = {
-      id,
-      userId: user.id,
-      provider: body.provider ? String(body.provider) : undefined,
-      cli: isCliProviderId(body.provider) ? body.provider : undefined,
-      method: body.method ? String(body.method) : undefined,
-      started: false,
-      done: false,
-      cancelled: false,
-      code: null,
-      proc: null,
-      scanner: createLoginUrlScanner(),
-      urls: [],
-      urlFlush: null,
-      sockets: new Set(),
-      expire: null,
-      db,
-      hub,
-    }
-    session.expire = setTimeout(() => {
-      if (!session.started) logins.delete(id)
-    }, 30_000)
-    logins.set(id, session)
+    const id = logins.create(user.id, hash, current, provider, method)
     return json({ id })
   }
   if (
@@ -5558,13 +5742,19 @@ async function api(
     req.method === "POST"
   ) {
     const id = decodeURIComponent(url.pathname.split("/")[4] ?? "")
-    const session = logins.get(id)
-    if (!session || session.userId !== user.id)
-      return json({ error: "not found" }, 404)
-    if (!session.started || session.done)
+    const hash = sha256(readCookie(req))
+    const session = logins.find(id, user.id, hash)
+    if (!session) return json({ error: "not found" }, 404)
+    if (!session.socket || session.finishing)
       return json({ error: "login is not active — start the login again" }, 409)
-    const body = await readJson(req)
-    const parsed = parseLocalCallbackUrl(body.url)
+    const body = await readJson(req, AUTH_BODY_MAX)
+    if (
+      req.signal.aborted ||
+      session.finishing ||
+      logins.find(id, user.id, hash) !== session
+    )
+      return json({ error: "login is no longer active" }, 409)
+    const parsed = parseLocalCallbackUrl(body?.url)
     if (!parsed.ok) return json({ error: parsed.error }, 400)
     const container = names(user.id).opencode
     const relay = await sh(
@@ -5597,7 +5787,6 @@ async function api(
       return json(
         {
           error:
-            relay.stderr.trim().slice(0, 200) ||
             "could not reach the login server inside the desktop",
         },
         502,
@@ -5707,6 +5896,10 @@ async function api(
       output: result.stdout || result.stderr,
       note,
     })
+  }
+  if (url.pathname === "/api/web-search/settings") {
+    holdOpen?.()
+    return searchSettings(req, db, user.id, () => userFrom(req, db))
   }
   if (url.pathname === "/api/managed-ai") {
     const response = await managedSettings(req, db, user)
@@ -5888,14 +6081,7 @@ async function api(
     }
     db.setModel(user.id, providerID, modelID)
     db.setThinkingEffort(user.id, effort)
-    if (await isRunning(names(user.id).opencode)) {
-      await opencodeExec(user.id, [
-        "sh",
-        "-c",
-        `jq --arg p ${shellQuote(providerID)} --arg m ${shellQuote(modelID)} '.model = ($p + "/" + $m) | .small_model = ($p + "/" + $m)' $HOME/.config/opencode/opencode.json > /tmp/oc.json && mv /tmp/oc.json $HOME/.config/opencode/opencode.json`,
-      ])
-      await restartOpencode(user.id, { db, hub })
-    }
+    await syncDefaultChatModel(db, hub, user.id, providerID, modelID)
     return json({ ok: true })
   }
   if (url.pathname === "/api/thinking" && req.method === "PUT") {
@@ -5989,83 +6175,52 @@ async function api(
     }
     return json(await connectedModels(user, db, passive))
   }
-  if (url.pathname === "/api/workspace/image" && req.method === "GET") {
-    const path = workspaceImagePath(url.searchParams.get("path") ?? "")
-    if (!path) return json({ error: "not found" }, 404)
-    const desktop = await ensure(user, db)
-    const base = await opencodeBase(user.id)
-    const upstream = await fetch(
-      `${base}/file/content?path=${encodeURIComponent(path)}`,
-      { headers: basic(desktop.opencodePassword) },
-    )
-    if (!upstream.ok) return json({ error: "not found" }, 404)
-    const image = workspaceImageResponse(
-      await upstream.json().catch(() => null),
-    )
-    if (!image) return json({ error: "not found" }, 404)
-    return image
-  }
-  if (url.pathname === "/api/workspace/video" && req.method === "GET") {
-    const path = workspaceVideoPath(url.searchParams.get("path") ?? "")
-    if (!path) return json({ error: "not found" }, 404)
-    const desktop = await ensure(user, db)
-    const base = await opencodeBase(user.id)
-    const upstream = await fetch(
-      `${base}/file/content?path=${encodeURIComponent(path)}`,
-      { headers: basic(desktop.opencodePassword) },
-    )
-    if (!upstream.ok) return json({ error: "not found" }, 404)
-    const video = workspaceVideoResponse(
-      await upstream.json().catch(() => null),
-    )
-    if (!video) return json({ error: "not found" }, 404)
-    return video
-  }
-  if (url.pathname === "/api/workspace/model3d" && req.method === "GET") {
-    const path = workspaceModel3dPath(url.searchParams.get("path") ?? "")
-    if (!path) return json({ error: "not found" }, 404)
-    const desktop = await ensure(user, db)
-    const base = await opencodeBase(user.id)
-    const upstream = await fetch(
-      `${base}/file/content?path=${encodeURIComponent(path)}`,
-      { headers: basic(desktop.opencodePassword) },
-    )
-    if (!upstream.ok) return json({ error: "not found" }, 404)
-    const model = workspaceModel3dResponse(
-      await upstream.json().catch(() => null),
-    )
-    if (!model) return json({ error: "not found" }, 404)
-    return model
-  }
-  if (url.pathname === "/api/workspace/file" && req.method === "GET") {
-    const check = desktopRequestCheck(
+  if (workspaceKind) {
+    const checkWindow = desktopRequestCheck(
       req, user.id, desktopSessionHash(req), req.headers.get("x-open-bot-plugin-id"),
     )
-    const path = agentFilePath(url.searchParams.get("path") ?? "")
-    if (!path) return json({ error: "not found" }, 404)
+    const raw = url.searchParams.get("path") ?? ""
+    const path = {
+      image: workspaceImagePath,
+      video: workspaceVideoPath,
+      model3d: workspaceModel3dPath,
+      file: agentFilePath,
+    }[workspaceKind](raw)
+    if (!path) return missingWorkspaceFile()
     const desktop = await ensure(user, db)
     const base = await opencodeBase(user.id)
-    check?.()
-    // opencode sandboxes /file/content to its instance directory; the
-    // ?directory= re-root (same trick as projects/media vault) lets a file
-    // anywhere under /home/agent resolve, not just ~/workspace.
-    const upstream = await fetch(
-      opencodeFileUrl(
-        base,
-        "content",
-        path.slice(0, path.lastIndexOf("/")) || "/",
-        path,
-      ),
-      { headers: basic(desktop.opencodePassword) },
+    // The cookie or the desktop credentials may have been revoked during
+    // startup or a slow file transfer. A window lease is an additional check.
+    const current = () => {
+      checkWindow?.()
+      const actor = userFrom(req, db)
+      if (req.signal.aborted || actor?.id !== user.id || actor.disabled || actor.mustChangePassword)
+        return false
+      const live = db.desktop(user.id)
+      return live?.opencodePassword === desktop.opencodePassword &&
+        live.llmToken === desktop.llmToken
+    }
+    if (!current()) return missingWorkspaceFile()
+    // Only generic files can be outside ~/workspace. OpenCode needs the
+    // containing directory to resolve those files.
+    const source = workspaceKind === "file"
+      ? opencodeFileUrl(base, "content", path.slice(0, path.lastIndexOf("/")) || "/", path)
+      : `${base}/file/content?path=${encodeURIComponent(path)}`
+    const upstream = await fetchWorkspaceContent(
+      source,
+      basic(desktop.opencodePassword),
+      workspaceKind,
+      req.signal,
     )
-    if (!upstream.ok) return json({ error: "not found" }, 404)
-    const file = workspaceFileResponse(
-      path,
-      await upstream.json().catch(() => null),
-    )
-    check?.()
-    if (!file) return json({ error: "not found" }, 404)
-    return file
+    if (!upstream || !current()) return missingWorkspaceFile()
+    const result = workspaceKind === "file"
+      ? workspaceFileResponse(raw, upstream.payload)
+      : {
+          image: workspaceImageResponse,
+          video: workspaceVideoResponse,
+          model3d: workspaceModel3dResponse,
+        }[workspaceKind](upstream.payload)
+    return result ?? missingWorkspaceFile()
   }
   if (url.pathname === "/api/workspace/files/exists" && req.method === "POST") {
     const check = desktopRequestCheck(
@@ -6110,7 +6265,9 @@ async function api(
   if (url.pathname === "/api/workspace/snapshots" && req.method === "GET") {
     const sessionId = url.searchParams.get("sessionId") ?? ""
     if (!sessionId) return json({ error: "sessionId required" }, 400)
-    return json({ media: mediaManifest(db, user.id, sessionId) })
+    return json({ media: mediaManifest(db, user.id, sessionId) }, 200, {
+      "cache-control": "private, no-store",
+    })
   }
   if (url.pathname === "/api/workspace/snapshots" && req.method === "POST") {
     // The dashboard lists the media its loaded window shows; the ones
@@ -6146,17 +6303,14 @@ async function api(
   if (snapshotRef && req.method === "GET") {
     const id = decodeURIComponent(snapshotRef[1] ?? "")
     const row = id ? db.workspaceMedia(id, user.id) : null
-    if (!row) return json({ error: "not found" }, 404)
+    if (!row) return missingWorkspaceFile()
     const thumbnail = url.pathname.endsWith(`/snapshot/${id}/${THUMB_NAME}`)
-    let bytes: Buffer
-    try {
-      bytes = readFileSync(
-        thumbnail ? `${join(MEDIA_DIR, id)}.thumb` : join(MEDIA_DIR, id),
-      )
-    } catch {
-      return json({ error: "not found" }, 404)
-    }
-    return new Response(bytes as unknown as BodyInit, {
+    const file = Bun.file(
+      thumbnail ? `${join(MEDIA_DIR, row.id)}.thumb` : join(MEDIA_DIR, row.id),
+    )
+    if (!file.size || (!thumbnail && file.size !== row.bytes))
+      return missingWorkspaceFile()
+    return new Response(file, {
       headers: {
         "content-type": thumbnail ? "image/webp" : row.mime,
         "cache-control": "private, max-age=31536000, immutable",
@@ -6230,6 +6384,8 @@ async function api(
             sbxAuth,
             sbxId,
             saved ? { stamp: saved.stamp, kind: saved.kind } : null,
+            undefined,
+            { userId: user.id, kind: "sandbox" },
           )
         }
         if (
@@ -6314,6 +6470,7 @@ async function api(
         syncId,
         saved ? { stamp: saved.stamp, kind: saved.kind } : null,
         hub.harnessSteps(user.id),
+        { userId: user.id, kind: "desktop" },
       )
     }
     if (url.pathname === "/api/opencode/session" && req.method === "POST")
@@ -6397,7 +6554,7 @@ async function api(
       const threadBusy = async () => {
         if (!queueIfBusy) return null
         if (
-          db.threadQueue(user.id, promptedId).length > 0 ||
+          db.threadQueueHeadId(user.id, promptedId) !== null ||
           (await sessionBusy({ base, headers: auth }, promptedId)) === true
         ) {
           return json(
@@ -6603,6 +6760,27 @@ export async function serveSessionStatus(
 }
 
 const CRON_LOOKAHEAD_MS = 4 * 366 * 24 * 60 * 60 * 1000
+
+async function syncDefaultChatModel(
+  db: Db,
+  hub: EventHub,
+  userId: string,
+  providerID: string,
+  modelID: string,
+) {
+  if (!(await isRunning(names(userId).opencode))) return false
+  const current = db.desktop(userId)
+  if (current?.selectedProvider !== providerID || current.selectedModel !== modelID)
+    return false
+  const result = await opencodeExec(userId, [
+    "sh",
+    "-c",
+    `jq --arg p ${shellQuote(providerID)} --arg m ${shellQuote(modelID)} '.model = ($p + "/" + $m) | .small_model = ($p + "/" + $m)' $HOME/.config/opencode/opencode.json > /tmp/oc.json && mv /tmp/oc.json $HOME/.config/opencode/opencode.json`,
+  ])
+  if (result.code !== 0) return false
+  await restartOpencode(userId, { db, hub })
+  return true
+}
 
 async function connectedModels(user: User, db: Db, passive = false) {
   // A desktop can stop after the phase check. Never start it on a passive read.
@@ -7087,8 +7265,10 @@ async function eventsUpgrade(
   const token = readCookie(req)
   const tokenHash = token ? sha256(token) : ""
   const session = tokenHash ? db.sessionByHash(tokenHash) : null
-  const user = userFrom(req, db)
-  if (!user || !session) return json({ error: "unauthorized" }, 401)
+  if (!session || session.expiresAt <= Date.now())
+    return json({ error: "unauthorized" }, 401)
+  const user = db.userById(session.userId)
+  if (!user) return json({ error: "unauthorized" }, 401)
   if (user.disabled) return json({ error: "account disabled" }, 403)
   if (user.mustChangePassword) {
     return json({ error: "password change required" }, 403)
@@ -7130,6 +7310,7 @@ async function loginTtyUpgrade(
   url: URL,
   db: Db,
   server: Bun.Server<SocketData>,
+  logins: ProviderLogins,
 ): Promise<Response | undefined> {
   const match = url.pathname.match(
     /^\/api\/providers\/login\/([^/]+)\/(?:tty|browser\/([a-f0-9]{64}))$/,
@@ -7137,82 +7318,26 @@ async function loginTtyUpgrade(
   if (!match) return json({ error: "not found" }, 404)
   const user = userFrom(req, db)
   if (!user) return json({ error: "unauthorized" }, 401)
-  const session = logins.get(match[1] ?? "")
-  if (!session || session.userId !== user.id)
-    return json({ error: "not found" }, 404)
-  if (
-    user.disabled ||
-    teamWriteLocked(db, user.role) ||
-    !sameOriginWebSocketAllowed(req, url, instancePublicOrigin(db))
-  )
+  if (!sameOriginWebSocketAllowed(req, url, instancePublicOrigin(db)))
     return json({ error: "forbidden" }, 403)
+  const session = logins.find(match[1] ?? "", user.id, sha256(readCookie(req)))
+  if (!session) return json({ error: "not found" }, 404)
   if (match[2]) {
-    const links = desktopLoginLinks(
-      session.urls,
-      session.method,
-      session.provider,
-    )
-    const link = Object.keys(links).find((key) => links[key] === match[2])
-    if (!link || !session.started || session.done || session.cancelled)
-      return json({ error: "inactive login link" }, 404)
-    const notifyError = () => {
-      for (const socket of session.sockets)
-        socket.send(JSON.stringify({ op: "browser-error" }))
-    }
-    if (browserUsers.has(user.id)) {
-      notifyError()
-      return json({ error: "sign-in browser already open" }, 409)
-    }
-    const tokenHash = sha256(readCookie(req))
     server.timeout(req, 60)
-    browserUsers.add(user.id)
-    const starting = startLoginBrowser(user.id, link)
-    const stop = () => {
-      if (session.stopBrowser !== stop) return
-      session.stopBrowser = undefined
-      void starting
-        .then((view) => view.close())
-        .catch(() => {})
-        .finally(() => browserUsers.delete(user.id))
-    }
-    session.stopBrowser = stop
-    try {
-      const { target } = await starting
-      // Recheck the dashboard session after launch and during a long login.
-      let nextCheck = 0
-      const active = () => {
-        if (session.stopBrowser !== stop) return false
-        if (Date.now() < nextCheck) return true
-        const login = db.sessionByHash(tokenHash)
-        if (!login || login.expiresAt <= Date.now() || login.userId !== user.id)
-          return false
-        const owner = db.userById(user.id)
-        if (!owner || owner.disabled || teamWriteLocked(db, owner.role))
-          return false
-        nextCheck = Date.now() + 1000
-        return true
-      }
-      if (
-        active() &&
-        server.upgrade(req, {
-          data: {
-            kind: "proxy",
-            target,
-            upstream: null,
-            queue: [],
-            onClose: stop,
-            onActivity: active,
-          },
-        })
-      )
-        return undefined
-    } catch {
-      // Failed launch or upgrade. Never forward Docker diagnostics.
-    }
-    stop()
-    notifyError()
-    return json({ error: "sign-in browser unavailable" }, 503)
+    return logins.browser(session, match[2], req, (target, onActivity, onClose) =>
+      server.upgrade(req, {
+        data: {
+          kind: "proxy",
+          target,
+          upstream: null,
+          queue: [],
+          onActivity,
+          onClose,
+        },
+      }),
+    )
   }
+  if (session.socket) return json({ error: "login already attached" }, 409)
   const ok = server.upgrade(req, {
     data: {
       kind: "login",
@@ -7224,129 +7349,6 @@ async function loginTtyUpgrade(
   return ok ? undefined : new Response("upgrade failed", { status: 400 })
 }
 
-function openLogin(ws: Bun.ServerWebSocket<SocketData>) {
-  if (ws.data.kind !== "login") return
-  const session = logins.get(ws.data.sessionId)
-  if (!session || session.done) {
-    ws.send(ttyExitFrame(session?.code ?? null))
-    ws.close()
-    return
-  }
-  if (session.started) {
-    ws.send(ttyExitFrame(null, "login already attached"))
-    ws.close()
-    return
-  }
-  session.sockets.add(ws)
-  try {
-    startLogin(session, ws.data.cols, ws.data.rows)
-  } catch (error) {
-    session.done = true
-    session.sockets.delete(ws)
-    ws.send(
-      ttyExitFrame(1, error instanceof Error ? error.message : "login failed"),
-    )
-    ws.close()
-    logins.delete(session.id)
-  }
-}
-
-function startLogin(session: LoginSession, cols: number, rows: number) {
-  session.started = true
-  if (session.expire) {
-    clearTimeout(session.expire)
-    session.expire = null
-  }
-  function publishLinks(fresh: string[]) {
-    if (session.done || session.cancelled || fresh.every(isLocalUrl)) return
-    session.urls = session.scanner.urls().filter((u) => !isLocalUrl(u))
-    const frame = JSON.stringify({
-      op: "urls",
-      urls: session.urls,
-      desktop: desktopLoginLinks(
-        session.urls,
-        session.method,
-        session.provider,
-      ),
-    })
-    for (const sock of session.sockets) {
-      try {
-        sock.send(frame)
-      } catch {
-        // socket already closed
-      }
-    }
-  }
-  const onData = (data: Uint8Array) => {
-    if (session.urlFlush) clearTimeout(session.urlFlush)
-    publishLinks(session.scanner.push(data))
-    // Flush a URL ending right at the edge of the last chunk.
-    session.urlFlush = setTimeout(() => {
-      session.urlFlush = null
-      publishLinks(session.scanner.flush())
-    }, 350)
-    session.urlFlush.unref?.()
-    for (const sock of session.sockets) {
-      try {
-        sock.send(data)
-      } catch {
-        // socket already closed
-      }
-    }
-  }
-  session.proc = session.cli
-    ? spawnCliLogin(session.userId, session.cli, { cols, rows, onData })
-    : spawnLogin(session.userId, {
-        provider: session.provider,
-        method: session.method,
-        cols,
-        rows,
-        onData,
-      })
-  void finishLogin(session)
-}
-
-function writeLogin(
-  ws: Bun.ServerWebSocket<SocketData>,
-  message: string | Buffer,
-) {
-  if (ws.data.kind !== "login") return
-  const session = logins.get(ws.data.sessionId)
-  const terminal = session?.proc?.terminal
-  if (!session || !terminal || session.done) return
-  if (typeof message === "string") {
-    const resize = parseTtyControl(message)
-    if (resize) terminal.resize(resize.cols, resize.rows)
-    return
-  }
-  terminal.write(new Uint8Array(message))
-}
-
-function closeLogin(ws: Bun.ServerWebSocket<SocketData>) {
-  if (ws.data.kind !== "login") return
-  const session = logins.get(ws.data.sessionId)
-  if (!session) return
-  session.sockets.delete(ws)
-  if (session.done || session.cancelled) return
-  session.cancelled = true
-  session.stopBrowser?.()
-  if (session.urlFlush) {
-    clearTimeout(session.urlFlush)
-    session.urlFlush = null
-  }
-  try {
-    session.proc?.kill()
-  } catch {
-    // already exited
-  }
-  try {
-    session.proc?.terminal.close()
-  } catch {
-    // already closed
-  }
-  logins.delete(session.id)
-}
-
 async function termUpgrade(
   req: Request,
   url: URL,
@@ -7355,6 +7357,10 @@ async function termUpgrade(
 ) {
   const user = userFrom(req, db)
   if (!user) return json({ error: "unauthorized" }, 401)
+  if (
+    user.disabled || user.mustChangePassword ||
+    !sameOriginWebSocketAllowed(req, url, instancePublicOrigin(db))
+  ) return json({ error: "forbidden" }, 403)
   const match = url.pathname.match(/^\/api\/projects\/([^/]+)\/terminal$/)
   if (!match) return json({ error: "not found" }, 404)
   const project = resolveUserProject(
@@ -7363,166 +7369,22 @@ async function termUpgrade(
     decodeURIComponent(match[1] ?? ""),
   )
   if (!project) return json({ error: "not found" }, 404)
-  await ensure(user, db)
-  db.touchDesktop(user.id)
-  const ok = server.upgrade(req, {
-    data: {
-      kind: "term",
-      userId: user.id,
-      path: project.path,
-      cols: ttySizeOr(url.searchParams.get("cols"), 80),
-      rows: ttySizeOr(url.searchParams.get("rows"), 24),
-      proc: null,
-      done: false,
-    },
-  })
-  return ok ? undefined : new Response("upgrade failed", { status: 400 })
-}
-
-function openTerm(ws: Bun.ServerWebSocket<SocketData>) {
-  const data = ws.data
-  if (data.kind !== "term") return
-  try {
-    data.proc = spawnProjectShell(data.userId, {
-      cwd: data.path,
-      cols: data.cols,
-      rows: data.rows,
-      onData(chunk) {
-        try {
-          ws.send(chunk)
-        } catch {
-          // socket already closed
-        }
-      },
-    })
-  } catch (error) {
-    data.done = true
-    ws.send(
-      ttyExitFrame(1, error instanceof Error ? error.message : "shell failed"),
-    )
-    ws.close()
-    return
-  }
-  const proc = data.proc
-  if (!proc) return
-  void proc.exited.then((code) => {
-    if (data.done) return
-    data.done = true
-    try {
-      ws.send(ttyExitFrame(code))
-      ws.close()
-    } catch {
-      // socket already closed
-    }
-  })
-}
-
-function writeTerm(
-  ws: Bun.ServerWebSocket<SocketData>,
-  message: string | Buffer,
-) {
-  const data = ws.data
-  if (data.kind !== "term") return
-  const terminal = data.proc?.terminal
-  if (!terminal || data.done) return
-  if (typeof message === "string") {
-    const resize = parseTtyControl(message)
-    if (resize) terminal.resize(resize.cols, resize.rows)
-    return
-  }
-  terminal.write(new Uint8Array(message))
-}
-
-function closeTerm(ws: Bun.ServerWebSocket<SocketData>) {
-  const data = ws.data
-  if (data.kind !== "term") return
-  data.done = true
-  try {
-    data.proc?.kill()
-  } catch {
-    // already exited
-  }
-  try {
-    data.proc?.terminal.close()
-  } catch {
-    // already closed
-  }
-}
-
-async function finishLogin(session: LoginSession) {
-  const proc = session.proc
-  if (!proc) return
-  const code = await proc.exited
-  session.stopBrowser?.()
-  if (session.urlFlush) {
-    clearTimeout(session.urlFlush)
-    session.urlFlush = null
-  }
-  if (session.cancelled) return
-  session.code = code
-  session.done = true
-  let note: string | undefined
-  if (code === 0 && session.cli && session.db) {
-    // CLI subscription login: reflect the new login state in opencode's
-    // auth.json so the provider turns connected, then the restart below
-    // picks it up. Per-desktop state — never part of the team snapshot.
-    const row = session.db.desktop(session.userId)
-    if (row) {
-      await syncCliAuth(
-        session.userId,
-        basic(row.opencodePassword).authorization,
-      ).catch(() => null)
-    }
-  }
-  if (code === 0) {
-    // Team mode: a successful provider login by the admin refreshes the
-    // shared auth snapshot and fans it out (best effort, fire-and-forget).
-    const admin = session.db?.userById(session.userId)
-    if (
-      !session.cli &&
-      session.db &&
-      admin &&
-      admin.role === "admin" &&
-      teamMode(session.db) === "team"
-    ) {
-      void refreshTeamOpencodeAuth(
-        session.db,
-        session.userId,
-        session.hub,
-      ).catch((error: unknown) => {
-        console.error(
-          `team opencode auth refresh after login failed: ${
-            error instanceof Error ? error.message : error
-          }`,
-        )
-      })
-    }
-    try {
-      await restartOpencode(session.userId, {
-        db: session.db,
-        hub: session.hub,
-      })
-    } catch {
-      note = "provider saved, but OpenCode did not restart"
-    }
-  }
-  if (session.cancelled) return
-  const frame = ttyExitFrame(code, note)
-  for (const sock of session.sockets) {
-    try {
-      sock.send(frame)
-      sock.close()
-    } catch {
-      // socket already closed
-    }
-  }
-  session.sockets.clear()
-  try {
-    proc.terminal.close()
-  } catch {
-    // already closed
-  }
-  logins.delete(session.id)
+  const sessionHash = sha256(readCookie(req))
+  const desktop = await ensure(user, db)
+  const data = projectTerminal(
+    db,
+    user.id,
+    sessionHash,
+    desktop.llmToken,
+    project,
+    ttySizeOr(url.searchParams.get("cols"), 80),
+    ttySizeOr(url.searchParams.get("rows"), 24),
+  )
+  if (req.signal.aborted || !data.current())
+    return json({ error: "terminal unavailable" }, 403)
+  return server.upgrade(req, { data })
+    ? undefined
+    : new Response("upgrade failed", { status: 400 })
 }
 
 function freshDesktop(userId: string) {
@@ -7609,6 +7471,7 @@ function rpInfoFor(req: Request, url: URL, db: Db): RpInfo {
 
 function makeTwoFactorDeps(db: Db): TwoFactorDeps {
   return {
+    sessionCurrent: (req, id) => userFrom(req, db)?.id === id,
     finishLogin: (req, url, user) => sessionResponse(req, url, db, user),
     limited: loginLimited,
     noteFailure: noteLoginFailure,
@@ -7620,16 +7483,18 @@ function sessionResponse(req: Request, url: URL, db: Db, user: User) {
   const blocked = insecureOriginBlock(req, url, db)
   if (blocked) return blocked
   db.ensureDesktop(freshDesktop(user.id))
-  const token = randomToken()
+  const setup = user.passwordHash.startsWith("bootstrap:")
+  const ttl = setup ? 15 * 60 : 30 * 24 * 60 * 60
+  const token = (setup ? "setup-" : "") + randomToken()
   db.createSession({
     id: crypto.randomUUID(),
     userId: user.id,
     tokenHash: sha256(token),
-    expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    expiresAt: Date.now() + ttl * 1000,
   })
-  void dispatchPluginLifecycle(db, user.id, "user.login")
+  if (!setup) void dispatchPluginLifecycle(db, user.id, "user.login")
   return json(publicUser(user, db), 200, {
-    "set-cookie": cookie(token, 30 * 24 * 60 * 60),
+    "set-cookie": cookie(token, ttl),
   })
 }
 

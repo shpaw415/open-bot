@@ -3,12 +3,14 @@ import { join } from "node:path"
 import type { Db, WorkspaceMedia } from "@open-bot/db"
 import { endpoint } from "./docker"
 import { dataDir } from "./env"
-import { fileCapturedBytes, vaultCaptureFor } from "./media-vault"
+import { fileCapturedBytes, vaultCapMb, vaultCaptureFor } from "./media-vault"
+import { TAIL_MESSAGES } from "./stale-wake"
 import { decodeWorkspaceImage, workspaceImagePath } from "./workspace-image"
 import {
   decodeWorkspaceModel3d,
   workspaceModel3dPath,
 } from "./workspace-model3d"
+import { fetchWorkspaceContent, fetchWorkspaceJson } from "./workspace-read"
 import { decodeWorkspaceVideo, workspaceVideoPath } from "./workspace-video"
 
 export const MEDIA_DIR = join(dataDir, "workspace-media")
@@ -19,7 +21,6 @@ export const MAX_MEDIA_CAP_MB = 102400
 // Only messages whose turn finished recently are snapshotted: their bytes are
 // still the ones the message showed. Older messages fall back to the live path.
 const RECENT_WINDOW_MS = 10 * 60_000
-const FILE_TIMEOUT_MS = 30_000
 
 export function mediaCapMb(db: Db): number {
   const raw = db.getSetting(MEDIA_CAP_KEY)
@@ -69,6 +70,59 @@ export function adoptable(
   return mediaCapMb(db) <= 0 ? [] : targets.slice(0, ADOPT_MAX)
 }
 
+type MediaJob = {
+  userId: string
+  sessionId: string
+  controller: AbortController
+}
+const jobs = new WeakMap<Db, Set<MediaJob>>()
+
+// Register before waiting in the queue. A delete must cover work that has
+// not reached the desktop yet, as well as active fetches and thumbnail work.
+function mediaJob(db: Db, userId: string, sessionId: string) {
+  const active = jobs.get(db) ?? new Set<MediaJob>()
+  jobs.set(db, active)
+  const job = { userId, sessionId, controller: new AbortController() }
+  active.add(job)
+  return {
+    signal: job.controller.signal,
+    [Symbol.dispose]() {
+      active.delete(job)
+    },
+  }
+}
+
+function cancelMedia(db: Db, userId: string, sessionId?: string) {
+  for (const job of jobs.get(db) ?? []) {
+    if (job.userId !== userId) continue
+    if (sessionId === undefined || job.sessionId === sessionId)
+      job.controller.abort()
+  }
+}
+
+function queueMedia(
+  queue: Map<string, Promise<void>>,
+  db: Db,
+  userId: string,
+  sessionId: string,
+  work: (signal: AbortSignal) => Promise<void>,
+) {
+  const previous = queue.get(userId)
+  async function start() {
+    using job = mediaJob(db, userId, sessionId)
+    await previous
+    if (!job.signal.aborted) await work(job.signal)
+  }
+  const next = start()
+    .catch(() => {
+      // Best effort. A later visit can retry when the desktop is available.
+    })
+    .finally(() => {
+      if (queue.get(userId) === next) queue.delete(userId)
+    })
+  queue.set(userId, next)
+}
+
 /** Reads each target once and stores it; one already stored is left alone. */
 export async function adoptTargets(
   db: Db,
@@ -77,19 +131,23 @@ export async function adoptTargets(
   base: string,
   auth: HeadersInit,
   targets: { messageId: string; path: string; kind: Kind }[],
+  vault?: { albumTitle: string } | null,
 ) {
+  using job = mediaJob(db, userId, sessionId)
   const existing = new Set(
     db
       .workspaceMediaForSession(userId, sessionId)
       .map((row) => `${row.messageId}\n${row.path}`),
   )
   for (const target of targets) {
+    if (job.signal.aborted) return
     const key = `${target.messageId}\n${target.path}`
     if (existing.has(key)) continue
     existing.add(key)
-    await snapshotOne(db, userId, sessionId, base, auth, target).catch(() => {})
+    await snapshotOne(db, userId, sessionId, base, auth, target, vault).catch(
+      () => {},
+    )
   }
-  pruneWorkspaceMedia(db)
 }
 
 export type AdoptSource = { base: string; auth: HeadersInit }
@@ -114,21 +172,11 @@ export function adoptSessionMedia(
 ): number {
   const pending = adoptable(db, targets)
   if (pending.length === 0) return 0
-  const previous = adoptQueues.get(userId) ?? Promise.resolve()
-  const next = previous
-    .catch(() => {})
-    .then(async () => {
-      try {
-        const { base, auth } = await source()
-        await adoptTargets(db, userId, sessionId, base, auth, pending)
-      } catch {
-        // the desktop stopped or would not answer: the next open asks again
-      }
-    })
-    .finally(() => {
-      if (adoptQueues.get(userId) === next) adoptQueues.delete(userId)
-    })
-  adoptQueues.set(userId, next)
+  queueMedia(adoptQueues, db, userId, sessionId, async (signal) => {
+    const { base, auth } = await source()
+    if (!signal.aborted)
+      await adoptTargets(db, userId, sessionId, base, auth, pending)
+  })
   return pending.length
 }
 
@@ -148,7 +196,10 @@ async function desktopSource(db: Db, userId: string): Promise<AdoptSource> {
 
 export function snapshotUrlFor(row: Pick<WorkspaceMedia, "id" | "path">) {
   const name = row.path.slice(row.path.lastIndexOf("/") + 1)
-  return `/api/workspace/snapshot/${row.id}/${encodeURIComponent(name)}`
+  // The thumbnail's reserved name is also a valid source filename. Give
+  // the original a distinct cache key while keeping its download name.
+  const prefix = name === THUMB_NAME ? "original/" : ""
+  return `/api/workspace/snapshot/${row.id}/${prefix}${encodeURIComponent(name)}`
 }
 
 /** Chat-size copy of a snapshot (its own URL, served like the original). */
@@ -200,6 +251,7 @@ export function collectTargets(
   if (completed == null || now - completed > RECENT_WINDOW_MS) return []
   const out = new Map<string, Kind>()
   const consider = (raw: string) => {
+    if (raw.length > 4096 || out.size >= ADOPT_MAX) return
     const image = workspaceImagePath(raw)
     if (image) return out.set(image, "image")
     const video = workspaceVideoPath(raw)
@@ -208,11 +260,17 @@ export function collectTargets(
     if (model) out.set(model, "model3d")
   }
   for (const part of message.parts ?? []) {
+    if (out.size >= ADOPT_MAX) break
     if (typeof part?.url === "string") consider(part.url)
     if (typeof part?.text !== "string") continue
-    for (const match of part.text.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g))
+    for (const match of part.text.matchAll(/\[[^[\]]*\]\(([^)\s]+)\)/g)) {
+      if (out.size >= ADOPT_MAX) break
       consider(match[1] ?? "")
-    for (const line of part.text.split("\n")) consider(line.trim())
+    }
+    for (const [line] of part.text.matchAll(/[^\n]+/g)) {
+      if (out.size >= ADOPT_MAX) break
+      consider(line.trim())
+    }
   }
   return [...out].map(([path, kind]) => ({ messageId, path, kind }))
 }
@@ -277,35 +335,46 @@ export async function snapshotOne(
   target: { messageId: string; path: string; kind: Kind },
   vault?: { albumTitle: string } | null,
 ) {
-  const upstream = await fetch(
+  if (mediaCapMb(db) === 0 && (!vault || vaultCapMb(db) === 0)) return
+  using job = mediaJob(db, userId, sessionId)
+  const upstream = await fetchWorkspaceContent(
     `${base}/file/content?path=${encodeURIComponent(target.path)}`,
-    { headers: auth, signal: AbortSignal.timeout(FILE_TIMEOUT_MS) },
-  )
-  if (!upstream.ok) return
-  const decoded = decodeKind(
+    auth,
     target.kind,
-    await upstream.json().catch(() => null),
+    job.signal,
   )
+  if (!upstream || job.signal.aborted) return
+  const decoded = decodeKind(target.kind, upstream.payload)
   if (!decoded) return
-  const id = crypto.randomUUID()
-  const raster = await thumbnailOf(decoded).catch(() => null)
-  mkdirSync(MEDIA_DIR, { recursive: true })
-  writeFileSync(mediaFilePath(id), decoded.bytes)
-  if (raster?.webp) writeFileSync(thumbFilePath(id), raster.webp)
-  const pixels = raster
-  const created = db.createWorkspaceMedia({
-    id,
-    userId,
-    sessionId,
-    messageId: target.messageId,
-    path: target.path,
-    mime: decoded.mime,
-    bytes: decoded.bytes.byteLength,
-    width: pixels?.width ?? null,
-    height: pixels?.height ?? null,
-    createdAt: Date.now(),
-  })
-  if (!created) removeMediaFile(id)
+  // A single item that cannot fit would evict the entire store, then
+  // itself. The vault has a separate cap and may still want this item.
+  const fits = () => decoded.bytes.byteLength <= mediaCapMb(db) * 1024 * 1024
+  const raster = fits() ? await thumbnailOf(decoded).catch(() => null) : null
+  if (job.signal.aborted) return
+  if (fits()) {
+    const id = crypto.randomUUID()
+    mkdirSync(MEDIA_DIR, { recursive: true })
+    let created = false
+    try {
+      writeFileSync(mediaFilePath(id), decoded.bytes)
+      if (raster?.webp) writeFileSync(thumbFilePath(id), raster.webp)
+      created = db.createWorkspaceMedia({
+        id,
+        userId,
+        sessionId,
+        messageId: target.messageId,
+        path: target.path,
+        mime: decoded.mime,
+        bytes: decoded.bytes.byteLength,
+        width: raster?.width ?? null,
+        height: raster?.height ?? null,
+        createdAt: Date.now(),
+      })
+    } finally {
+      if (!created) removeMediaFile(id)
+    }
+    if (created) pruneWorkspaceMedia(db)
+  }
   if (!vault) return
   try {
     fileCapturedBytes(db, {
@@ -327,23 +396,16 @@ async function sessionTitle(
   base: string,
   auth: HeadersInit,
   sessionId: string,
+  signal: AbortSignal,
 ) {
-  try {
-    const res = await fetch(
-      `${base}/session/${encodeURIComponent(sessionId)}`,
-      {
-        headers: auth,
-        signal: AbortSignal.timeout(10_000),
-      },
-    )
-    if (!res.ok) return ""
-    const body = (await res.json().catch(() => null)) as {
-      title?: unknown
-    } | null
-    return typeof body?.title === "string" ? body.title : ""
-  } catch {
-    return ""
-  }
+  const result = await fetchWorkspaceJson(
+    `${base}/session/${encodeURIComponent(sessionId)}`,
+    auth,
+    1024 * 1024,
+    AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+  ).catch(() => null)
+  const body = result?.payload as { title?: unknown } | null
+  return typeof body?.title === "string" ? body.title : null
 }
 
 /** Prune oldest snapshots until total size fits under the configured cap. */
@@ -368,39 +430,48 @@ export async function captureSessionMedia(
   sessionId: string,
 ) {
   try {
+    if (!mediaCapMb(db) && !vaultCapMb(db)) return
+    using job = mediaJob(db, userId, sessionId)
     const desktop = db.desktop(userId)
     if (!desktop) return
     const base = await endpoint(userId, "opencode", 4096)
+    if (job.signal.aborted) return
     const auth = basicAuth(desktop.opencodePassword)
-    const res = await fetch(
-      `${base}/session/${encodeURIComponent(sessionId)}/message`,
-      { headers: auth, signal: AbortSignal.timeout(10_000) },
+    // Idle capture only needs recently completed turns. Older media is
+    // adopted separately from the dashboard's visible message window.
+    const result = await fetchWorkspaceJson(
+      `${base}/session/${encodeURIComponent(sessionId)}/message?limit=${TAIL_MESSAGES}`,
+      auth,
+      32 * 1024 * 1024,
+      AbortSignal.any([job.signal, AbortSignal.timeout(10_000)]),
     )
-    if (!res.ok) return
-    const body = (await res.json().catch(() => null)) as MessageLike | null
+    if (job.signal.aborted) return
+    const body = result?.payload as MessageLike | null
     if (!Array.isArray(body)) return
     const now = Date.now()
-    const pending = body.flatMap((message) => collectTargets(message, now))
+    const pending = body
+      .slice(-TAIL_MESSAGES)
+      .flatMap((message) => collectTargets(message, now))
     if (pending.length === 0) return
-    const remoteTitle = await sessionTitle(base, auth, sessionId)
+    const remoteTitle = vaultCapMb(db)
+      ? await sessionTitle(base, auth, sessionId, job.signal)
+      : null
+    if (job.signal.aborted) return
     const storedTitle = db.threadTitle(userId, sessionId)?.title ?? ""
-    const vault = vaultCaptureFor(storedTitle, remoteTitle)
-    const existing = new Set(
-      db
-        .workspaceMediaForSession(userId, sessionId)
-        .map((row) => `${row.messageId}\n${row.path}`),
+    // A missing title cannot rule out a hidden worker or cron session.
+    const vault =
+      remoteTitle === null ? null : vaultCaptureFor(storedTitle, remoteTitle)
+    await adoptTargets(
+      db,
+      userId,
+      sessionId,
+      base,
+      auth,
+      pending.slice(-ADOPT_MAX),
+      vault,
     )
-    for (const target of pending) {
-      if (existing.has(`${target.messageId}\n${target.path}`)) continue
-      existing.add(`${target.messageId}\n${target.path}`)
-      await snapshotOne(db, userId, sessionId, base, auth, target, vault).catch(
-        () => {},
-      )
-    }
   } catch {
     // capture is best-effort; the chat falls back to the live path
-  } finally {
-    pruneWorkspaceMedia(db)
   }
 }
 
@@ -408,14 +479,9 @@ const queues = new Map<string, Promise<void>>()
 
 /** Serializes capture per user so many idle events cannot stampede the desktop. */
 export function queueCapture(db: Db, userId: string, sessionId: string) {
-  const prev = queues.get(userId) ?? Promise.resolve()
-  const next = prev
-    .catch(() => {})
-    .then(() => captureSessionMedia(db, userId, sessionId))
-    .finally(() => {
-      if (queues.get(userId) === next) queues.delete(userId)
-    })
-  queues.set(userId, next)
+  queueMedia(queues, db, userId, sessionId, () =>
+    captureSessionMedia(db, userId, sessionId),
+  )
 }
 
 /** EventHub observer entry: capture media when a turn goes idle. */
@@ -436,6 +502,7 @@ export function onUpstreamEvent(
 
 /** Deletes snapshots (rows + files) for one thread. */
 export function deleteSessionMedia(db: Db, userId: string, sessionId: string) {
+  cancelMedia(db, userId, sessionId)
   const rows = db.workspaceMediaForSession(userId, sessionId)
   db.deleteWorkspaceMedia(rows.map((row) => row.id))
   for (const row of rows) removeMediaFile(row.id)
@@ -443,6 +510,7 @@ export function deleteSessionMedia(db: Db, userId: string, sessionId: string) {
 
 /** Deletes every snapshot (rows + files) a user owns. */
 export function deleteUserMedia(db: Db, userId: string) {
+  cancelMedia(db, userId)
   const rows = db.workspaceMediaForUser(userId)
   db.deleteWorkspaceMedia(rows.map((row) => row.id))
   for (const row of rows) removeMediaFile(row.id)

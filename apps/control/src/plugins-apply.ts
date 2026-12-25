@@ -140,6 +140,9 @@ async function personaSkillScopeWarnings(
   if (declared.length === 0) return []
   const catalog = await skillCatalog(db, user.id)
   const known = new Set(catalog.skills.map((skill) => skill.name))
+  // The incoming skills are written after this check. Actual sync failures
+  // have their own warnings, independent of whether a name is declared.
+  for (const skill of manifest.skills ?? []) known.add(skill.name)
   for (const name of pluginOwnership(db, user.id).skillByName.keys())
     known.add(name)
   const warnings: string[] = []
@@ -226,6 +229,7 @@ export type PluginInstallOptions = {
   }
   automaticFrom?: string
   [packSync]?: ManagedPlugin
+  reactPin?: string
   guide?: string | null
   // Pinned dashboard release. null denotes a manifest-only release.
   archive?: string | null
@@ -422,6 +426,7 @@ async function resolvePluginFiles(
   configGuideSha256?: string | null,
   artifactPin?: PluginAppliedLog["artifact"],
   includeConfigGuide = false,
+  recovery?: { reactPin?: string; marketplace: boolean },
 ): Promise<ResolvedArchivePayload> {
   const declared = manifest.files ?? []
   const ui = manifest.dashboard?.pages?.ui ?? null
@@ -474,6 +479,8 @@ async function resolvePluginFiles(
   }
   const extracted = await extractPluginFilesAsync(path, declared, ui, pageEntry, {
     expectedManifest: manifest,
+    reactPin: recovery?.reactPin,
+    restoreMarketplacePayload: recovery?.marketplace,
     requireManifestMatch: mustMatchManifest,
     includeConfigGuide,
     ...(guideSha !== undefined ? { configGuideSha256: guideSha } : {}),
@@ -647,6 +654,78 @@ export async function applyPluginInstall(
     : personalMutation(db, user.id, id, run)
 }
 
+// Run inside the install transaction so a rejected upgrade cannot widen a
+// persona's scope or leave a newly created persona behind.
+function applyPluginPersonas(
+  db: Db,
+  userId: string,
+  manifest: PluginManifest,
+  previous: InstalledPlugin | null,
+): string[] {
+  if (!manifest.personas?.length) return []
+
+  // Older logs also recorded foreign name matches. A lone historical claim
+  // is all we have, but another plugin or a Team Pack takes precedence.
+  const owned = new Set(previous?.applied.personaIds)
+  if (owned.size) {
+    for (const plugin of db.installedPlugins(userId)) {
+      if (plugin.pluginId === manifest.id) continue
+      for (const id of plugin.applied.personaIds) owned.delete(id)
+    }
+    for (const id of owned) {
+      if (db.getSetting(`pack_owner:${userId}:${id}`)) owned.delete(id)
+    }
+  }
+
+  const prior = previous?.manifest.personas
+  const rows = db.personas(userId)
+  const claimed = new Set<string>()
+  const ids: string[] = []
+  for (const persona of manifest.personas) {
+    const name = persona.name.toLowerCase()
+    if (claimed.has(name)) continue
+    claimed.add(name)
+    const matches = rows.filter((row) => row.name.toLowerCase() === name)
+    // Omission restores the unrestricted base. An explicit empty MCP list
+    // still allows only the user's additions.
+    const base = { skills: persona.skills ?? null, mcp: persona.mcp ?? null }
+    if (matches.length) {
+      const match = matches.find((row) => owned.has(row.id))
+      if (!match) continue
+      // Instructions are editable. Only replace an unchanged, unambiguous
+      // plugin default, using the row as it stands at commit time.
+      const defaults = Array.isArray(prior)
+        ? prior.filter(
+            (p) => typeof p?.name === "string" && p.name.toLowerCase() === name,
+          )
+        : []
+      const unchanged =
+        defaults.length === 1 && match.instruction === defaults[0].instruction
+      db.updatePersona(match.id, userId, {
+        ...base,
+        ...(unchanged ? { instruction: persona.instruction } : {}),
+      })
+      ids.push(match.id)
+      continue
+    }
+    const id = crypto.randomUUID()
+    db.createPersona({
+      id,
+      userId,
+      name: persona.name,
+      instruction: persona.instruction,
+      ...base,
+      skillsExtra: null,
+      skillsNone: false,
+      mcpExtra: null,
+      mcpNone: false,
+      createdAt: Date.now(),
+    })
+    ids.push(id)
+  }
+  return ids
+}
+
 async function replacePluginPayload(
   db: Db,
   user: User,
@@ -659,7 +738,6 @@ async function replacePluginPayload(
   if (existing) assertDesktopPlugin(existing.manifest as PluginManifest)
   const previous = existing?.applied
   const rendererFiles = new Map<string, string>()
-  const reusedPersonaIds: string[] = []
   const source = options.source === "local" ? "local" : "marketplace"
   const localPath = source === "local" ? (options.localPath ?? null) : null
   if (source === "local" && !localPath && !options[packSync]?.snapshot) {
@@ -735,11 +813,12 @@ async function replacePluginPayload(
           "Review the React checkout before installing",
           "review_missing",
         )
-      await checkDesktopRuntime(user.id)
+      await checkDesktopRuntime(user.id, options.reactPin)
       applied.reactUi = reactReceipt(
         manifest,
         payloadFiles,
         applied.review?.revision,
+        options.reactPin,
       )
       payloadFiles = reactFiles(
         payloadFiles,
@@ -867,48 +946,6 @@ async function replacePluginPayload(
       manifest,
     ).catch(() => [] as string[])
 
-    for (const persona of manifest.personas ?? []) {
-      const match = db
-        .personas(user.id)
-        .find((row) => row.name.toLowerCase() === persona.name.toLowerCase())
-      if (match) {
-        // Refresh the base lists only when this install created the persona
-        // row: a name match can adopt a foreign persona, and its allowlists
-        // are not ours to rewrite. skillsExtra/mcpExtra are the user's —
-        // never touched here in either path.
-        const owned = previous?.personaIds.includes(match.id)
-        if (owned) {
-          const current = db.personaById(match.id, user.id)
-          if (
-            persona.skills &&
-            JSON.stringify(current?.skills) !== JSON.stringify(persona.skills)
-          )
-            db.updatePersona(match.id, user.id, { skills: persona.skills })
-          if (
-            persona.mcp &&
-            JSON.stringify(current?.mcp) !== JSON.stringify(persona.mcp)
-          )
-            db.updatePersona(match.id, user.id, { mcp: persona.mcp })
-        }
-        reusedPersonaIds.push(match.id)
-        continue
-      }
-      const id = crypto.randomUUID()
-      db.createPersona({
-        id,
-        userId: user.id,
-        name: persona.name,
-        instruction: persona.instruction,
-        skills: persona.skills ?? null,
-        skillsExtra: null,
-        skillsNone: false,
-        mcp: persona.mcp ?? null,
-        mcpExtra: null,
-        mcpNone: false,
-        createdAt: Date.now(),
-      })
-      applied.personaIds.push(id)
-    }
     if (personaSkillWarnings.length > 0) applied.warnings = personaSkillWarnings
 
     progress?.("applying_cron")
@@ -1253,8 +1290,8 @@ async function replacePluginPayload(
 
   progress?.("recording_install")
   const now = Date.now()
-  applied.personaIds.push(...reusedPersonaIds)
   db.atomic(() => {
+    applied.personaIds = applyPluginPersonas(db, user.id, manifest, existing)
     if (existing) {
       db.updateInstalledPlugin(user.id, manifest.id, {
         version: entry.version,
@@ -2143,6 +2180,10 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
             row.applied.artifact?.configGuideSha256,
             row.applied.artifact,
             Boolean(row.applied.configGuide),
+            {
+              reactPin: row.applied.reactUi?.runtimeDigest,
+              marketplace: row.source === "marketplace",
+            },
           )
           files = resolved.files
           if (row.applied.configGuide) {

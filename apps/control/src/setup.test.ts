@@ -264,7 +264,7 @@ describe("handleSetup laya chat", () => {
       error: "desktop asleep",
     } as never)
     try {
-      expect(
+      await expect(
         call(db, admin, "POST", "/api/setup/laya", {
           text: "hi",
           step: "chat",

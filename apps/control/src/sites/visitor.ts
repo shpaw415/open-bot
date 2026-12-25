@@ -84,8 +84,12 @@ export function visitors(ctx: Hosting) {
         user.disabled ||
         user.mustChangePassword ||
         !password ||
-        !verifyPassword(password, user.passwordHash)
+        !(await verifyPassword(password, user.passwordHash))
       )
+        return refused()
+      const current = db.userByEmail(email)
+      if (!current || current.id !== user.id || current.disabled ||
+          current.mustChangePassword || current.passwordHash !== user.passwordHash)
         return refused()
       const route = ctx.registry.resolve(host)
       if (

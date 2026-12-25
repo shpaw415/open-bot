@@ -3,6 +3,7 @@
 # Deliberately absent vs the desktop image: sudo, ob-* CLIs, Chromium/Xvfb,
 # the CLI bridge, OpenViking, apt persistence, ttyd. If a prompt needs a
 # binary that is not here, that is the boundary working.
+FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun-runtime
 FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -20,17 +21,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm /tmp/node.tar.gz \
     && node --version
 
-RUN curl -fsSL https://opencode.ai/install | bash \
-    && cp -a /root/.opencode /opt/opencode \
-    && chmod -R a+rX /opt/opencode \
-    && ln -sf /opt/opencode/bin/opencode /usr/local/bin/opencode \
+RUN --mount=type=bind,source=images/install-opencode.sh,target=/tmp/install-opencode.sh sh /tmp/install-opencode.sh \
     && useradd --uid 1000 --create-home --home-dir /home/sandbox --shell /bin/bash sandbox \
     && mkdir -p /workspace && chown sandbox:sandbox /workspace
 
-RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5" \
-    && cp /root/.bun/bin/bun /usr/local/bin/bun \
-    && chmod 755 /usr/local/bin/bun \
-    && test "$(bun --version)" = "1.4.5"
+COPY --from=bun-runtime /usr/local/bin/bun /usr/local/bin/bun
+RUN test "$(bun --version)" = "1.5.0"
 
 # Seed skills are copied per-launch (only the profile's allowlist). No
 # opencode plugin ships here: a local plugin makes opencode npm-install
@@ -39,6 +35,8 @@ RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5" \
 COPY images/opencode/seed/skills /opt/open-bot/seed/skills
 # Test fixture: an offline echo MCP server (escape battery, spec §11).
 COPY images/sandbox/echo-mcp.ts /opt/open-bot/echo-mcp.ts
+COPY images/sandbox/completion.ts /opt/open-bot/completion.ts
+COPY images/sandbox/turn.ts /opt/open-bot/turn.ts
 COPY images/sandbox/entrypoint.sh /opt/open-bot/entrypoint.sh
 
 RUN chmod 755 /opt/open-bot/entrypoint.sh \

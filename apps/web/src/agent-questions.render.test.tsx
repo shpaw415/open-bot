@@ -247,7 +247,7 @@ test("help mode buttons show in-flight sending and cancelling states", async () 
       },
     }),
   ]
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
     const path = String(input)
     if (path.endsWith("/answer")) {
       await new Promise<void>((resolve) => {
@@ -1045,9 +1045,7 @@ test("a vault request uses the protected owner surface and requires review befor
   const { WebsiteLogin } = await import("./WebsiteLogin")
   const states: Record<string, string> = {
     status: "ready",
-    open: "private",
-    login: "private",
-    review: "review",
+    open: "review",
     share: "shared",
   }
   globalThis.fetch = (async (url, init) => {
@@ -1057,9 +1055,11 @@ test("a vault request uses the protected owner surface and requires review befor
     calls.push(body)
     return Response.json({
       state: states[body.action],
+      loginPath: "/blog/wp-login.php",
+      fields: "credentials",
       revision: String(calls.length),
       saved: true,
-      submitted: calls.length >= 3,
+      image: body.action === "open" ? "abcd" : undefined,
     })
   }) as typeof fetch
   let receipt = ""
@@ -1097,15 +1097,23 @@ test("a vault request uses the protected owner surface and requires review befor
     expect(
       container.querySelector('[data-ob-ui-protected="true"]'),
     ).toBeTruthy()
-    expect(container.textContent).toContain("https://shop.example.org")
-    await click("Ouvrir Chrome")
-    expect(container.querySelector('input[type="password"]')).toBeNull()
-    await click("Autoriser le coffre")
-    expect(calls[2]).toEqual({ action: "login", revision: "2", saved: true })
-    expect(container.textContent).not.toContain("Confirmer le compte")
-    await click("Vérifier le compte")
+    expect(container.querySelector("h3")?.textContent).toBe(
+      "https://shop.example.org/blog/wp-login.php",
+    )
+    expect(container.querySelector("input")).toBeNull()
+    await click("Utiliser un autre compte")
+    expect(container.querySelector('input[name="username"]')).toBeTruthy()
+    expect(container.querySelector('input[type="password"]')).toBeTruthy()
+    expect(calls.length).toBe(1)
+    await click("Revenir au compte enregistré")
+    expect(container.querySelector("input")).toBeNull()
+    await click("Se connecter avec ce compte")
+    expect(calls[1]).toEqual({ action: "open", saved: true, revision: "1" })
+    expect(container.querySelector("input")).toBeNull()
+    expect(container.textContent).toContain("Est-ce le bon compte")
     expect(receipt).toBe("")
-    await click("Confirmer le compte")
+    await click("Confirmer ce compte")
+    expect(calls[2]).toEqual({ action: "share", save: false, revision: "2" })
     expect(receipt).toBe("q1")
   } finally {
     await view.close()

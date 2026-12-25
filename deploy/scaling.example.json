@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "mode": "hybrid",
+  "region": "example-east",
+  "currency": "CAD",
+  "days": 30,
+  "budgetMicros": 100000000,
+  "fixedMonthlyMicros": {
+    "control": 0,
+    "network": 2000000,
+    "storage": 10000000,
+    "backups": 3000000
+  },
+  "manual": [
+    {
+      "id": "local",
+      "monthlyMicros": 0,
+      "capacity": {
+        "kinds": ["desktop", "memory", "worker", "sandbox"],
+        "cpuMillis": 8000,
+        "memoryMiB": 16384,
+        "diskMiB": 65536,
+        "volumeSlots": 12
+      }
+    },
+    {
+      "id": "second",
+      "monthlyMicros": 20000000,
+      "capacity": {
+        "kinds": ["desktop", "worker"],
+        "cpuMillis": 4000,
+        "memoryMiB": 8192,
+        "diskMiB": 32768,
+        "volumeSlots": 6
+      }
+    }
+  ],
+  "pool": {
+    "flavor": "example-small",
+    "hourlyMicros": 75000,
+    "warm": 0,
+    "max": 1,
+    "capacity": {
+      "kinds": ["worker", "sandbox"],
+      "cpuMillis": 4000,
+      "memoryMiB": 4096,
+      "diskMiB": 16384,
+      "volumeSlots": 2
+    }
+  }
+}

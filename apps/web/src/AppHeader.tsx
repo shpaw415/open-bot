@@ -1,3 +1,6 @@
+import { isBlockedDashboardRoute } from "@open-bot/nav-dom/routes"
+import { flushSync } from "react-dom"
+import type { DashboardSearchEntry } from "./dashboard-placements"
 import Avatar from "@shpaw415/mui-lite/Avatar"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -18,7 +21,8 @@ import {
 } from "react"
 import { NoticeDialog, noticeIcon } from "./AgentNotices"
 import { questionListLabel, QuestionsDialog, useQuestions } from "./AgentQuestions"
-import { api, ensureDesktopReady, type Me } from "./api"
+import { api, ApiHttpError, ensureDesktopReady, type Me } from "./api"
+import { AppearanceBrand } from "./AppearanceStage"
 import { useBackLayer } from "./back-nav"
 import { useOverlayA11y } from "./dialog-a11y"
 import {
@@ -49,6 +53,7 @@ import {
 } from "./notices"
 import { NativeNoticeToggle, SoundToggleRow } from "./NativeNoticeControls"
 import { openProjectById } from "./open-project"
+import { ThreadDeletionStatus } from "./thread-deletions"
 import { usePluginInbox } from "./plugin-inbox"
 import { HOME_PATH, workspacePath } from "./routes"
 import {
@@ -68,222 +73,130 @@ import { Tip } from "./Tip"
 import { BRAND, NAV, noMatchText, SEARCH, STATES } from "./texts"
 import { formatAgo } from "./time"
 
-// ---- Search data: account-scoped, cached per identity ----------------------
-
-type SearchSession = { id: string; title?: string; updatedAt?: number }
+// Each open panel owns both requests. Fetch independently so a slow desktop
+// cannot hide projects, and only retain the fields the palette can display.
+type SearchSession = { id: string; title?: string; parentID?: string }
 type SearchProject = { id: string; name: string }
+const SESSION_PATH = "/api/opencode/session?passive=1"
 
-type SearchDataState = {
-  sessions: SearchSession[]
-  projects: SearchProject[]
-  canCreateShared: boolean
-  sessionsStatus:
-    | "idle"
-    | "loading"
-    | "ready"
-    | "error"
-    /** Desktop asleep: honest unavailability, no wake happened. */
-    | "unavailable"
-    | "waking"
-  projectsStatus: "idle" | "loading" | "ready" | "error"
-  sessionsError: string
-  projectsError: string
+type SearchSource = {
+  entries: SearchEntry[]
+  canCreateShared?: boolean
+}
+type SourceState =
+  | { status: "loading" | "error" | "waking" | "unavailable" | "wake-error" }
+  | ({ status: "ready" } & SearchSource)
+
+async function readSessions(signal: AbortSignal): Promise<SearchSource> {
+  const rows = await api<SearchSession[]>(SESSION_PATH, {
+    signal,
+    cache: "no-store",
+  })
+  if (!Array.isArray(rows)) throw new Error("invalid sessions")
+  return {
+    entries: searchThreadEntries(
+      rows.filter(
+        (row) =>
+          typeof row?.id === "string" &&
+          row.id &&
+          !row.parentID &&
+          (row.title == null ||
+            (typeof row.title === "string" &&
+              !row.title.startsWith("cron-run:") &&
+              !row.title.startsWith("worker:"))),
+      ),
+    ),
+  }
 }
 
-const emptySearchData: SearchDataState = {
-  sessions: [],
-  projects: [],
-  canCreateShared: false,
-  sessionsStatus: "idle",
-  projectsStatus: "idle",
-  sessionsError: "",
-  projectsError: "",
+async function readProjects(signal: AbortSignal): Promise<SearchSource> {
+  const { projects, canCreateShared } = await api<{
+    projects: SearchProject[]
+    canCreateShared?: boolean
+  }>("/api/projects", { signal, cache: "no-store" })
+  if (!Array.isArray(projects)) throw new Error("invalid projects")
+  return {
+    entries: searchProjectEntries(
+      projects.filter(
+        (row) =>
+          typeof row?.id === "string" && row.id && typeof row.name === "string",
+      ),
+    ),
+    canCreateShared: canCreateShared === true,
+  }
 }
 
-let searchDataCache: {
-  identity: string
-  sessions: SearchSession[]
-  projects: SearchProject[]
-  canCreateShared: boolean
-} | null = null
+const loading: SourceState = { status: "loading" }
 
-function cacheFor(identity: string): SearchDataState {
-  return searchDataCache && searchDataCache.identity === identity
-    ? {
-        ...emptySearchData,
-        sessions: searchDataCache.sessions,
-        projects: searchDataCache.projects,
-        canCreateShared: searchDataCache.canCreateShared,
-        sessionsStatus: "ready",
-        projectsStatus: "ready",
+function useSearchSource(
+  open: boolean,
+  read: (signal: AbortSignal) => Promise<SearchSource>,
+  close: () => void,
+) {
+  const [state, setState] = useState<SourceState>(loading)
+  const active = useRef<AbortController | null>(null)
+
+  const reload = useCallback(
+    async (wake = false) => {
+      active.current?.abort()
+      const stop = new AbortController()
+      active.current = stop
+      let waking = wake
+      try {
+        if (wake) {
+          setState({ status: "waking" })
+          // The desktop boot is shared. A closed panel must not follow up.
+          await ensureDesktopReady()
+          if (stop.signal.aborted) return
+          waking = false
+        }
+        setState(loading)
+        const signal = AbortSignal.any([
+          stop.signal,
+          AbortSignal.timeout(15_000),
+        ])
+        const data = await read(signal)
+        signal.throwIfAborted()
+        setState({ status: "ready", ...data })
+      } catch (error) {
+        if (stop.signal.aborted) return
+        if (
+          error instanceof ApiHttpError &&
+          (error.status === 401 || error.status === 403)
+        )
+          return close()
+        if (waking) {
+          setState({ status: "wake-error" })
+          return
+        }
+        const asleep =
+          read === readSessions &&
+          error instanceof ApiHttpError &&
+          error.status === 503
+        setState({ status: asleep ? "unavailable" : "error" })
       }
-    : { ...emptySearchData }
-}
-
-/**
- * Loads conversations + projects for the header search when the panel
- * actually opens, then stale-while-revalidate on every open. Nothing runs
- * on shell mount: both fetches are user-initiated only, and the
- * conversation source is phase-aware — a sleeping desktop is reported as
- * unavailable instead of being woken by a passive search (the session
- * route starts the desktop server-side).
- */
-function useSearchData(identity: string) {
-  const [state, setState] = useState<SearchDataState>(() => cacheFor(identity))
-  const seqRef = useRef(0)
-  const inflight = useRef(false)
+    },
+    [read, close],
+  )
 
   useEffect(() => {
-    // Account switch: previous user's data must not survive into the panel.
-    if (searchDataCache && searchDataCache.identity !== identity)
-      searchDataCache = null
-    setState(cacheFor(identity))
-    return () => {
-      seqRef.current++
-      inflight.current = false
-    }
-  }, [identity])
-
-  const load = useCallback(() => {
-    if (inflight.current) return
-    inflight.current = true
-    const seq = ++seqRef.current
-    setState((current) => ({
-      ...current,
-      sessionsStatus:
-        current.sessionsStatus === "idle" ||
-        current.sessionsStatus === "unavailable"
-          ? "loading"
-          : current.sessionsStatus === "loading"
-            ? "loading"
-            : current.sessionsStatus,
-      projectsStatus:
-        current.projectsStatus === "idle" ? "loading" : current.projectsStatus,
-    }))
-    // One guaranteed-passive call: the server refuses (503 desktop_asleep)
-    // instead of starting anything, so there is no probe→list race where
-    // the phase changes between two requests.
-    const sessionsPromise = fetch("/api/opencode/session?passive=1")
-      .then((res) => {
-        if (res.status === 503) throw new SearchUnavailableError("asleep")
-        if (!res.ok) throw new Error(`sessions ${res.status}`)
-        return res.json()
-      })
-      .then((list: unknown) =>
-        (Array.isArray(list) ? list : [])
-          .map((item) => item as SearchSession & { parentID?: string })
-          .filter(
-            (item) =>
-              item.id &&
-              !item.parentID &&
-              !item.title?.startsWith("cron-run:") &&
-              !item.title?.startsWith("worker:"),
-          )
-          .map((item) => ({
-            id: item.id,
-            title: item.title,
-            updatedAt: item.updatedAt,
-          })),
-      )
-    const projectsPromise = api<{
-      projects?: SearchProject[]
-      canCreateShared?: boolean
-    }>("/api/projects")
-    void Promise.allSettled([sessionsPromise, projectsPromise]).then(
-      ([sessions, projects]) => {
-        if (seq !== seqRef.current) return
-        inflight.current = false
-        setState((current) => {
-          const asleep =
-            sessions.status === "rejected" &&
-            sessions.reason instanceof SearchUnavailableError
-          const next: SearchDataState = {
-            sessions:
-              sessions.status === "fulfilled"
-                ? sessions.value
-                : current.sessions,
-            projects:
-              projects.status === "fulfilled"
-                ? projects.value.projects ?? []
-                : current.projects,
-            canCreateShared:
-              projects.status === "fulfilled" && !!projects.value.canCreateShared,
-            sessionsStatus:
-              sessions.status === "fulfilled"
-                ? "ready"
-                : asleep
-                  ? "unavailable"
-                  : current.sessions.length
-                    ? "ready"
-                    : "error",
-            projectsStatus:
-              projects.status === "fulfilled"
-                ? "ready"
-                : current.projects.length
-                  ? "ready"
-                  : "error",
-            sessionsError:
-              sessions.status === "fulfilled"
-                ? ""
-                : asleep
-                  ? ""
-                  : String(
-                      (sessions.reason as Error | undefined)?.message ??
-                        sessions.reason ??
-                        "failed",
-                    ),
-            projectsError:
-              projects.status === "fulfilled"
-                ? ""
-                : String(projects.reason ?? "failed"),
-          }
-          if (
-            sessions.status === "fulfilled" &&
-            projects.status === "fulfilled"
-          )
-            searchDataCache = {
-              identity,
-              sessions: next.sessions,
-              projects: next.projects,
-              canCreateShared: next.canCreateShared,
-            }
-          return next
-        })
-      },
-    )
-  }, [identity])
-
-  const wake = useCallback(async () => {
-    if (inflight.current) return
-    inflight.current = true
-    const seq = ++seqRef.current
-    setState((s) => ({ ...s, sessionsStatus: "waking", sessionsError: "" }))
-    try {
-      await ensureDesktopReady()
-    } catch {
-      if (seq !== seqRef.current) return
-      inflight.current = false
-      setState((s) => ({
-        ...s,
-        sessionsStatus: "unavailable",
-        sessionsError: "Impossible de démarrer l’environnement.",
-      }))
+    if (!open) {
+      setState(loading)
       return
     }
-    if (seq !== seqRef.current) return
-    inflight.current = false
-    load()
-  }, [load])
+    void reload()
+    return () => {
+      active.current?.abort()
+      active.current = null
+    }
+  }, [open, reload])
 
-  return { state, load, wake }
+  return { state, reload }
 }
 
-/** Marks a sessions failure as "desktop asleep", not a network problem. */
-class SearchUnavailableError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = "SearchUnavailableError"
-  }
+type SearchDataState = {
+  sessionsStatus: SourceState["status"]
+  projectsStatus: SourceState["status"]
 }
 
 // ---- Notifications ----------------------------------------------------------
@@ -733,7 +646,7 @@ function SearchResults({
   groups: SearchGroup[]
   flat: SearchEntry[]
   activeIndex: number
-  onPickIndex: (index: number) => void
+  onPickIndex: (index: number, event: Event) => void
   onHoverIndex: (index: number) => void
   data: SearchDataState
   onRetry: () => void
@@ -775,10 +688,11 @@ function SearchResults({
                 type="button"
                 id={`${listboxId}-opt-${index}`}
                 role="option"
+                data-ob-ui-protected={entry.path && isBlockedDashboardRoute(entry.path) ? "true" : undefined}
                 aria-selected={active}
                 className={`ob-search-row${active ? " ob-search-active" : ""}`}
                 onMouseEnter={() => onHoverIndex(index)}
-                onClick={() => onPickIndex(index)}
+                onClick={event => onPickIndex(index, event.nativeEvent)}
               >
                 <span className="ob-search-row-icon" aria-hidden>
                   {searchEntryIcon(entry)}
@@ -808,7 +722,7 @@ function SearchResults({
           Démarrage de l’environnement…
         </Typography>
       ) : null}
-      {data.sessionsStatus === "unavailable" ? (
+      {data.sessionsStatus === "unavailable" || data.sessionsStatus === "wake-error" ? (
         <Stack
           spacing={0.5}
           sx={{
@@ -819,15 +733,15 @@ function SearchResults({
           }}
         >
           <Typography variant="caption" color="textSecondary">
-            {data.sessionsError ? (
-              <span role="alert">{data.sessionsError}</span>
+            {data.sessionsStatus === "wake-error" ? (
+              <span role="alert">Impossible de démarrer l’environnement.</span>
             ) : (
               SEARCH.conversationsAsleep
             )}
           </Typography>
           <Box>
             <Button size="small" variant="outlined" onClick={onWake}>
-              {data.sessionsError ? STATES.retry : SEARCH.wake}
+              {data.sessionsStatus === "wake-error" ? STATES.retry : SEARCH.wake}
             </Button>
           </Box>
         </Stack>
@@ -859,21 +773,6 @@ function SearchResults({
   )
 }
 
-function useSearchEntries(
-  me: Me,
-  appTabs: { key: string; title: string; pluginName: string }[],
-  data: SearchDataState,
-  commands?: SearchEntry[],
-): SearchEntry[] {
-  return useMemo(() => {
-    const nav = searchNavEntries(me.role, data.canCreateShared)
-    const apps = searchAppEntries(appTabs)
-    const threads = searchThreadEntries(data.sessions)
-    const projects = searchProjectEntries(data.projects)
-    return [...nav, ...(commands ?? []), ...apps, ...threads, ...projects]
-  }, [me.role, commands, appTabs, data.sessions, data.projects, data.canCreateShared])
-}
-
 /**
  * The header search: real destinations, apps, conversations and projects.
  * Scope is stated in the placeholder/help — no message-content search
@@ -883,76 +782,97 @@ function SearchControl({
   me,
   appTabs,
   commands,
-  data,
-  onRetry,
-  onWake: wake,
   onOpenThread,
   onNewThread,
   go,
   mobile,
-  open: forcedOpen,
-  onOpenChange,
-  triggerRef,
 }: {
   me: Me
   appTabs: { key: string; title: string; pluginName: string }[]
   commands?: SearchEntry[]
-  data: SearchDataState
-  onRetry: () => void
-  onWake: () => void
   onOpenThread: (sessionId: string) => void
   onNewThread: () => void
   go: (path: string) => void
   mobile: boolean
-  /** Mobile: the shell owns the sheet state (button / Ctrl+K). */
-  open?: boolean
-  onOpenChange?: (open: boolean) => void
-  triggerRef?: React.RefObject<HTMLElement | null>
 }) {
   const [query, setQuery] = useState("")
   const [open, setOpen] = useState(false)
-  const [activeIndex, setActiveIndex] = useState(-1)
+  const [activeId, setActiveId] = useState<string | undefined>()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const sheetRef = useRef<HTMLDivElement | null>(null)
-  const isOpen = mobile ? Boolean(forcedOpen) : open
-
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const close = useCallback(() => {
     setOpen(false)
-    onOpenChange?.(false)
-    triggerRef?.current?.focus?.()
-  }, [onOpenChange, triggerRef])
+    setQuery("")
+    setActiveId(undefined)
+    triggerRef.current?.focus()
+  }, [])
 
-  useOverlayA11y(mobile && isOpen, close, sheetRef)
+  const sessions = useSearchSource(open, readSessions, close)
+  const projects = useSearchSource(open, readProjects, close)
+  const data = {
+    sessionsStatus: sessions.state.status,
+    projectsStatus: projects.state.status,
+  }
+  const onRetry = () => {
+    if (data.sessionsStatus === "error") void sessions.reload()
+    if (data.projectsStatus === "error") void projects.reload()
+  }
+  const wake = () => void sessions.reload(true)
+
+  useOverlayA11y(mobile && open, close, sheetRef)
 
   useEffect(() => {
-    if (isOpen) {
-      // Opening the panel is the user action that justifies the data load —
-      // the shell never preloads it on mount (a sleeping desktop must not
-      // be woken by a passive search).
-      onRetry()
-      const timer = window.setTimeout(() => inputRef.current?.focus(), 0)
-      return () => window.clearTimeout(timer)
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault()
+        setOpen(true)
+        inputRef.current?.focus()
+      }
     }
-    setQuery("")
-    setActiveIndex(-1)
-  }, [isOpen, onRetry])
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [])
 
-  const entries = useSearchEntries(me, appTabs, data, commands)
-  // Search off the critical path: the input stays live, runSearch recomputes
-  // at a lower priority so a large entry set can never block typing.
-  const deferredQuery = useDeferredValue(query)
-  const trimmed = deferredQuery.trim()
-  const groups = useMemo(
-    () =>
-      trimmed ? runSearch(trimmed, entries) : initialSearchResults(entries),
-    [trimmed, entries],
+  const canCreateShared =
+    projects.state.status === "ready" && projects.state.canCreateShared
+  const nav = useMemo(
+    () => searchNavEntries(me.role, canCreateShared),
+    [me.role, canCreateShared],
   )
+  const trimmed = useDeferredValue(query).trim()
+  const groups = useMemo(() => {
+    if (!open) return []
+    if (!trimmed) return initialSearchResults(nav)
+    return runSearch(trimmed, [
+      ...nav,
+      ...(commands ?? []),
+      ...searchAppEntries(appTabs),
+      ...(sessions.state.status === "ready" ? sessions.state.entries : []),
+      ...(projects.state.status === "ready" ? projects.state.entries : []),
+    ])
+  }, [open, trimmed, nav, commands, appTabs, sessions.state, projects.state])
   const flat = useMemo(() => flattenSearchGroups(groups), [groups])
 
+  // A newly arrived group can shift the highlighted result. Never select a
+  // different command just because it inherited the previous row number.
+  const activeIndex = activeId
+    ? flat.findIndex((entry) => entry.id === activeId)
+    : -1
+  const setActiveIndex = (index: number) => setActiveId(flat[index]?.id)
+  const selected = activeId ? activeIndex : 0
+  const destination = flat[selected]?.path
+  const protectedResult = !!destination && isBlockedDashboardRoute(destination)
+
   const pick = useCallback(
-    (index: number) => {
-      const entry = flat[index]
+    (index: number, event: Event) => {
+      if (query.trim() !== trimmed) return
+      const entry = flat[index] as DashboardSearchEntry | undefined
       if (!entry) return
+      if (entry.activate) {
+        flushSync(close)
+        return entry.activate(event)
+      }
       close()
       if (entry.run) return entry.run()
       if (entry.newThread) {
@@ -966,61 +886,101 @@ function SearchControl({
         openProjectById(entry.projectId)
       } else if (entry.path) go(entry.path)
     },
-    [flat, close, go, onOpenThread, onNewThread],
+    [flat, close, go, onOpenThread, onNewThread, query, trimmed],
   )
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    if (!open || event.nativeEvent.isComposing) return
     if (event.key === "ArrowDown") {
       event.preventDefault()
-      setActiveIndex((index) => moveSearchSelection(index, 1, flat.length))
+      setActiveIndex(moveSearchSelection(activeIndex, 1, flat.length))
     } else if (event.key === "ArrowUp") {
       event.preventDefault()
-      setActiveIndex((index) => moveSearchSelection(index, -1, flat.length))
+      setActiveIndex(moveSearchSelection(activeIndex, -1, flat.length))
     } else if (event.key === "Enter") {
       event.preventDefault()
-      pick(activeIndex >= 0 ? activeIndex : 0)
+      if (!protectedResult || event.isTrusted) pick(selected, event.nativeEvent)
     } else if (event.key === "Escape") {
-      if (!isOpen) return
       event.preventDefault()
       event.stopPropagation()
-      if (!mobile && trimmed) {
+      if (!mobile && query) {
         // First Escape clears the query; the field stays open.
         setQuery("")
-        setActiveIndex(-1)
+        setActiveId(undefined)
       } else {
         close()
       }
     }
   }
 
-  const searchInput = (ariaExpanded: boolean) => (
-    <label className="ob-search-box ob-search-box-grow">
+  const searchInput = (
+    <label
+      className={mobile ? "ob-search-box ob-search-box-grow" : "ob-search-box"}
+    >
       <SearchIcon width={16} height={16} />
       <input
         ref={inputRef}
+        data-ob-ui-protected={protectedResult ? "true" : undefined}
         autoComplete="off"
         value={query}
         onChange={(event) => {
           setQuery(event.currentTarget.value)
-          setActiveIndex(-1)
+          setActiveId(undefined)
           if (!mobile) setOpen(true)
         }}
-        onFocus={() => {
-          if (!mobile) setOpen(true)
-        }}
+        onFocus={() => setOpen(true)}
+        onClick={() => setOpen(true)}
         onKeyDown={onKeyDown}
         placeholder={mobile ? SEARCH.placeholderMobile : SEARCH.placeholder}
         aria-label={SEARCH.ariaLabel}
         aria-controls={SEARCH_RESULTS_ID}
         aria-activedescendant={
-          activeIndex >= 0
+          open && activeIndex >= 0
             ? `${SEARCH_RESULTS_ID}-opt-${activeIndex}`
             : undefined
         }
         role="combobox"
-        aria-expanded={ariaExpanded}
+        aria-expanded={open}
       />
+      {!mobile && query ? (
+        <button
+          type="button"
+          className="ob-search-clear"
+          aria-label={SEARCH.clear}
+          onClick={() => {
+            setQuery("")
+            setActiveId(undefined)
+            inputRef.current?.focus()
+          }}
+        >
+          <CloseIcon width={13} height={13} />
+        </button>
+      ) : null}
     </label>
+  )
+
+  const results = (
+    <>
+      <SearchResults
+        groups={groups}
+        flat={flat}
+        activeIndex={activeIndex}
+        onPickIndex={pick}
+        onHoverIndex={setActiveIndex}
+        data={data}
+        onRetry={onRetry}
+        onWake={wake}
+        query={query}
+        listboxId={SEARCH_RESULTS_ID}
+      />
+      <Typography
+        variant="caption"
+        color="textSecondary"
+        sx={{ px: 2, py: 1, display: "block" }}
+      >
+        {SEARCH.scope}
+      </Typography>
+    </>
   )
 
   if (mobile) {
@@ -1028,17 +988,17 @@ function SearchControl({
       <>
         <Tip title="Recherche">
           <IconButton
-            ref={triggerRef as React.RefObject<HTMLButtonElement | null>}
+            ref={triggerRef}
             size="medium"
             aria-label="Recherche"
             aria-haspopup="dialog"
-            aria-expanded={Boolean(forcedOpen)}
-            onClick={() => onOpenChange?.(true)}
+            aria-expanded={open}
+            onClick={() => setOpen(true)}
           >
             <SearchIcon width={20} height={20} />
           </IconButton>
         </Tip>
-        {forcedOpen ? (
+        {open ? (
           <Box
             ref={sheetRef}
             tabIndex={-1}
@@ -1053,7 +1013,7 @@ function SearchControl({
               alignItems="center"
               className="ob-search-sheet-bar"
             >
-              {searchInput(true)}
+              {searchInput}
               <IconButton
                 size="small"
                 aria-label="Fermer la recherche"
@@ -1062,27 +1022,7 @@ function SearchControl({
                 <CloseIcon width={18} height={18} />
               </IconButton>
             </Stack>
-            <Box className="ob-search-sheet-body">
-              <SearchResults
-                groups={groups}
-                flat={flat}
-                activeIndex={activeIndex}
-                onPickIndex={pick}
-                onHoverIndex={setActiveIndex}
-                data={data}
-                onRetry={onRetry}
-                onWake={wake}
-                query={query}
-                listboxId={SEARCH_RESULTS_ID}
-              />
-              <Typography
-                variant="caption"
-                color="textSecondary"
-                sx={{ px: 2, py: 1, display: "block" }}
-              >
-                {SEARCH.scope}
-              </Typography>
-            </Box>
+            <Box className="ob-search-sheet-body">{results}</Box>
           </Box>
         ) : null}
       </>
@@ -1090,73 +1030,12 @@ function SearchControl({
   }
 
   return (
-    <ClickAwayListener
-      onClickAway={() => {
-        setOpen(false)
-        setActiveIndex(-1)
-      }}
-    >
+    <ClickAwayListener onClickAway={close}>
       <Box className="ob-search-root">
-        <label className="ob-search-box">
-          <SearchIcon width={16} height={16} />
-          <input
-            ref={inputRef}
-            autoComplete="off"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.currentTarget.value)
-              setActiveIndex(-1)
-              setOpen(true)
-            }}
-            onFocus={() => setOpen(true)}
-            onKeyDown={onKeyDown}
-            placeholder={SEARCH.placeholder}
-            aria-label={SEARCH.ariaLabel}
-            aria-controls={SEARCH_RESULTS_ID}
-            aria-activedescendant={
-              open && activeIndex >= 0
-                ? `${SEARCH_RESULTS_ID}-opt-${activeIndex}`
-                : undefined
-            }
-            role="combobox"
-            aria-expanded={open}
-          />
-          {query ? (
-            <button
-              type="button"
-              className="ob-search-clear"
-              aria-label={SEARCH.clear}
-              onClick={() => {
-                setQuery("")
-                setActiveIndex(-1)
-                inputRef.current?.focus()
-              }}
-            >
-              <CloseIcon width={13} height={13} />
-            </button>
-          ) : null}
-        </label>
+        {searchInput}
         {open ? (
           <Paper elevation={8} className="ob-search-pop">
-            <SearchResults
-              groups={groups}
-              flat={flat}
-              activeIndex={activeIndex}
-              onPickIndex={pick}
-              onHoverIndex={setActiveIndex}
-              data={data}
-              onRetry={onRetry}
-              onWake={wake}
-              query={query}
-              listboxId={SEARCH_RESULTS_ID}
-            />
-            <Typography
-              variant="caption"
-              color="textSecondary"
-              sx={{ px: 2, py: 1, display: "block" }}
-            >
-              {SEARCH.scope}
-            </Typography>
+            {results}
           </Paper>
         ) : null}
       </Box>
@@ -1170,6 +1049,7 @@ export type AppHeaderProps = {
   me: Me
   mobile: boolean
   pageContext: string
+  pageActions?: React.ReactNode
   themeMode: "dark" | "light"
   onToggleTheme: () => void
   /** Mobile: open the nav drawer. Desktop: toggle the collapsed rail. */
@@ -1193,6 +1073,7 @@ export function AppHeader({
   me,
   mobile,
   pageContext,
+  pageActions,
   themeMode,
   onToggleTheme,
   onToggleNav,
@@ -1207,10 +1088,7 @@ export function AppHeader({
   splitOpen,
   onToggleSplit,
 }: AppHeaderProps) {
-  const { state: data, load, wake } = useSearchData(me.id)
-  const [searchOpen, setSearchOpen] = useState(false)
   const [localNotice, setLocalNotice] = useState<NoticeItem | null>(null)
-  const searchTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
     if (!me.id) return
@@ -1233,22 +1111,6 @@ export function AppHeader({
     },
     [onOpenNotice, onOpenThread],
   )
-
-  // Ctrl/Cmd+K opens search from anywhere in the shell.
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault()
-        if (mobile) setSearchOpen(true)
-        else
-          document
-            .querySelector<HTMLInputElement>(".ob-search-box input")
-            ?.focus()
-      }
-    }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [mobile])
 
   const themeLabel =
     themeMode === "dark" ? "Passer en mode clair" : "Passer en mode sombre"
@@ -1297,8 +1159,7 @@ export function AppHeader({
               go(HOME_PATH)
             }}
           >
-            <img src="/logo-mark.png" alt="" width={30} height={30} />
-            <span className="ob-header-name">open-bot</span>
+            <AppearanceBrand />
           </a>
           {pageContext ? (
             <Typography
@@ -1332,8 +1193,10 @@ export function AppHeader({
             </Tip>
           ) : null}
         </Box>
+        <ThreadDeletionStatus fr={me.language !== "en"} />
         {/* Required order, left to right: Profile · Theme · Notifications · Search. */}
         <Box className="ob-header-right">
+          {pageActions}
           <ProfileButton me={me} go={go} onLogout={onLogout} />
           <Tip title={themeLabel} placement="bottom">
             <IconButton
@@ -1355,19 +1218,14 @@ export function AppHeader({
             onSettings={() => go("/config/notifications")}
           />
           <SearchControl
+            key={`${me.id}:${me.role}`}
             me={me}
             appTabs={appTabs}
             commands={commands}
-            data={data}
-            onRetry={load}
-            onWake={wake}
             onOpenThread={onOpenThread}
             onNewThread={onNewThread}
             go={go}
             mobile={mobile}
-            open={searchOpen}
-            onOpenChange={setSearchOpen}
-            triggerRef={searchTriggerRef}
           />
         </Box>
       </header>

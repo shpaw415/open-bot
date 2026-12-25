@@ -1,18 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { Question } from "./AgentQuestions"
+import { useOverlayA11y } from "./dialog-a11y"
 import { LockIcon } from "./icons"
 import "./secure-sign-in.css"
 
 type Result = {
   state: string
   error?: string
+  loginPath?: string
+  fields?: "username" | "credentials"
+  recipient?: string
+  identifier?: "email" | "phone" | "username" | "email_or_phone"
   revision?: string
   image?: string
   saved?: boolean
   canSave?: boolean
   submitted?: boolean
+  siteError?: string
+  watching?: boolean
+  hint?: string
+  canBack?: boolean
   sites?: { origin: string; revision: string }[]
-  sessions?: { origin: string; id: string; expires: number }[]
+  sessions?: {
+    origin: string
+    id: string
+    expires: number
+    resumed?: boolean
+  }[]
 }
 const messages: Record<string, string> = {
   forbidden: "Ouvrez le tableau de bord dans une fenêtre sécurisée.",
@@ -21,14 +35,6 @@ const messages: Record<string, string> = {
   offline: "Réponse perdue. Vérifiez l’état avant de poursuivre.",
   otherDevice: "Continuez sur l’appareil où vous avez ouvert Chrome.",
   stale: "La demande a changé. Vérifiez son état.",
-  invalid: "Vérifiez les champs et le chemin du site.",
-  unknown:
-    "Page indisponible ou changement de site. Actualisez pour vérifier, sans renvoyer le mot de passe.",
-  refused:
-    "Formulaire non reconnu. Choisissez la page de connexion sur l’image ou utilisez la prise en main manuelle.",
-  blocked:
-    "La page demande encore une connexion. Vérifiez le compte et le chemin.",
-  busy: "Une session est déjà ouverte. Fermez-la dans les clés du coffre ou attendez son expiration.",
   limited: "Trop de tentatives. Attendez 15 minutes.",
 }
 async function request(
@@ -60,71 +66,261 @@ async function request(
   return { state: "offline" }
 }
 
+// Keep simultaneous cards in chat and Request Center aligned without persisting owner data.
+const updates = new Set<(id: string, action: string, result?: Result) => void>()
+const inflight = new Map<string, { action: string }>()
+const accessUpdates = new Set<() => void>()
+const clock = (seconds: number) =>
+  Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
+
 export function WebsiteLogin({
   item,
   answered,
+  en = false,
 }: {
   item: Question
   answered: (id: string, receipt?: string) => void
+  en?: boolean
 }) {
+  const t = (fr: string, english: string) => (en ? english : fr)
   const [result, setResult] = useState<Result>({ state: "loading" })
-  const [busy, setBusy] = useState(false)
-  const [replace, setReplace] = useState(false)
-  const [save, setSave] = useState(false)
+  const [busy, setBusy] = useState("")
   const [now, setNow] = useState(Date.now)
-  const username = useRef<HTMLInputElement>(null)
-  const password = useRef<HTMLInputElement>(null)
-  const code = useRef<HTMLInputElement>(null)
-  const sequence = useRef(0)
+  const sending = useRef(false)
   const done = useRef(answered)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const interacted = useRef(false)
+  const [cursor, setCursor] = useState<{ x: number; y: number }>()
+  const [expanded, setExpanded] = useState(false)
+  const closeView = useCallback(() => {
+    dialog.current?.close()
+    setExpanded(false)
+  }, [])
+  const [otherAccount, setOtherAccount] = useState(false)
+  // A rejected saved login always starts with a blank form. Choose it again
+  // explicitly for this revision only, even after a reload or lost reply.
+  const [savedRetry, setSavedRetry] = useState<string>()
+  const [zoom, setZoom] = useState(false)
   done.current = answered
+  const { state, revision, saved, image } = result
+  const left = Math.max(0, Math.ceil((item.expiresAt - now) / 1000))
+  const live = left > 0
+  useOverlayA11y(expanded && live, closeView, dialog)
   const send = useCallback(
     async (
       action: string,
       revision?: string,
       data?: Record<string, unknown>,
     ) => {
-      const seq = ++sequence.current
-      setBusy(true)
+      if (sending.current && action !== "cancel") return
+      if (!["observe", "status"].includes(action)) interacted.current = true
+      if (inflight.has(item.id) && action !== "cancel") return
+      const op = { action }
+      inflight.set(item.id, op)
+      for (const receive of updates) receive(item.id, action)
       const next = await request(item.id, { action, revision, ...data })
-      if (seq !== sequence.current) return
-      setBusy(false)
-      if (["shared", "cancelled", "gone"].includes(next.state)) {
+      if (inflight.get(item.id) !== op) return
+      inflight.delete(item.id)
+      for (const receive of updates) receive(item.id, action, next)
+      if (["cancelled", "shared", "gone"].includes(next.state)) {
+        for (const sync of accessUpdates) sync()
         done.current(
           item.id,
           next.state === "shared"
-            ? "Session Chrome autorisée. Pour l’arrêter, ouvrez les clés du coffre."
-            : "Demande terminée.",
+            ? en
+              ? "Access granted. You can stop it in the conversation."
+              : "Accès autorisé. Vous pouvez l’arrêter dans la conversation."
+            : undefined,
         )
         return
       }
-      setResult(next)
     },
-    [item.id],
+    [item.id, en],
   )
   useEffect(() => {
-    void send("status")
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => {
-      clearInterval(timer)
-      sequence.current++
+    const sync = () => {
+      if (!document.hidden) void send("status")
     }
-  }, [send])
-  const { state, revision, saved, submitted, image } = result
-  const useSaved = saved && !replace
-  const left = Math.max(0, Math.ceil((item.expiresAt - now) / 1000))
+    const receive = (id: string, action: string, next?: Result) => {
+      if (id !== item.id) return
+      sending.current = !next
+      setBusy(next ? "" : action)
+      if (next) setResult(next)
+    }
+    updates.add(receive)
+    const current = inflight.get(item.id)
+    if (current) receive(item.id, current.action)
+    else sync()
+    const tick = setInterval(() => setNow(Date.now()), 1000)
+    document.addEventListener("visibilitychange", sync)
+    return () => {
+      sending.current = false
+      clearInterval(tick)
+      document.removeEventListener("visibilitychange", sync)
+      updates.delete(receive)
+    }
+  }, [send, item.id])
+  useEffect(() => {
+    if (busy || !live || document.hidden) return
+    const { state, revision } = result
+    const observe =
+      state === "device" || state === "checking" || result.watching
+    const recover = ["busy", "stale", "offline", "loading"].includes(state)
+    if (!observe && !recover) return
+    const timer = setTimeout(
+      () => {
+        if (!document.hidden)
+          void send(observe ? "observe" : "status", revision)
+      },
+      state === "device" ? 2500 : state === "offline" ? 3000 : 850,
+    )
+    return () => clearTimeout(timer)
+  }, [result, busy, send, live])
+  useEffect(() => {
+    const view = dialog.current
+    if (state !== "inspect") closeView()
+    const foreground =
+      heading.current &&
+      !heading.current.closest("[aria-hidden=true],[inert]") &&
+      (!document.querySelector("[role=dialog]") ||
+        heading.current.closest("[role=dialog]"))
+    if (interacted.current && foreground && !document.hidden) {
+      if (state === "inspect" && view && !view.open) {
+        setExpanded(true)
+        view.showModal()
+      } else if (!document.querySelector("dialog[open]"))
+        heading.current?.focus({ preventScroll: true })
+    }
+    setCursor(undefined)
+    setZoom(false)
+  }, [state, closeView])
   const run = (action: string, data?: Record<string, unknown>) =>
     void send(action, revision, data)
-  function login(action: string) {
-    if (useSaved) return run(action, { saved: true })
-    if (!username.current?.reportValidity()) return
-    if (action === "username")
-      return run(action, { username: username.current.value.trim() })
-    if (!password.current?.reportValidity()) return
-    const value = password.current.value
-    password.current.value = ""
-    run(action, { username: username.current.value.trim(), password: value })
+  const inspect = state === "inspect"
+  const review = state === "review"
+  const retry = state === "rejected"
+  const entry = state === "ready" || retry
+  const firstLogin =
+    entry && (!saved || (retry ? savedRetry !== revision : otherAccount))
+  const selectAccount = (manual: boolean) => {
+    interacted.current = true
+    if (retry) setSavedRetry(manual ? undefined : revision)
+    else setOtherAccount(manual)
   }
+  const form = ["username", "password", "credentials", "code"].includes(state)
+  useEffect(() => {
+    if (!(form || firstLogin) || !interacted.current || busy || document.hidden)
+      return
+    const article = heading.current?.closest("article")
+    if (article && !article.closest("[inert],[aria-hidden=true]"))
+      article
+        .querySelector<HTMLInputElement>("form input:not([type=checkbox])")
+        ?.focus({ preventScroll: true })
+  }, [form, firstLogin, busy])
+  const stage = entry ? result.fields : state
+  const identifier =
+    result.identifier === "email"
+      ? t("Courriel", "Email")
+      : result.identifier === "phone"
+        ? t("Téléphone", "Phone")
+        : result.identifier === "email_or_phone"
+          ? t("Courriel ou téléphone", "Email or phone")
+          : t("Courriel ou identifiant", "Email or username")
+  const progress = review
+    ? t("Vérifier le compte", "Review account")
+    : stage === "code" || stage === "device"
+      ? t("Vérification", "Verification")
+      : t("Connexion", "Sign in")
+  const titles: Record<string, string> = {
+    ready: firstLogin
+      ? stage === "username"
+        ? t("Entrez votre identifiant", "Enter your username")
+        : t("Entrez vos identifiants", "Enter your credentials")
+      : t("Connexion au site", "Sign in to this site"),
+    username: t("Entrez votre identifiant", "Enter your username"),
+    password: t("Entrez votre mot de passe", "Enter your password"),
+    credentials: t("Entrez vos identifiants", "Enter your credentials"),
+    code: t("Entrez le code de vérification", "Enter the verification code"),
+    device: t("Confirmez sur votre appareil", "Approve on your device"),
+    review: t(
+      "Connexion réussie. Est-ce le bon compte ?",
+      "Signed in. Is this the right account?",
+    ),
+    inspect: t("Vérifiez le site en privé", "Check the site privately"),
+    rejected: t(
+      "Connexion non confirmée. Réessayez.",
+      "Sign-in couldn’t be confirmed. Try again.",
+    ),
+    unsupported: t("Connexion non prise en charge", "Unsupported sign-in"),
+    interrupted: t("Connexion interrompue", "Sign-in interrupted"),
+    otherDevice: t(
+      "Continuez sur l’appareil d’origine.",
+      "Continue on the original device.",
+    ),
+    forbidden: t(
+      "Ouvrez le tableau de bord sécurisé.",
+      "Open the secure dashboard.",
+    ),
+    offline: t("Rétablissement de la connexion…", "Reconnecting…"),
+    checking: t("Vérification de la connexion…", "Checking sign-in…"),
+  }
+  const errors: Record<string, string> = {
+    limited: t(
+      "Trop de tentatives. Attendez 15 minutes.",
+      "Too many attempts. Wait 15 minutes.",
+    ),
+    occupied: t(
+      "Fermez la session déjà ouverte dans le coffre.",
+      "Close the existing session in the vault.",
+    ),
+    changed: t(
+      "La page a changé. Vérifiez à nouveau le compte.",
+      "The page changed. Review the account again.",
+    ),
+    invalid: t("Vérifiez les champs.", "Check your entries."),
+    refused: t(
+      "Choisissez un lien ou un bouton du site.",
+      "Choose a link or button on the page.",
+    ),
+    codePending: t(
+      "Le site affiche toujours le champ du code.",
+      "The site still shows the code field.",
+    ),
+  }
+  const primary = (
+    label: string,
+    action: string,
+    data?: Record<string, unknown>,
+  ) => (
+    <button type="submit" onClick={() => run(action, data)}>
+      {label}
+    </button>
+  )
+  const guide = !result.submitted
+    ? t(
+        "Ouvrez la page de connexion du site. Saisissez vos identifiants uniquement dans le formulaire privé du tableau de bord.",
+        "Open the site’s sign-in page. Enter your credentials only in the dashboard’s private form.",
+      )
+    : t(
+        "Ouvrez le menu du compte puis le profil pour vérifier votre identité. Si vous avez un doute, annulez.",
+        "Open the account menu and your profile to check your identity. Cancel if unsure.",
+      )
+  const address = (
+    <bdi dir="ltr">
+      {item.spec.signIn?.origin}
+      {entry && <span>{result.loginPath}</span>}
+    </bdi>
+  )
+  const cancel = (
+    <button
+      type="button"
+      disabled={busy === "cancel"}
+      onClick={() => run("cancel")}
+    >
+      {t("Annuler la demande", "Cancel request")}
+    </button>
+  )
   return (
     <article
       className="ob-question ob-private ob-web-login"
@@ -133,250 +329,542 @@ export function WebsiteLogin({
       <div className="ob-private-top">
         <span>
           <LockIcon width={17} height={17} />
-          Chrome privé
+          {t("Chrome privé", "Private Chrome")}
         </span>
-        <time>
-          {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}
-        </time>
+        <span>{progress}</span>
+        <time>{clock(left)}</time>
       </div>
-      <h3 dir="ltr">{item.spec.signIn?.origin}</h3>
-      <div className="ob-private-scope">
-        Vérifiez l’adresse avant de continuer. Cette fenêtre vous est réservée.
-        Après votre accord, l’agent pourra lire et modifier le compte depuis ce
-        navigateur jusqu’à expiration, pour « {item.label} ».
+      <div>
+        <h3>{address}</h3>
+        {result.recipient && result.recipient !== item.spec.signIn?.origin && (
+          <p>
+            {t("Connexion sur", "Sign in at")}{" "}
+            <bdi dir="ltr">{result.recipient}</bdi>
+          </p>
+        )}
+        <small>{item.label}</small>
       </div>
       {!left ? (
-        <p role="alert">Cette demande a expiré.</p>
+        <p role="alert">
+          {t("Cette demande a expiré.", "This request expired.")}
+        </p>
       ) : (
         <>
-          {messages[result.error ?? state] && (
-            <p className="ob-private-error" role="alert">
-              {messages[result.error ?? state]}
+          <h3 ref={heading} tabIndex={-1} aria-live="polite">
+            {busy && !["scroll", "click", "status", "observe"].includes(busy)
+              ? t("Connexion en cours…", "Working…")
+              : (titles[state] ?? t("Chargement…", "Loading…"))}
+          </h3>
+          {result.siteError && (
+            <p role="alert" className="ob-private-error">
+              <strong>{t("Message du site", "Message from the site")}</strong>
+              <br />
+              <bdi>{result.siteError}</bdi>
             </p>
           )}
-          {busy && <output>Connexion en cours…</output>}
-          <fieldset disabled={busy}>
-            {state === "ready" && (
+          {result.error && (
+            <p role="alert" className="ob-private-error">
+              {errors[result.error]}
+            </p>
+          )}
+          <fieldset disabled={!!busy}>
+            {entry && (
+              <>
+                <p>
+                  {t(
+                    "L’agent attend. Vous vérifierez le compte avant de lui donner accès.",
+                    "The agent is waiting. You’ll check the account before granting access.",
+                  )}
+                </p>
+                {!firstLogin ? (
+                  <>
+                    <div className="ob-private-scope">
+                      {t("Compte enregistré", "Saved account")} · {result.hint}
+                    </div>
+                    {primary(
+                      t(
+                        "Se connecter avec ce compte",
+                        "Sign in with saved account",
+                      ),
+                      "open",
+                      { saved: true },
+                    )}
+                    <button type="button" onClick={() => selectAccount(true)}>
+                      {t("Utiliser un autre compte", "Use another account")}
+                    </button>
+                  </>
+                ) : (
+                  !saved && (
+                    <strong>
+                      {t(
+                        "Aucun compte enregistré pour ce site.",
+                        "No saved login for this site.",
+                      )}
+                    </strong>
+                  )
+                )}
+              </>
+            )}
+            {entry && !result.fields && (
+              <p role="alert">
+                {t(
+                  "Rechargez le tableau de bord pour continuer.",
+                  "Reload the dashboard to continue.",
+                )}
+              </p>
+            )}
+            {((firstLogin && result.fields) || form) && (
               <form
+                key={state + revision}
+                autoComplete="off"
                 onSubmit={(e) => {
                   e.preventDefault()
-                  run("open", {
-                    path: new FormData(e.currentTarget).get("path"),
-                  })
+                  if (sending.current) return
+                  const data = Object.fromEntries(new FormData(e.currentTarget))
+                  e.currentTarget.reset()
+                  run(
+                    stage === "code"
+                      ? "code"
+                      : stage === "username"
+                        ? "username"
+                        : "login",
+                    data,
+                  )
                 }}
               >
-                <label>
-                  Chemin de connexion sur le site
-                  <input
-                    name="path"
-                    required
-                    defaultValue="/"
-                    placeholder="/login"
-                    autoComplete="off"
-                  />
-                </label>
-                <button type="submit">Ouvrir Chrome privé</button>
+                <small>
+                  {firstLogin
+                    ? t(
+                        "L’agent ne voit pas vos identifiants. Vous pourrez choisir de les enregistrer après la connexion.",
+                        "The agent cannot see your credentials. You can choose to save them after sign-in.",
+                      )
+                    : t(
+                        "Ces informations restent privées. L’agent attend.",
+                        "Your details stay private. The agent is waiting.",
+                      )}
+                </small>
+                {(stage === "credentials" || stage === "username") && (
+                  <label>
+                    {identifier}
+                    <input
+                      name="username"
+                      autoComplete="off"
+                      spellCheck={false}
+                      required
+                      maxLength={254}
+                    />
+                  </label>
+                )}
+                {(stage === "credentials" || stage === "password") && (
+                  <label>
+                    {t("Mot de passe", "Password")}
+                    <input
+                      name="password"
+                      type="password"
+                      autoComplete="off"
+                      required
+                      maxLength={1024}
+                    />
+                  </label>
+                )}
+                {state === "code" && (
+                  <label>
+                    {t("Code de vérification", "Verification code")}
+                    <input
+                      name="code"
+                      autoComplete="one-time-code"
+                      type="password"
+                      required
+                      minLength={4}
+                      maxLength={16}
+                    />
+                  </label>
+                )}
+                <button type="submit">
+                  {stage === "username"
+                    ? t("Continuer", "Continue")
+                    : retry
+                      ? t("Réessayer", "Try again")
+                      : firstLogin
+                        ? t("Se connecter en privé", "Sign in privately")
+                        : state === "code"
+                          ? t("Vérifier le code", "Verify code")
+                          : state === "username"
+                            ? t("Continuer", "Continue")
+                            : t("Se connecter", "Sign in")}
+                </button>
               </form>
             )}
-            {image && (
-              <button
-                className="ob-web-image"
-                type="button"
-                disabled={state === "review"}
-                onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect()
-                  if (e.detail)
-                    run("click", {
-                      x: Math.floor(
-                        ((e.clientX - rect.left) * 960) / rect.width,
-                      ),
-                      y: Math.floor(
-                        ((e.clientY - rect.top) * 720) / rect.height,
-                      ),
-                    })
-                }}
-              >
-                <img
-                  alt="Page du site dans Chrome privé"
-                  src={`data:image/jpeg;base64,${image}`}
-                />
-              </button>
-            )}
-            {state === "private" && (
+            {firstLogin && (
               <>
-                <small>
-                  Cliquez sur l’image pour naviguer. Pour une confirmation par
-                  application ou courriel, approuvez puis actualisez.
-                </small>
-                <div>
-                  <button type="button" onClick={() => run("read")}>
-                    Actualiser
+                {saved && (
+                  <button type="button" onClick={() => selectAccount(false)}>
+                    {t("Revenir au compte enregistré", "Back to saved account")}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => run("scroll", { dy: -480 })}
-                  >
-                    ↑ Haut
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => run("scroll", { dy: 480 })}
-                  >
-                    ↓ Bas
-                  </button>
-                </div>
-                {!submitted ? (
-                  <form
-                    autoComplete="off"
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      login("login")
-                    }}
-                  >
-                    {useSaved ? (
-                      <strong>
-                        Un identifiant est enregistré pour cette adresse.
-                      </strong>
-                    ) : (
-                      <>
-                        <label>
-                          Adresse courriel ou identifiant
-                          <input
-                            required
-                            ref={username}
-                            autoComplete="off"
-                            maxLength={254}
-                            spellCheck={false}
-                          />
-                        </label>
-                        <label>
-                          Mot de passe
-                          <input
-                            type="password"
-                            required
-                            ref={password}
-                            autoComplete="off"
-                            maxLength={1024}
-                          />
-                        </label>
-                      </>
-                    )}
-                    <button type="submit">
-                      {useSaved
-                        ? "Autoriser le coffre à se connecter une fois"
-                        : "Se connecter une fois"}
+                )}
+              </>
+            )}
+            {(state === "device" || state === "checking") && (
+              <>
+                <p>
+                  {t(
+                    "Nous attendons la réponse du site. Cette étape se met à jour automatiquement.",
+                    "Waiting for the site. This step updates automatically.",
+                  )}
+                </p>
+                <button type="button" onClick={() => run("inspect")}>
+                  {t("Voir le site en privé", "View site privately")}
+                </button>
+              </>
+            )}
+            {state === "unsupported" && (
+              <p>
+                {t(
+                  "Le formulaire ou le changement de site empêche la connexion privée. Annulez ou utilisez une autre méthode.",
+                  "This form or redirect is unsupported. Cancel or use another method.",
+                )}
+              </p>
+            )}
+            {state === "interrupted" && (
+              <p>
+                {t(
+                  "Annulez et demandez une nouvelle connexion dans le fil.",
+                  "Cancel and request a new sign-in in the conversation.",
+                )}
+              </p>
+            )}
+            {inspect && (
+              <p>
+                {result.submitted &&
+                  t(
+                    "Impossible de confirmer la connexion. ",
+                    "Sign-in could not be confirmed. ",
+                  )}
+                {guide}
+              </p>
+            )}
+            {(review || inspect) && image && (
+              <>
+                <button
+                  type="button"
+                  className={review ? "ob-login-preview" : ""}
+                  onClick={() => {
+                    setExpanded(true)
+                    dialog.current?.showModal()
+                  }}
+                >
+                  {review && (
+                    <img
+                      src={"data:image/jpeg;base64," + image}
+                      alt={t(
+                        "Compte dans Chrome privé",
+                        "Account in private Chrome",
+                      )}
+                    />
+                  )}
+                  {review
+                    ? t("Agrandir", "Enlarge")
+                    : t("Ouvrir la vue privée", "Open private view")}
+                </button>
+                <dialog
+                  ref={dialog}
+                  className="ob-login-view"
+                  onClose={() => setExpanded(false)}
+                  data-ob-ui-protected="true"
+                  aria-label={t("Chrome privé", "Private Chrome")}
+                >
+                  <div className="ob-private-top">
+                    {address}
+                    <time>{clock(left)}</time>
+                    <button type="button" onClick={closeView}>
+                      {t("Retour", "Back")}
                     </button>
-                    <button type="button" onClick={() => login("username")}>
-                      Envoyer uniquement l’identifiant
-                    </button>
-                    {saved && (
-                      <button
-                        type="button"
-                        onClick={() => setReplace(!replace)}
-                      >
-                        {replace
-                          ? "Utiliser le coffre"
-                          : "Utiliser d’autres identifiants"}
-                      </button>
-                    )}
-                  </form>
-                ) : (
-                  <>
-                    <form
-                      onSubmit={(e) => {
+                  </div>
+                  <small>{item.label}</small>
+                  {result.error && <p role="alert">{errors[result.error]}</p>}
+                  {busy && <output>{t("Chargement…", "Loading…")}</output>}
+                  <p>
+                    {review
+                      ? t(
+                          "Vérifiez le compte avant de revenir à la demande.",
+                          "Check the account before returning to the request.",
+                        )
+                      : guide}
+                  </p>
+                  <div className="ob-login-viewport">
+                    <button
+                      className="ob-web-image"
+                      style={{ width: zoom ? "960px" : "100%" }}
+                      disabled={review}
+                      type="button"
+                      aria-label={t(
+                        "Flèches pour déplacer le pointeur, Entrée pour cliquer",
+                        "Arrow keys to move the pointer, Enter to click",
+                      )}
+                      onKeyDown={(e) => {
+                        if (
+                          ![
+                            "ArrowUp",
+                            "ArrowDown",
+                            "ArrowLeft",
+                            "ArrowRight",
+                          ].includes(e.key)
+                        )
+                          return
                         e.preventDefault()
-                        if (code.current) {
-                          run("code", { code: code.current.value.trim() })
-                          code.current.value = ""
-                        }
+                        const step = e.shiftKey ? 40 : 5
+                        const { x, y } = cursor ?? { x: 480, y: 360 }
+                        setCursor({
+                          x: Math.max(
+                            0,
+                            Math.min(
+                              959,
+                              x +
+                                (e.key === "ArrowLeft"
+                                  ? -step
+                                  : e.key === "ArrowRight"
+                                    ? step
+                                    : 0),
+                            ),
+                          ),
+                          y: Math.max(
+                            0,
+                            Math.min(
+                              719,
+                              y +
+                                (e.key === "ArrowUp"
+                                  ? -step
+                                  : e.key === "ArrowDown"
+                                    ? step
+                                    : 0),
+                            ),
+                          ),
+                        })
                       }}
-                    >
-                      <label>
-                        Code de vérification, si demandé
-                        <input
-                          type="password"
-                          ref={code}
-                          autoComplete="one-time-code"
-                          minLength={4}
-                          maxLength={16}
-                          required
-                        />
-                      </label>
-                      <button type="submit">Vérifier le code</button>
-                    </form>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault()
-                        run("review", {
-                          path: new FormData(e.currentTarget).get("path"),
+                      onClick={(e) => {
+                        if (!e.detail) {
+                          if (cursor) run("click", cursor)
+                          else setCursor({ x: 480, y: 360 })
+                          return
+                        }
+                        const r = e.currentTarget.getBoundingClientRect()
+                        run("click", {
+                          x: Math.floor(((e.clientX - r.left) * 960) / r.width),
+                          y: Math.floor(((e.clientY - r.top) * 720) / r.height),
                         })
                       }}
                     >
-                      <label>
-                        Page à ouvrir une fois connecté
-                        <input name="path" defaultValue="/" required />
-                      </label>
-                      <small>
-                        La vérification ferme le formulaire et ouvre cette page
-                        dans un nouvel onglet privé.
-                      </small>
-                      <button type="submit">Vérifier le compte connecté</button>
-                    </form>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReplace(true)
-                        setSave(false)
-                        run("correct")
-                      }}
-                    >
-                      Corriger les identifiants
+                      <img
+                        alt={t("Page privée du site", "Private site page")}
+                        src={"data:image/jpeg;base64," + image}
+                      />
+                      {cursor && (
+                        <i
+                          aria-hidden="true"
+                          style={{
+                            left: cursor.x / 9.6 + "%",
+                            top: cursor.y / 7.2 + "%",
+                          }}
+                        />
+                      )}
                     </button>
-                  </>
-                )}
+                  </div>
+                  <div className="ob-login-tools">
+                    <button type="button" onClick={() => setZoom(!zoom)}>
+                      {zoom ? t("Ajuster", "Fit") : t("Agrandir", "Zoom")}
+                    </button>
+                    {inspect && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => run("scroll", { dy: -480 })}
+                        >
+                          ↑ {t("Haut", "Up")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => run("scroll", { dy: 480 })}
+                        >
+                          ↓ {t("Bas", "Down")}
+                        </button>
+                        {result.canBack && (
+                          <button type="button" onClick={() => run("back")}>
+                            {t("Onglet précédent", "Previous tab")}
+                          </button>
+                        )}
+                        {result.submitted && !result.watching && (
+                          <button type="button" onClick={() => run("read")}>
+                            {t("Examiner ce compte", "Review this account")}
+                          </button>
+                        )}
+                        {cancel}
+                      </>
+                    )}
+                  </div>
+                </dialog>
               </>
             )}
-            {state === "review" && (
+            {review && (
               <>
-                <strong>
-                  Vérifiez que le bon compte est connecté sur l’image avant de
-                  partager.
-                </strong>
-                {result.canSave && (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={save}
-                      onChange={(e) => setSave(e.target.checked)}
-                    />
-                    {saved
-                      ? "Remplacer les identifiants dans le coffre"
-                      : "Enregistrer les identifiants dans le coffre"}{" "}
-                    pour ce site
-                  </label>
-                )}
-                <button type="submit" onClick={() => run("share", { save })}>
-                  Confirmer le compte et autoriser l’agent
-                </button>
-                <button type="button" onClick={() => run("read")}>
-                  Revenir à la fenêtre privée
+                <p className="ob-private-scope">
+                  {t(
+                    "L’agent pourra lire et modifier ce compte pour cette tâche pendant le temps restant.",
+                    "The agent can read and modify this account for this task for the remaining time.",
+                  )}{" "}
+                  ({clock(left)})
+                </p>
+                <form
+                  key={revision}
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    run("share", {
+                      save: new FormData(e.currentTarget).has("save"),
+                    })
+                  }}
+                >
+                  {result.canSave && (
+                    <label>
+                      <input name="save" type="checkbox" />
+                      {saved
+                        ? t(
+                            "Remplacer les identifiants du coffre",
+                            "Replace saved credentials",
+                          )
+                        : t("Enregistrer dans le coffre", "Save to vault")}
+                    </label>
+                  )}
+                  <button type="submit">
+                    {t(
+                      "Confirmer ce compte et autoriser l’agent",
+                      "Confirm account and grant access",
+                    )}
+                  </button>
+                </form>
+                <button type="button" onClick={() => run("inspect")}>
+                  {t("Vérifier le profil en privé", "Check profile privately")}
                 </button>
               </>
             )}
-            {!["private", "ready", "review", "loading"].includes(state) && (
-              <button type="button" onClick={() => run("status")}>
-                Vérifier l’état
+            {(review || inspect || form || state === "unsupported") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOtherAccount(true)
+                  run("correct")
+                }}
+              >
+                {state === "password"
+                  ? t("Modifier l’identifiant", "Change email or phone")
+                  : saved || review
+                    ? t("Changer de compte", "Change account")
+                    : t("Recommencer", "Start over")}
               </button>
             )}
           </fieldset>
+          <footer>{cancel}</footer>
         </>
       )}
-      <footer>
-        <button type="button" onClick={() => run("cancel")}>
-          Annuler la demande
-        </button>
-      </footer>
     </article>
+  )
+}
+
+export function WebsiteAccess({ thread, en }: { thread: string; en: boolean }) {
+  const [sessions, setSessions] = useState<NonNullable<Result["sessions"]>>([])
+  const [now, setNow] = useState(Date.now)
+  const [notice, setNotice] = useState("")
+  const [uncertain, setUncertain] = useState(false)
+  const [stopFailed, setStopFailed] = useState(false)
+  useEffect(() => {
+    let version = 0
+    let active = false
+    let timer: ReturnType<typeof setTimeout>
+    async function sync() {
+      clearTimeout(timer)
+      const n = ++version
+      if (document.hidden) return
+      setNow(Date.now())
+      const r = await request("", { action: "active", thread })
+      if (n !== version) return
+      setNow(Date.now())
+      setUncertain(!r.sessions)
+      if (r.sessions) {
+        if (active && !r.sessions.length)
+          setNotice(en ? "Access ended" : "Accès terminé")
+        active = r.sessions.length > 0
+        if (active) setNotice("")
+        else setStopFailed(false)
+        setSessions(r.sessions)
+      }
+      timer = setTimeout(sync, active ? 4000 : 30000)
+    }
+    void sync()
+    document.addEventListener("visibilitychange", sync)
+    accessUpdates.add(sync)
+    return () => {
+      version++
+      clearTimeout(timer)
+      document.removeEventListener("visibilitychange", sync)
+      accessUpdates.delete(sync)
+    }
+  }, [thread, en])
+  useEffect(() => {
+    if (!sessions.length) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [sessions.length])
+  return (
+    <>
+      {notice && <output>{notice}</output>}
+      {stopFailed && (
+        <small role="alert">
+          {en
+            ? "Could not confirm stop. Try again."
+            : "Arrêt non confirmé. Réessayez."}
+        </small>
+      )}
+      {sessions.map((s) =>
+        s.expires <= now ? (
+          <small key={s.id}>{en ? "Access expired" : "Accès expiré"}</small>
+        ) : (
+          <div
+            key={s.id}
+            data-ob-ui-protected="true"
+            className="ob-login-active"
+          >
+            <LockIcon width={16} height={16} />
+            <strong>{s.origin}</strong>
+            <span>
+              {uncertain
+                ? en
+                  ? "Status unavailable"
+                  : "État inconnu"
+                : s.resumed
+                  ? en
+                    ? "Access active"
+                    : "Accès actif"
+                  : en
+                    ? "Waiting to resume"
+                    : "Reprise en attente"}{" "}
+              · {clock(Math.max(0, Math.ceil((s.expires - now) / 1000)))}
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                const r = await request("", { action: "stop", id: s.id })
+                setStopFailed(r.state !== "stopped")
+                if (r.state === "stopped") {
+                  setSessions((prev) => prev.filter((item) => item.id !== s.id))
+                  setNotice(en ? "Access stopped" : "Accès arrêté")
+                }
+                for (const sync of accessUpdates) sync()
+              }}
+            >
+              {en ? "Stop access" : "Arrêter l’accès"}
+            </button>
+          </div>
+        ),
+      )}
+    </>
   )
 }
 

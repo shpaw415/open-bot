@@ -13,7 +13,11 @@ import {
   readNotifySound,
   writeNotifySound,
 } from "./notify-sound"
-import { readNativeSupport, sendTestBrowserNotification } from "./push"
+import {
+  readNativeSupport,
+  requestNativePermission,
+  sendTestBrowserNotification,
+} from "./push"
 
 /**
  * The two device-level switches of the notification bell, shared with
@@ -136,14 +140,7 @@ export function NativeNoticeToggle({ fr }: { fr: boolean }) {
         }
         if (permission !== "default") return
         setBusy(true)
-        let reqPromise: Promise<NotificationPermission>
-        try {
-          reqPromise = Promise.resolve(Notification.requestPermission())
-        } catch {
-          setBusy(false)
-          return
-        }
-        void reqPromise
+        void requestNativePermission()
           .then(async (next) => {
             const resolved: NativePermission =
               next === "granted" || next === "denied" ? next : "default"

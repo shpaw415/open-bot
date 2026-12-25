@@ -1,12 +1,380 @@
 # open-bot
 
+## Plugin dashboard actions (2026-12-23)
+
+See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
+
+## Verify chat history across a personal desktop move
+
+See [Stage 7w](docs/node-supervision.md#chat-history-across-a-desktop-move). Capture only a fingerprint of an explicitly approved idle root conversation on the running source. Compare it on the committed replacement alongside the workspace and memory checks. Keep the operator modes explicit, the control database read-only and traffic approval separate. Run the handoff, history, memory, pinned SSH and storage exercises and workspace type checks. Ship the CLI and control sources together. No migration, image or production startup change.
+
+## Host separation at gateway startup
+
+See [Stage 7v](docs/node-supervision.md#check-host-separation-at-gateway-startup). With `--separate-hosts` inspect only the pinned grants for approved personal logins on at least two nodes. Recheck all logins before spending receipts. Keep inspection read-only and separate from routing authority. Run the Stage 7m, read gateway and pinned SSH checks including workspace live review and workspace types. Ship matching control and operator sources after the Stage 7m supervisor. No migration, image or production startup change.
+
+## Live review in the fleet workspace
+
+See [Stage 7u](docs/node-supervision.md#workspace-live-review). Allow `--review` in personal chat and mixed workspace mode only. Require explicit approval on every chat login. Keep screen access on separate owners and keep the private terminal off their displays. Run the Stage 7t and workspace checks, including both Chrome profiles and SSH, and workspace types. Ship control and operator sources together. No migration, image or production startup change.
+
+## First-message review on assigned desktops
+
+See [Stage 7t](docs/node-supervision.md#first-message-review). Only an explicit `reviewFirst` destination with live review enabled may request a first draft without a prior submission receipt. Reserve its ID before listening. Never register a prompt before the operator approves the exact text and claims a new ID. Require a separate user send. Keep the existing deadline and receipt requirement for all eight follow-ups. Run Stage 7q checks including the two-profile browser exercise. Ship control, dashboard and operator sources together. No migration, image or production startup change.
+
+## Installed React apps on assigned desktops
+
+See [Stage 7s](docs/node-supervision.md#installed-react-apps). Require an explicit React approval matching the installed runtime, HTML, server and revision. Keep the existing builder catalog, interactive launch, frame isolation and read-only page route. Run Stage 7r checks, the plugin builder and React suites and the two-profile React exercise. Ship matching control and operator sources. No migration, image, compiler or production startup change.
+
+## Interactive installed apps on assigned desktops
+
+See [Stage 7r](docs/node-supervision.md#interactive-fleet-apps). Keep `--dashboard --interactive-apps` separate from static reports, chat and screen modes. Require a trusted self-contained private root page, exact document and script hashes, and an explicit user launch. Preserve the opaque sandbox, omit all bridges and discard the frame on hide. Run Stage 7e checks and the two-profile interactive app exercise plus workspace types. Ship control, web and operator sources together. No migration, image or production startup change.
+
+## Live review of fleet chat drafts
+
+See [Stage 7q](docs/node-supervision.md#live-chat-review). Keep live review exclusive to explicitly approved personal chat logins on a trusted private terminal. Require the prior receipt and send key, a fresh operator decision for the exact text, a durable reservation and a separate user send. Retain the login deadline and never rearm uncertain submissions. Run the Stage 7j checks plus the fleet review suite and terminal exercise with both Chrome profiles. Ship matching control, web and operator sources. No migration, image or production startup change.
+
+## Team project file access
+
+See [Stage 7p](docs/node-supervision.md#team-project-files). Bind each text file to its mounted project, member grant and exact digest. Use only the supervised Team lease, verify content on both ends and recheck the login and membership before dispatch and delivery. Keep files out of OpenViking, chat and personal routes. Run the Team suites including Chrome with both pinned agent and OpenViking images, plus workspace type checks. Ship node, control, web and operator sources together. No migration, image rebuild or production startup change.
+
+## Fleet screen hold monitoring
+
+See [Stage 7o](docs/node-supervision.md#screen-hold-monitoring). Pair `--monitor-holds` with a separate restricted `hold` key for every interactive login. Keep independent operator verification mandatory and retire the affected login permanently on probe loss. Never modify a hold or allocate a screen from the probe. Ship control and operator sources together. Run the monitor and Stage 7d checks including two Chrome profiles and workspace types. No migration, image or production startup change.
+
+## Team OpenViking note discovery
+
+See [Stage 7n](docs/node-supervision.md#team-note-discovery). Enable discovery only for approved Team logins. Restrict browse and search to one mounted project account, return only note names and recheck the live lease for every read. Keep the normal dashboard and personal fleet separate. Run the Stage 7l checks including the two-profile browser exercise and workspace types. Ship control and web together. No migration, image or startup change.
+
+## Desktop host separation
+
+See [Stage 7m](docs/node-supervision.md#desktop-host-separation). Use `--separate-hosts` before a multi-node trial. Keep the shared challenge unique to each run, return only scoped digests over SSH and never relax lifecycle or service checks. Run the preflight, host separation, supervisor and pinned SSH suites and workspace types. Upgrade the forced command first, then control and operator sources. No migration, image or startup change.
+
+## Supervised Team project dashboard
+
+See [Stage 7l](docs/node-supervision.md#team-project-dashboard). Use live Stage 3c handles on a dedicated loopback listener. Recheck the exact login, mount, permission, service and lease before dispatch and delivery. Keep personal routes closed, retain uncertain note reservations and reconcile writes. Run the Team gateway, grant, read gateway and workspace checks plus the pinned OpenViking Team SSH exercise with `TEST_FLEET_BROWSER=1`. Ship DB, web, control and operator sources together. Retain migration 0062. No image or production startup change.
+
+## Fleet chat attachments
+
+See [Stage 7k](docs/node-supervision.md#fleet-chat-attachments). Require the separate uploads route and an exact ordered manifest per turn. Never inherit files, expose approval digests, retry uncertain writes or give a viewer upload access. Reconcile files and history after a lost acknowledgement. Run the Stage 1m and 7j suites including Chrome with two SSH endpoints. Ship matching control, web and operator sources with the Stage 1m node writer. No migration, image or production startup change.
+
+## Operator-approved fleet chat follow-ups
+
+See [Stage 7j](docs/node-supervision.md#approved-chat-follow-ups). Keep follow-ups opt-in and operator-only. Require a confirmed prior submission, unchanged login, placement, thread and model, a fresh durable receipt and a new browser send key. Never extend the deadline, rearm an uncertain send or grant chat to a viewer. Retain receipt files across restarts. Run the Stage 7i checks plus the follow-up unit and two-profile browser tests. Ship control, web and operator sources together. No migration, image or production startup change.
+
+## Fleet workspace with separate login permissions
+
+See [Stage 7i](docs/node-supervision.md#fleet-workspace). Only the explicit `--workspace` command serves chat and screen users together. Keep one login per owner and never combine both grants on one account. Require both types on distinct owners. Validate the whole file before reserving any IDs and preserve all receipts even on failed startup. Run Stage 7e and the two-profile workspace exercise. Ship matching control, operator and web sources. No migration, image or normal startup change.
+
+## Worker placement during desktop startup
+
+See [Stage 7h](docs/ovhcloud-scaling-plan.md#worker-placement-during-desktop-startup). Rank only eligible new placements. Keep manual hosts first, preserve explicit pins, and approve the selected peer before committing a grant. Run the placement, scheduler and private gateway tests below the linked section and workspace type checks. Ship DB and scheduler together. No migration, image or ingress change.
+
+## Assigned HTTPS orders during desktop startup
+
+See [Stage 7g](docs/node-supervision.md#order-gateway-startup-check). Run the gateway and broker startup checks separately on a disposable host. Provision the stopped owner fixture before wake and keep its lifecycle keys in the parent. Require five executed gateway cases and two pairs of deliveries within the startup window. Keep private audit fields and child logs out of the report. Preserve existing deadlines, approval and release holds. Test the evidence parser and Stage 7f path. Ship matching control and verification sources. No migration, image or production startup change.
+
+## Assigned Worker order gateway
+
+See [Stage 7f](docs/node-supervision.md#assigned-order-gateway). Use one isolated controller, one approved event and separate Stage 4c keys. Keep the TLS proxy private and the upstream on loopback. Recheck approval on receipt reads. Remove the proxy route before closing the gateway and await settlement before closing storage. Run the gateway exercise, Stage 4c tests, TLS isolation test and type checks. Ship control and operator sources together. No migration, image or production startup change.
+
+## Installed app reports on assigned desktops
+
+See [Stage 7e](docs/node-supervision.md#assigned-app-reports). Require an explicit `--apps` option and one approved private static app tab per participating login. Keep the page key separate. Probe running services without lifecycle operations and verify the installation, frame revision and exact document before display. Keep scripts, bridges, device access, public routes and Worker APIs out of the frame. Run the Stage 1o and 7d checks and the two-profile app exercise. Ship matching operator, web and control sources. No migration, image or production startup change.
+
+## Assigned Linux desktop
+
+See [Stage 7d](docs/node-supervision.md#assigned-linux-desktop). Keep interactive access separate from chat and read modes. Require an operator-attested exclusive hold for one login, placement, thread and display. Retain hold reservations. Load only trusted controller-side noVNC modules. Stop the gateway before any hold change. Run Stage 7c and 1i checks and the two-profile pinned image exercise. Ship control, web and operator sources together. No migration, image or production startup change.
+
+## Assigned desktop live updates
+
+See [Stage 7c](docs/node-supervision.md#assigned-desktop-live-updates). Share one passive feed per active owner. Return opaque change markers after checking login, assignment and sandbox exclusion. Read content through history. End the feed after the last view expires. Never retry a write. Run the Stage 7b suites plus fleet events, event hub, UI control and the two-profile reply check. Ship matching control, web and operator sources. No migration, image or production change.
+
+## Assigned desktop chat
+
+See [Stage 7b](docs/node-supervision.md#assigned-desktop-chat). Keep `--chat` separate from both read modes. Require one fresh operator approval for the exact login, placement, thread, text and native model. Reserve each turn ID durably before listening, even when startup might fail. Never retry a lost submission, enqueue locally or wake a desktop. Retain the reservation files across restarts. Run the Stage 7a checks plus prompts and the two-user Chrome send and lost reply checks. Ship matching operator, control, DB and web sources. No migration, image or production change.
+
+## Assigned desktop dashboard
+
+See [Stage 7a](docs/node-supervision.md#assigned-desktop-dashboard). Keep browser access explicit, loopback-only and bound to one approved login and running placement. Preserve exact Origin for data, passive history and personal memory only. A standby hold blocks both gateway modes. Run the Stage 1r suites and the two-session Chrome check with Bun 1.5.0. Ship matching operator, web, control and DB sources. No migration, image or production startup change.
+
+## OpenViking recovery
+
+See [Stage 6k](docs/ovhcloud-scaling-plan.md#openviking-recovery). Keep the reference offline and run only a separate, verified memory copy through an authenticated private relay. Require the old and new credential checks and the record after restart. Never retry uncertain key changes or recreate a user. Ship matching recovery tools and control helpers together. Run the Stage 6j suites and pinned personal and managed OpenViking checks. No migration, image change or service activation.
+
+## Node storage recovery
+
+See [Stage 6j](docs/ovhcloud-scaling-plan.md#node-storage-recovery). Ship promotion and storage tools together. Keep both local receipts atomic with rotation and preserve the witness protocol. Stage one node per private destination with the controller held and all hosts offline. Recheck the independent inventory and verify before detaching. Never overwrite a prior copy or bypass a missing receipt. Run the Stage 6i checks and the storage suite. No migration, activation or image change.
+
+## Recovery credential rotation
+
+See [Stage 6i](docs/ovhcloud-scaling-plan.md#recovery-credential-rotation). Both plans require `promote-and-rotate`. Keep local credential rotation, plugin and job pauses and the maintenance record atomic. Preserve external settings and sandbox session links. Keep the startup hold during external rotation and host recovery. Ship matching control and promotion tools together. Never downgrade a recovered controller. Run the Stage 6h and rotation suites. No migration or image change.
+
+## Standby maintenance promotion
+
+See [Stage 6h](docs/ovhcloud-scaling-plan.md#standby-maintenance-promotion). Ship both ends before v2 transfer. Keep the same Linux storage, startup hold, independent physical fence and three distinct restricted keys. Only the witness can consume promotion. Preserve claims and receipts while pausing jobs, and freeze both copies after uncertain outcomes. Run the Stage 6g suites. No migration, service activation or image change.
+
+## One-time standby handoff
+
+See [Stage 6g](docs/ovhcloud-scaling-plan.md#one-time-standby-handoff). Use a separate restricted transfer key and operator approvals. Preserve the durable witness entry after uncertain outcomes. Never remove the startup hold or grant service access during receipt. Ship matching control with the hold check before the receiver. Keep witness, control and DB helpers together. Run Stage 6f and the pinned Worker supervisor tests. No migration or image change.
+
+## Cold standby drill
+
+See [Stage 6f](docs/ovhcloud-scaling-plan.md#cold-standby-drill). Keep provider credentials on the independent witness and restrict SSH to the read-only challenge. Use disposable scratch, verify the controller lease and keep physical isolation throughout. Only operators supply recovery objectives and verified cutoffs. Never start services or authorize promotion from a drill. Run the documented SSH, fence, disconnected recovery and type checks. Ship matching operator scripts with control and DB helpers. No migration or image change.
+
+## Standby reconciliation
+
+See [Stage 6e](docs/ovhcloud-scaling-plan.md#standby-reconciliation). Compare the v2 archive against independent final exports on an isolated host with rsync. Preserve claims, receipts and witness records. Keep v1 recovery inspection-only. No automatic promotion or traffic. Ship the matching reader before the writer with control and DB helpers. Run the Stage 6a, 6c and 6e checks. No migration or image rebuild.
+
+## Hosted controller fencing
+
+See [Stage 6d](docs/ovhcloud-scaling-plan.md#hosted-controller-fencing). Run only on the independent witness with the control project identity. Preserve the one-way journal outside both controllers. Require fresh provider observations, physical exclusion and separate standby reconciliation. Never grant promotion from a receipt. Run the fence, usage and pinned Nova checks separately. Use the matching checkout and installed dependencies with Bun 1.5.0 and /usr/bin/flock on the witness. Run the simulated fence suite before draining. No migration, image rebuild or production activation.
+
+## Offline fleet recovery
+
+See [Stage 6c](docs/ovhcloud-scaling-plan.md#offline-fleet-recovery). Require an independently trusted capture report, approval and key. Restore only into a new private tree on an isolated host. Keep nodes drained and reapply Worker and site quarantine. Never start services from the verification tree. Run the Stage 6a checks plus the pinned disconnected recovery test. Ship scripts with matching control and DB code. No migration, image rebuild or production activation.
+
+## Offline fleet capture
+
+See [Stage 6b](docs/ovhcloud-scaling-plan.md#offline-fleet-capture). Require exclusive offline sources and independent vault recovery. Keep plaintext snapshots on private encrypted scratch space. Drain nodes and pause Workers and sites only in the copy. Verify the encrypted stream before exclusive publication. Run the Stage 6a checks including the capture round trips. Ship control and operator scripts together. No migration, image refresh or production activation.
+
+## Fleet backup inventory
+
+See [Stage 6a](docs/ovhcloud-scaling-plan.md#fleet-backup-inventory). Keep the fleet offline and verify every export and Worker ledger independently. Single-host backup and restore must refuse a fleet registry. Preserve prior recovery sets, reservations and tombstones. Run the documented backup, DB, storage transfer and pinned Worker checks. Ship DB, control and operator scripts together. No migration, image refresh or production activation.
+
+## OVHcloud project usage
+
+See [Stage 5p](docs/ovhcloud-scaling-plan.md#project-usage). Keep the usage credential separate from Nova and require independent current spending evidence. Project totals can only increase estimates. Missing data freezes purchases while verified recovery remains available. Run the usage and Nova suites separately plus Stage 5o checks. Ship controller scripts together. No migration, image refresh or production activation.
+
+## Verified scale-in
+
+See [Stage 5o](docs/ovhcloud-scaling-plan.md#verified-scale-in). Preserve placement and transfer history. Only drain the dedicated managed VM after continuous verified idle. Require independent shutdown and detach evidence and repeat the restricted activity check before deletion. Keep uncertain operations occupied. Run the Nova, SSH bootstrap, scheduler, DB and Stage 5n suites. Ship controller scripts and DB package together and refresh the pool base image. No migration or production activation.
+
+## Scheduled service grants
+
+See [Stage 5n](docs/ovhcloud-scaling-plan.md#scheduled-service-grants). Preserve the original Worker deadline and independent approvals for each service. Check live sandbox logins, shared quotas, image pins and destination before issuing the grant. Keep dispatch, effects and cleanup in the existing isolated pilots. Run the scheduled Worker, sandbox SSH, pool and Stage 5m checks with pinned images. Ship matching control and operator scripts. No migration, image rebuild or production activation.
+
+## Live host memory
+
+See [Stage 5m](docs/ovhcloud-scaling-plan.md#live-host-memory). Keep the restricted capacity probe and its new memory challenge separate. Require one fresh, complete reading across approved manual hosts and any verified pool machine. Never turn missing evidence into memory pressure. Run the real SSH and Docker tests plus the simulated Nova and scheduler suites in the guide. Ship the pilot scripts on control and nodes and refresh the pool base image before enabling the monitored controller. Keep existing lifecycle approvals and production holds. No DB migration.
+
+## Live scheduling pilot
+
+See [Stage 5l](docs/ovhcloud-scaling-plan.md#live-scheduling-pilot). Use one queue per isolated controller and fresh host readings. Recheck the exact request before a purchase. Keep personal desktop reservations separate from wake and service permissions. Sandbox and Open Bot API Worker requests supply demand only. Preserve the existing grant paths. Run the scaling, placement, dashboard, Worker, sandbox and type checks in the guide. Ship pilot scripts with matching control and DB packages. No migration, image change or production activation.
+
+## Desktop provisioning progress
+
+See [Stage 5k](docs/ovhcloud-scaling-plan.md#desktop-provisioning-progress). Keep the session-specific progress selector independent of assignment and wake approval. Only the exact request that triggered creation may see server preparation. Run the dashboard, wake, scaling and type checks in the guide. Ship the pilot scripts, control and web together. No migration, image change or production activation.
+
+## Scaling administration pilot
+
+See [Stage 5j](docs/ovhcloud-scaling-plan.md#scaling-administration). Bind the isolated loopback server and controller to the same DB instance. Start paused and keep resume operator-only. Never return guest or provider identifiers. Run the scaling, admin, dashboard, DB and type checks in the guide. Ship control, web, DB package and pilot scripts together. No migration, image rebuild or production activation.
+
+## OVHcloud spending controls
+
+See [Stage 5i](docs/ovhcloud-scaling-plan.md#spending-controls). Require fresh, independently reconciled spending evidence for every new VM, including warm capacity. A budget freeze must preserve active work and verified removal. Run Nova, fleet, plan and type checks. Ship the pilot scripts together. No migration or production change.
+
+## Queue demand in the isolated scaling pilot
+
+See [Stage 5h](docs/ovhcloud-scaling-plan.md#queue-demand-and-memory-pressure). Use complete, fresh scheduler observations and original job deadlines. Keep Open Bot Worker grants and production holds intact. Run the scaling, Nova, Worker pool and type checks in the guide. Ship the pilot scripts and shared Worker limit together. No migration or image change.
+
+## Rolling manual node updates
+
+See [Stage 5g](docs/ovhcloud-scaling-plan.md#rolling-manual-node-updates). Use separate rollout keys and preserve both image sets. Switch one idle manual node per step only after committing its drain. Never clear an inherited drain. Run the fleet updater, real SSH and Docker, registration, Nova and type checks. Ship controller and node scripts together. No migration or production change.
+
+## Replacement node bootstrap
+
+See [Stage 5f](docs/ovhcloud-scaling-plan.md#replacement-node-bootstrap). Keep provider secrets and private keys off the node. Require independent host pins, grant verification and fresh inventory after SSH. Use the legacy adapter only for recovery. Run Nova, real SSH and Docker bootstrap, registration, scaling and type checks. Ship the controller scripts and reviewed node image together. No migration or production change.
+
+## Retained OVHcloud infrastructure
+
+See [Stage 5e](docs/ovhcloud-scaling-plan.md#retained-ovhcloud-infrastructure). Keep private control and pool states separate. Terraform owns retained resources only. Keep workload and cloud credentials out of inputs, images and tests. Run the mocked Terraform plans, cloud-init schema, Docker context and Nova checks. Ship the Terraform root with its provider lock. Preserve both states and all retained resources on rollback. No production change or migration.
+
+## OVHcloud Nova pilot
+
+See [Stage 5d](docs/ovhcloud-scaling-plan.md#ovhcloud-nova-pilot). Keep the adapter isolated. Require a dedicated single-VM project, physical baseline verification, an exclusive writer and independent readiness, detach and terminal evidence. Never retry uncertain mutations or use live credentials in tests. Run the Nova, scaling, registration, DB and workspace type checks. Ship operator scripts together. Keep migration 0065 on rollback. No image, schema or production routing change.
+
+## One-machine scaling pilot
+
+See [Stage 5c](docs/ovhcloud-scaling-plan.md#one-machine-scaling-pilot). Keep provisioning outside placement transactions. Never replay uncertain create or delete operations. Preserve all holds until independently reconciled and keep manual hosts and retained data outside deletion authority. Run the DB, scaling, desktop placement and workspace type checks. Ship DB and pilot scripts together with migration 0065. Stop the pilot on rollback and retain the table, trigger and retired identities. No image or production routing change.
+
+## Manual fleet registration
+
+See [Stage 5b](docs/node-supervision.md#manual-fleet-registration). Keep the probe separate from workload keys and the setup preview read-only. Require fresh SSH checks and a single transaction on an empty isolated registry. Keep new nodes drained. Run the listed registration, placement, setup, fleet, SSH and type checks. Ship the operator scripts and node helpers together. No migration, automatic provisioning or production change.
+
+## Scaling plan preview
+
+See [Stage 5a](docs/ovhcloud-scaling-plan.md#preview-capacity-and-cost). Keep `--scaling-plan FILE` read-only, independent of quick start, Docker, provider credentials and installed packages. Use explicit operator estimates, integer millionths and a strict budget threshold. Run the scaling plan, setup config, installer, placement and repository guide tests plus workspace type checks. Ship setup, the planner and example together. No migration, provisioning or runtime change.
+
+## Assigned Worker loss
+
+See [Stage 4e](docs/node-supervision.md#assigned-worker-loss). Keep the relay test-only and the four loss cases in separate processes. Verify eight order tests and run the Stage 4d checks and the assigned startup check separately with the same pinned image. Keep deadlines unchanged and retain uncertain reservations. Test and operator tools only. No migration, image or production change.
+
+## Assigned room commands
+
+See [Stage 4d](docs/node-supervision.md#assigned-room-commands). Keep the room writer, WebSockets, queue, alarm schedule and replay on control. Require a fresh SSH grant per command or due reset. Reconcile uncertain alarms before rollback. Run the assigned room, order, Worker and site tests plus the pinned Worker verifier, placement, pool and workspace type checks. Ship pilot control with the Stage 4a node command. No migration or image change. Production stays closed.
+
+## Assigned order broker
+
+See [Stage 4c](docs/node-supervision.md#assigned-order-broker). Bind both SSH grants to one authenticated event and keep private ledger writes and replay on control. Verify both cleanups before releasing placement. Run the assigned order and Worker SSH suites, pinned Worker verifier, placement, pool and workspace type checks. Ship pilot control with the Stage 4a node command. No migration or image change. Production stays closed.
+
+## Assigned site HTTP handlers
+
+See [Stage 4b](docs/node-supervision.md#assigned-site-http-handlers). Keep the isolated gateway, site budget, exact source, request and notes review, one-use SSH grant and confirmed cleanup. Run both site verifiers, the assigned HTTP and Worker SSH tests, pool and placement tests and workspace types. Ship pilot control with the Stage 4a node command. Keep normal hosting static-only. No migration or image change.
+
+## Assigned Worker invocation
+
+See [Stage 4a](docs/node-supervision.md#assigned-worker-invocation). Keep independent approval of remote plugin source and input, one fresh assignment and one restricted SSH key per call. Never replay an uncertain dispatch. Retain capacity on missing cleanup and keep effects on control. Run the pinned Worker verifier, remote invocation, pool, placement, Team and sandbox SSH suites and workspace types. Ship pilot control and node command together. Keep production Worker ingress closed. No migration or image change.
+
+## Team storage verification
+
+See [Stage 3j](docs/node-supervision.md#team-storage-verification). Use empty disposable mounts, separate private backup storage and three independent restricted SSH keys. Keep Team placement pinned to one host. Run the documented Team, storage, SSH and type checks. Verify removal after interruptions. Ship the operator script and probe together. No migration, desktop rebuild or production rollout.
+
+## Assigned lifecycle hooks
+
+See [Stage 3i](docs/node-supervision.md#assigned-lifecycle-hooks). Require an exclusive private page server and a single-use lifecycle approval. Check both page credentials, exact installation and placement during delivery. Keep the shared limits and login or online wake rules. Never retry an uncertain POST. Run the documented hook, page, node, pinned SSH and type checks. Ship control only. No migration, image or production routing change.
+
+## Assigned deferred posts
+
+See [Stage 3h](docs/node-supervision.md#assigned-deferred-posts). Keep one isolated scheduler and approve the complete due snapshot for each attempt. Claim before wake and recheck the owner, thread, placement and claim before submission. Never replay an uncertain send or fall back to local Docker. Run the Stage 3d checks, node and pinned SSH suites and workspace types. Ship pilot control and DB together. Keep migration 0063. No image rebuild or production scheduler change.
+
+## One OpenCode sandbox turn
+
+See [Stage 3g](docs/node-supervision.md#one-opencode-sandbox-turn). Use one approved prompt, a fresh locked sandbox and no copy-in. Return only the control-held answer after cleanup and final authorization. Never replay ambiguous work. Rebuild the sandbox image, run the pinned SSH and benchmark suites and check both image scripts. Ship pilot control, node commands and image together. No migration or production route change.
+
+## Restricted sandbox completion
+
+See [Stage 3f](docs/node-supervision.md#restricted-sandbox-completion). Allow one reviewed instance completion per grant. Keep provider credentials and usage accounting on control and networking off. Never retry an ambiguous call. Repeat Stage 3e verification with the rebuilt sandbox image, check the image script separately and run the Team quota tests. Ship pilot control, node commands and image together. No migration or production ingress change.
+
+## Sandbox node lifecycle
+
+See [Stage 3e](docs/node-supervision.md#sandbox-lifecycle). Keep the trusted pilot isolated, network off and scratch volumes disposable. Keep uncertain placements charged until cleanup is proven. Run sandbox and Team SSH checks with pinned images, local sandbox and broker tests, `bun run bench:sandbox` on a disposable host and workspace types. Rebuild the sandbox image with OpenCode 1.19.6 and ship matching control and node commands together. No new migration or production routing change.
+
+## Scheduled job claims
+
+See [Stage 3d](docs/ovhcloud-scaling-plan.md#scheduled-job-claims). Keep one scheduler. Commit the due claim and next schedule before any external work. Preserve retry counts, manual runs and active approvals. Reconcile interrupted dispatches before a manual retry or backup restore. Run the DB, cron, deferred post, guard, pack, backup and type checks in the guide. Ship control and DB together with migration 0063. Retain both claim columns on rollback. No image change.
+
+## Team project notes
+
+See [Stage 3c](docs/node-supervision.md#team-project-notes). Keep the session and trusted OpenViking credentials on control. Recheck placement, service approval and current project access before dispatch and delivery. Reconcile ambiguous writes before retry. Run the Team SSH test with the pinned OpenViking image, the notes and gateway suites and workspace types. Ship pilot control only. No migration, image or production startup change.
+
+## Team desktop supervision
+
+See [Stage 3b](docs/node-supervision.md#team-desktop-supervision). Use a dedicated one-use key and grant on a disposable node. Recheck each member’s authority before launch and at renewal. Preserve reservations on disconnect and require independent removal checks. Run the Team placement, grant, real SSH and workspace type checks in the guide. Ship DB, pilot control and the forced command together. Retain migration 0062. No production startup or image change.
+
+## Team project placement
+
+See [Stage 3a](docs/node-supervision.md#team-project-placement). Use reviewed host pins and the Team reservation API for all requested desktops sharing project volumes. Keep the personal supervisor closed to Team placements. Run the placement, Team project, pack, SSH and type checks in the guide. Ship control and DB with migration 0062. On rollback drain Team assignments and retain the column. No image or production startup change.
+
+## Interrupted desktop moves
+
+See [Stage 2f](docs/node-supervision.md#interrupted-source-stop). Retry the exact reserved move with the approved source binding. Keep both reservations during disconnection and require independent removal and detachment checks before commit. Run the coordinator, supervisor, placement, SSH handoff and workspace type checks. Ship pilot control with matching DB code. No migration, image or production startup change.
+
+## Personal desktop transfer exercise
+
+See [Stage 2e](docs/node-supervision.md#personal-desktop-transfer-exercise). Run the storage suite with all three opt-in flags and pinned agent and OpenViking image IDs. Keep the desktop offline except for loopback and use only disposable test data. Verify a fresh browser thread, executable, private plugin settings, workspace and scoped memory on the same transfer. Retain the live operator checks. Tests and docs only, no deployment or migration.
+
+## Live desktop handoff verification
+
+See [Stage 2d](docs/node-supervision.md#live-destination-check). Prepare independent workspace and personal memory markers before sleep. Check the committed destination with a private inventory and expiring approval before publishing traffic. Keep the verifier read-only against control and never wake or repair a group. Run the SSH handoff, OpenViking transfer, memory and workspace type checks. Ship the CLI with matching control and DB code. No migration, image or normal startup change.
+
+## Personal OpenViking storage transfer
+
+See [Stage 2c](docs/node-supervision.md#personal-openviking-transfer-check). Require the independently approved embedding settings and `verify-memory` for personal index handoffs. Keep shared storage separate. Never rebuild on mismatch. Confirm live scoped recall before publishing traffic. Run the storage and Docker exercise with the pinned OpenViking image, the handoff suites and type checks. Ship the operator CLI with matching control and DB code. No migration, image or production change.
+
+## Offline desktop storage copy
+
+See [Stage 2b](docs/node-supervision.md#offline-storage-copy). Keep the CLI separate from startup and placement changes. Require a stopped reserved source, a verified backup, exclusive operator control, read-only source storage and a fresh private target. Keep the original offline and quarantine incomplete copies. Recheck physical exclusion and OpenViking independently before releasing capacity. Run the Linux storage tests and Stage 2a suites in the guide. Ship the tool with matching DB and control code. No new migration, image or production deployment.
+
+## Cold desktop handoff
+
+See [Stage 2a](docs/node-supervision.md#cold-desktop-handoff). Ship DB migration 0061 and the matching controller together. Keep one scheduler and use the trusted placement API only. Reserve capacity before moving an unpinned desktop. Require the terminal stop acknowledgement, removal, independent detach evidence and verified destination storage before committing. Never reuse a cancelled generation or authorize traffic from a reservation. Keep migration 0061 on rollback and resolve every pending move before running older placement code. Run the DB and SSH suites in the guide. No production routing, cloud provisioning or image change.
+
+## Assigned desktop read gateway
+
+See [Stage 1r](docs/node-supervision.md#desktop-read-gateway). Keep the gateway on loopback with a read-only database, an exact origin and a separate expiring approval per dashboard login and desktop revision. Use only passive history and personal memory reads. Never start a desktop or fall through to ordinary control routes. Run the gateway, preflight, database and SSH suites in the guide. Ship the operator command with matching control and DB sources. No production startup, migration or image change.
+
+## Assigned desktop preflight
+
+See [Stage 1q](docs/node-supervision.md#desktop-fleet-preflight). Keep the operator check read-only. Use the trusted private inventory and existing pilot database. Inspect only reviewed running assignments, keep reports free of identifiers and credentials, and never infer permission to route from a successful probe. Run the CLI, node, Worker lease and pinned SSH checks in the guide. Deploy the updated supervisor and lock helper first so inspection never creates a missing lock. Ship the operator script with matching control and DB sources. No migration, startup or image change.
+
+## Multiple assigned desktops
+
+See [Stage 1p](docs/node-supervision.md#fixed-desktop-inventory). Use one fleet and coordinator per isolated personal dashboard. Verify each assignment digest independently and dedicate a host pin file per node and a key per grant and service. Keep revocations in the operator inventory across restarts. Run both SSH suites and the inventory checks in the guide. Ship pilot control only. No migration, image or production startup change.
+
+## Assigned Classic plugin pages
+
+See [Stage 1o](docs/node-supervision.md#assigned-plugin-page-pilot). Serve only approved private static app tabs on the isolated personal dashboard. Bind the login, desktop revision, installation, frame revision, tab and document digest. Use the dedicated page key for agent port 4740. Keep the static iframe script-free across navigation and disconnected from the host bridge. Reject public hooks, Desktop leases, Workers and interactive runtimes. Run the page, frame, dashboard and SSH checks in the guide. Ship control, dashboard and the node route command together. No migration or image rebuild.
+
+## Assigned desktop previews
+
+See [Stage 1n](docs/node-supervision.md#assigned-preview-pilot). Serve only reviewed, self-contained HTML in the isolated personal dashboard. Keep preview on a separate SSH key for the assigned agent's port 4700. Check the root thread, login, placement revision and exact response digest. Keep HEAD local and passive. Never forward browser credentials, wake the desktop or fall back to local Docker. Run the preview, frame, dashboard and SSH checks in the guide. Ship control and the node route command together. No migration or image rebuild.
+
+## Assigned desktop chat attachments
+
+See [Stage 1m](docs/node-supervision.md#dashboard-attachment-pilot). Keep uploads on the isolated personal prompt path. Use a separate uploads key, approve the ordered metadata and byte digests, and spend the approval before writing. Never retry an uncertain upload or send. Run the prompt, joined-file, route and SSH checks in the guide. Ship control and the node route command together. No migration or image rebuild.
+
+## Assigned workspace file exports
+
+See [Stage 1l](docs/node-supervision.md#workspace-export-pilot). Keep export access read-only on the isolated personal server. Use a separate files key and only the exports directory. Require a prepared desktop and the approved login, generation, revision, path, response kind and content digest. Never fall back to local Docker or forward browser headers. Run the file, dashboard and SSH suites in the guide. Ship control and the node route command together. No migration or image rebuild.
+
+## Reversible assigned desktop sleep
+
+See [Stage 1k](docs/node-supervision.md#reversible-sleep-pilot). Keep Sleep and resume on the isolated personal dashboard with explicit power approval. Persist intent before node work. Preserve the reservation and lifecycle lock across sleep, retry unconfirmed sleeps and reject stale commands and streams. Run the placement, node, dashboard and SSH checks in the guide. Ship DB migration 0060, control, the node supervisor and service commands together. Keep the migration and lock on rollback. No desktop image change.
+
+## Assigned desktop wake
+
+See [Stage 1j](docs/node-supervision.md#dashboard-wake-pilot). Keep Start on the isolated loopback server with personal login approval and independent approval of the exact assignment. Share preparation with recovery. Keep status passive and wait for all assigned services before routing. Never map dashboard Sleep to terminal stop. Run the wake, coordinator, editor and SSH suites in the guide. Ship control only. No migration or image change.
+
+## Assigned desktop screen
+
+See [Stage 1i](docs/node-supervision.md#assigned-screen-pilot). Keep the viewer on the isolated loopback server. Serve trusted control-side noVNC files only. Require approval for one exact login, generation, thread, display and uninterrupted hold. Revoke on binding loss and never use local Docker to provision a missing screen. Run the screen, thread, dashboard and SSH tests in the guide with a pinned computer image. Ship control only. No migration or image change.
+
+## Assigned personal OpenViking
+
+See [Stage 1h](docs/node-supervision.md#personal-memory-pilot). Keep companion recall and dashboard search health on the isolated loopback listener. Require a current personal assignment, its memory volume and the scoped user credential. Never wake the desktop or forward a root key, browser headers or provider errors. Run the memory, companion, health and SSH checks in the guide. Ship control only. No migration or image change.
+
+## Assigned desktop prompts
+
+See [Stage 1g](docs/node-supervision.md#dashboard-prompt-pilot). Keep remote sends opt-in on the isolated history listener. Require a one-use approval for the exact login, generation, thread, text and model. Never wake a desktop, enqueue locally or retry an uncertain send. Run the prompt, history and real SSH and Docker checks in the guide. Ship control only. No migration or image change.
+
+## Assigned desktop history
+
+See [Stage 1f](docs/node-supervision.md#dashboard-history-pilot). Keep history on the isolated loopback server. Never wake a desktop on these reads, fall back to local Docker or report a failed sync as deletion. Preserve sandbox isolation and live session checks. Run the history, sync, event and SSH suites in the guide. Ship control and the DB package together. No migration or image change.
+
+## Assigned desktop events
+
+See [Stage 1e](docs/node-supervision.md#dashboard-event-pilot). Keep the event hub isolated and passive, check every dashboard session and retire the stream after the last tab closes. Preserve normal background observers. Run the event hub, UI control and node suites plus the real SSH and Docker loopback test. Ship control and the lockfile together. No migration or image change.
+
+## Desktop restart and readiness checks
+
+See [Stage 1d](docs/node-supervision.md#desktop-recovery-pilot). Keep recovery isolated, require fresh approval of each assignment, recheck sessions and preserve reservations on failure. Run the supervisor and coordinator suites plus the opt-in SSH and Docker test. Ship the pilot controller with its matching node code. No migration, image change or production activation.
+
+## Desktop application streams
+
+See [Stage 1c](docs/node-supervision.md#application-routing-pilot). Keep the isolated transport off the public router. Use one forced SSH key per service and retain application and session checks. Run the supervisor suites and the opt-in SSH test with local `python:3-alpine`. Ship the control and node code together. No new migration or image rebuild.
+
+## Desktop node supervision pilot
+
+See [Stage 1b](docs/node-supervision.md) for the restricted SSH command, grant directory, tests and rollback. Keep this isolated from normal startup. Retain the stop fence and capacity after a stop. Ship DB and control together. Keep migration 0058. No new migration or desktop image change.
+
+## Instance placement pilot
+
+See [scaling and placement](docs/ovhcloud-scaling-plan.md#implementation-status) for migration 0058, tests and rollback. Keep the registry internal until authenticated node supervision and reconciliation are ready. Only confirmed removal and storage detachment release capacity. Ship control and DB together. Keep the tables on rollback. No desktop image change.
+
+## Theme studio
+
+See [theme preview and agent checks](docs/plugin-appearance.md#test-a-theme-before-installation). Keep studio data limited to the approved theme and appearance declarations. Preserve app preview behavior and the static test result. Run the plugin-dev, ob-plugin-dev and creator suites separately, then `node scripts/verify-plugin-theme-studio.cjs` with Chrome and Playwright. Rebuild the desktop for the CLI, studio assets and creator guides. No migration.
+
+## Plugin appearance (2026-12-22)
+
+See [plugin themes and appearance packs](docs/plugin-appearance.md) for API 1.6.0, Night Garden, the theme template and verification. Keep seven required author colors and sixteen public frame colors. Only the host renders presets. Keep the new settings user-only, sound opt-in separate and inline renderer updates independent of chat draws. Keep legacy palette commands. Ship marketplace readers first, then control with the updated DB package, dashboard, CLI and rebuilt desktop together. No migration or React runtime change.
+
 ## Agent dialogs (2026-12-22)
 
 See [agent dialogs](docs/agent-dialogs.md) for native JSON and sandboxed React or HTML views, tests and rollout. Keep generated UI separate from approvals and private sign-in. Only the host submits a reviewed answer. Keep display-only views out of the prompt queue. Ship control, dashboard and rebuilt desktop together. No migration.
 
 ## Default React plugin UI (2026-12-22)
 
-See [React plugin authoring](docs/plugin-react.md) for plugin API 1.5.0, the four templates, tests and rollout. Keep React in the sandboxed app frame. The shell owns FABs, commands, grants and consent. Keep the published runtime digest immutable and retain builders for installed revisions. Verify the approved source, server and HTML together on recovery. Run the listed suites separately under Bun 1.4.5. Ship marketplace readers first, then control, dashboard, CLI and the rebuilt desktop together. Use React for new interactive apps and preserve the runtime of existing plugins. Use `--template plain` for plain TypeScript. Track authoring trials and staging checks separately. No database migration.
+See [React plugin authoring](docs/plugin-react.md) for plugin API 1.5.0, the four templates, tests and rollout. Keep React in the sandboxed app frame. The shell owns FABs, commands, grants and consent. Keep the published runtime digest immutable and retain builders for installed revisions. Verify the approved source, server and HTML together on recovery. Run the listed suites separately under Bun 1.5.0. Ship marketplace readers first, then control, dashboard, CLI and the rebuilt desktop together. Use React for new interactive apps and preserve the runtime of existing plugins. Use `--template plain` for plain TypeScript. Track authoring trials and staging checks separately. No database migration.
 
 ## Plugin camera, microphone and screen capture (2026-12-21)
 
@@ -14,7 +382,7 @@ The [device bridge](apps/doc/src/pages/docs/plugins.mdx#device-and-media-access-
 
 ## Website login through the protected vault (2026-12-21)
 
-See [Chrome sign-in](docs/secure-sign-in-spec.md) for the default interactive login, owner approval and MFA, disposable Chrome, vault scope, tests and rollout. Keep the separate configured report command read-only. Website passwords never go to the desktop, the agent or ordinary chat. Ship control, web and the desktop image together. No migration.
+See [Chrome sign-in](docs/secure-sign-in-spec.md) for the guided website login, owner approval and MFA, disposable Chrome, vault scope, tests and rollout. The agent chooses the login path. Keep saved login use separate from final account approval. Observe delayed pages without replaying credentials and keep the conversation’s stop control available. Keep the separate configured report command read-only. Website passwords never go to the desktop, the agent or ordinary chat. Ship control, web and the desktop image together. No migration.
 
 ## Versioned plugin services (2026-12-21)
 
@@ -23,6 +391,10 @@ See [plugin services](docs/plugin-services.md) for API 1.4.0, source pins, deplo
 ## Plugin dependencies and recovery (2026-12-21)
 
 See [plugin dependencies](docs/plugin-dependencies.md) for plugin API 1.3.0, declaration syntax, CLI approval and rollback limits. Keep one version per account, verify each review and license, and check the graph again inside the account queue. Personal overrides cannot change Team Pack pins. Only administrators may publish exceptions between exact managed marketplace releases. Keep recovery points free of secrets and never uninstall as automatic compensation. Run the resolver, marketplace install-version (with `OPEN_BOT_MARKETPLACE_URL=http://market.test`), stack, pack, dashboard, CLI and plugin-kit suites separately. Ship control, dashboard, marketplace and desktop seed together. No migration.
+
+## Worker settings (2026-12-22)
+
+See [Manage Workers](apps/doc/src/pages/docs/workers.mdx#manage-workers). Keep `/config/workers` admin-only and protected from UI control, including both search paths. The isolated listener still checks the exact owner. Keep public pages and standalone hosting under `/config/endpoints`. Test the settings, routes, search, header, plugin catalog, Worker panel, nav-dom, UI control, CLI and Worker skill suites plus `node scripts/verify-worker-panel.cjs`. Ship dashboard and nav-dom together, then refresh the desktop CLI and guides. No migration or Worker image change.
 
 ## Worker deployments and isolated adapter pilot
 
@@ -71,6 +443,20 @@ Stage 13 adds [hosting operations and release checks](docs/standalone-sites.md#h
 [Stage 23](images/worker/README.md#limited-rollout-and-release-decision) keeps Worker ingress on hold. On a trusted clean Linux host with pinned local images, run `bun --no-env-file scripts/verify-worker-release.ts preflight`. Keep the full suite isolated per file and require executed evidence for the release legs. Never reuse a monitor run or infer release authority from a report. External checks, incident resolution, one trusted owner and 24 hours of live evidence are required. Test `scripts/worker-release.test.ts`, `scripts/worker-gates.test.ts` and `scripts/worker-e2e/contracts.test.ts`. Operator tools and docs only, no migration.
 
 [Stage 24](images/worker/README.md#concurrent-startup-check) requires `bun --no-env-file scripts/verify-workers.ts --overlap` in preflight. Keep Worker calls independent of the disposable desktop wake and persist only bounded host traces. Test `scripts/worker-gates.test.ts` and `apps/control/src/workers/pool.test.ts`. Run the full matrix on the integrated commit before any target exercise. Ship control and operator tools together. Refresh the desktop image for the plugin simulator port check. Rebuild and pin the `ack-v1` Worker image with control. Review and stage bundles again under that image. Test `apps/control/src/workers/ack.test.ts` and the real Docker runner suite. No migration.
+
+## Large Plugin Creator reviews (#625)
+
+See [large plugin reviews](docs/cli-harness-parity.md#large-plugin-reviews). Keep the full OpenCode transcript and one revision-bound user prompt. Page only the isolated CLI input at read boundaries. Checkpoints carry findings and cannot establish a verdict. Verify that a recorded bridge failure allows idle close without granting tests, installation or publication. Run the CLI bridge and council suites separately and `bun scripts/verify-plugin-cli-reviews.ts` with a local desktop image. Ship control and the rebuilt desktop together. No migration or marketplace change.
+
+## Codex and Claude Code plugin reviews
+
+See [Plugin Creator reviews](docs/cli-harness-parity.md#plugin-creator-reviews). Interactive councils can use isolated Codex or Claude Code sessions. Keep all reads under OpenCode permissions and verify the recorded model and revision. Never retry a review through normal CLI chat. Keep the daily guard and marketplace separate. Run the bridge and council suites separately and `bun scripts/verify-plugin-cli-reviews.ts` on a local desktop image. Ship control and the rebuilt desktop together. No migration.
+
+## Linux desktop cold starts
+
+Keep the image-owned Claude Code and Codex packages outside the persistent tools volume. Check them as `agent` in a temporary home before publishing the launcher links. Preserve checksum repair and user-installed tools. See [desktop cold starts](docs/desktop-cold-start.md) for the offline and control-plane benchmarks, CLI checks and image rollback. Rebuild the desktop image and verify the CLI inventory before recycling desktops. No migration.
+
+For existing desktops, measure a full wake with and without cached CLI catalogs. Keep discovery and the three-second and two-second shutdown grace periods intact. Clear the pending timeout when the child exits so the catalog helper can finish. Run the [bridge tests](apps/control/src/cli-bridge/acp.test.ts) and rebuild the desktop image for the updated bridge.
 
 ## CLI harness parity (2026-12-21)
 
@@ -226,6 +612,8 @@ Offline sandbox (2026-11-10, #12/#56): `ob-sandbox check|run` (`images/opencode/
 
 **Confinement truth (2026-12-08, #286/#173)**: the box needed root and the agent user has none — as `agent`, `ob-sandbox check|run` died on a bare `unshare: … Operation not permitted` (verified live), so agents reached for `bwrap`/`unshare -r`, which this container refuses too. The script now re-executes itself through the desktop's passwordless sudo (keeping `PATH`/`HOME`; `OB_SANDBOX_NO_ELEVATE=1` disables), and with no privilege path answers exit **3** with one JSON line `{"ok":false,"state":"confinement_unverified","reason","message","diagnostics":{uid,maxUserNamespaces,capEff,noNewPrivs,seccomp,unshare,sudoNopasswd},"next"}` — nothing runs and the receipt tells the agent to stay source-only. The box is also stronger: the outer setup (real root) builds the mounts with a private `/proc` (`--mount-proc`), then the command runs in a **child user namespace** (`unshare --user --map-root-user`), which locks the flags of every mount that already existed — measured in a live probe, a read-write remount of the source and writes to the agent's home are denied where real root could do both — and the command holds no capability in the desktop's namespaces (no `setns` back, no signals to other processes; `ulimit -u` now applies to it). `check` asserts each of those (source write, rw remount, agent-home write, egress, DNS, `/proc` private, scratch writable) and still prints `sandbox-ok`; the inner script creates `$BASE/.started` so a failure before the command ran is classified `namespaces_refused` instead of leaking the exit status. `--copy` chowns the copy to uid 0 so existing files stay modifiable under the mapped root. Documented limits: root-owned system paths (`/usr`, `/etc`, `/opt`) remain writable from inside and other users' `0600` files are unreadable — hostile code belongs in a sandbox thread. Seed `sandbox` skill + a seed AGENTS.md safety bullet teach the ladder (`check` → `run --copy` → exit 3 means source-only, never a weaker improvised box). Tests: `ob-sandbox.test.ts` (dry-run command shape, mount-before-userns ordering, inner script parses, typed exit-3 refusal on the unprivileged path, probe strings). Image only → `bun run images && bun run update`; no control or DB change.
 
+**Sandbox scratch (#438)**. Bind the source before hiding desktop `/tmp`, including checkouts staged under `/tmp/opencode`. Keep the work tree and private temporary files on one capped tmpfs. Test with `TEST_SANDBOX_IMAGE=<local-desktop-image> bun --no-env-file test images/opencode/ob-sandbox.test.ts` on Linux with Docker. The fixture runs the checkout’s launcher and CLI with the desktop capabilities. Rebuild the desktop image and seed guides with `bun run images && bun run update`. No migration.
+
 Step caps (2026-10-24; default doubled + per-user config 2026-10-27): the seed `build` agent runs with a 512-step guard by default (`images/opencode/seed/opencode.json`, forced every boot by the entrypoint's jq merge, which also derives `agent.build-unlimited` = build minus the cap — omitting `steps` is Infinity in opencode, so the opt-out is a second agent, never `steps: 0`). The entrypoint reads the per-user override from `~/.config/open-bot/agent-cap.json` (`{stepCap}`, written by `images/opencode/apply-agent-cap.sh`; invalid/missing = 512). The user sets it in Config → Chat (« Limite d'étapes par tour », empty = default): `GET/PUT /api/agent-cap` (session auth, int 1–100000 or null) stores `desktops.agent_step_cap` (migration 0023, null = 512; `DEFAULT_AGENT_STEP_CAP`/`validAgentStepCap` in `packages/db`), `syncAgentCap` (`apps/control/src/docker.ts`) pushes the file, live-jq-merges `opencode.json`, and restarts opencode when the live value differs (busy turns drain first); the `onDesktopUp` hook re-pushes on every wake. `/api/me` carries `agentStepCap`/`agentStepCapDefault`. A turn that hits the cap is forced into a text-only reply and cannot resume, which long councils kept triggering. The caller opts out per session: `POST /api/threads` and the dashboard `POST /api/opencode/session` accept `steps: "unlimited"` (anything else 400) and map it onto the `build-unlimited` agent through `createSession` (`apps/control/src/cron.ts`); `ob-thread start --steps unlimited` (works with `--council`, so every long member is uncapped in one flag) and the blank composer's « Sans limite d'étapes » checkbox (`apps/web/src/Workspace.tsx`, rides `blankSessionBody()` into the first send) are the two surfaces. DB migration + seed/image + control + web changed → `bun run images && bun run update` for existing desktops.
 
 **Step cap on a live member (2026-12-09, #168)**: `--steps unlimited` only ever set the opencode *session's* agent, and opencode picks a turn's agent from the **prompt body** alone — an agent absent from the body means its default agent (measured on 1.19.6: an unlimited-created session, prompted without the field, stopped at the cap and its stored agent flipped to `build`), so every follow-up `ob-thread post` put an unlimited member back under the cap. The binding now lives in the control plane: `thread_models.agent` (migration 0035: `build-unlimited` | `build` | null = never chosen; `setThreadModel` is present-set/omitted-keep, so the dashboard pickers that save only the model halves never drop it) is written by `POST /api/threads` with `steps: "unlimited"`, and `applyModelChoice`/`applyThreadModelChoice` (`apps/control/src/effort.ts`) stamp it onto every prompt (an explicit `agent` from the caller wins; `storedThreadAgent` hands back only the two desktop agents, so a stray value is never sent upstream where opencode would refuse the whole prompt). It is tri-state like model and effort: `ob-thread post ID [--steps unlimited|default] TEXT` switches and sends, `ob-thread model ID --steps unlimited|default` switches without posting (`POST /api/threads/:id/model` body `steps`, null/`default` = the capped agent), and `--at` cannot carry it (switch first). `GET /api/threads/:id/model` carries `stepCap` (the cap the prompts run under: the user's configured value, else 512, or `"unlimited"`) and `thread.steps` (the pinned binding); `ob-thread model` prints it as `steps`. Every desktop status receipt (`GET /api/threads/:id/status`, so `ob-thread wait`) and each council-status member carries `stepCap`, plus `stepCapReached` + `steps` when the **newest finished turn** ran to the cap: a capped turn ends on opencode's forced text-only step and reads as a clean `done`, so the verdict is a count, never prose — `stepLimitReached` counts the turn's assistant messages back to its user prompt and fires at `>= cap` on the capped agent. The walk crosses opencode's own mid-turn compaction messages (a `compaction` part on the request, the synthetic "Continue if you have next steps…" follow-up marked `metadata.compaction_continue` — shapes from the 1.19.6 source) and counts a compaction's summary as a step, because opencode spends one step of the cap on it: measured on 1.19.6 with a stub provider, a 6-step cap with one mid-turn compaction is cut at five main assistant messages and a 9-step cap at eight, so main messages plus summaries reads the cap exactly — a walk that skipped the summaries read one short per compaction and stayed silent on real turns, which nearly all compact, where a naive walk restarted at the compaction and stayed silent on most. A user message that merely follows a summary is a real prompt (after a manual `/compact`), so it still starts a turn; a turn resting on the "Continue…" message is in flight, not finished. Not complete (pruned messages hide steps) and compared against the cap as it stands now — a turn that ended cleanly under a higher cap reads as cut once the cap is lowered beneath its step count. `ob-thread council status` tags each member with `steps: N` / `steps: unlimited`, prints a `STEP CAP` line with the ready relaunch (`ob-thread post ID --steps unlimited "continue: ..."`), and `ob-thread wait` says the same on stderr beside its JSON. The stuck nudge runs on the thread's own agent (`threadNudgeAgent`) instead of a hard-coded `build`; the **watchdog** wrap-up stays on the capped agent on purpose — a security stop must not hand an unlimited member an uncapped turn (the binding is re-applied on the thread's next ordinary prompt). The dashboard's « Sans limite d'étapes » checkbox (`POST /api/opencode/session` with `steps: "unlimited"`) used to send the agent on the create body only, so every later dashboard prompt ran capped; it now stores the same binding, the fork (`thread-split.ts`) copies it, and `PUT /api/thinking` with a `sessionId` no longer deletes the row it lives on when the effort clears. A sandbox thread reports no `stepCap` on the model view (its profile sets the limit). A stalled or step-cut member also lists the live `ob-process` jobs it still owns (`ownedProcessReport`: one `docker exec` per status call shared across a council, 4 s wait, and the exec client itself is killed past `OWNED_PROCESSES_EXEC_MS` — `opencodeExec` takes a timeout — so a saturated desktop keeps no hanging exec behind the race; the field is absent — unknown, never "none" — when the desktop does not answer). Jobs started without `--session` are recorded by `ob-process` under `unknown`: they are counted as `unattributedProcesses` instead of letting an empty list read "none running", and the `processes` skill makes `--session` the rule. Seed `thread`/`council` skills drop the stale "256 steps / cannot resume" wording. Tests: `threads.test.ts`, `councils.test.ts`, `effort.test.ts` (the count across a compaction, the manual-compact boundary, the in-flight case, `threadNudgeAgent`), `thread-split.test.ts`, `step-cap-server.test.ts` (the checkbox and the effort clear through the real HTTP server), `packages/db` `index.test.ts`, `scripts/ob-thread.test.ts` (switch bodies, refused values, the status/council lines including the unattributed count and a once-only owned line, an older control plane without the fields). DB migration + seed skill/CLI + control changed → `bun run update`, then `bun run images && bun run update` for existing desktops; threads started unlimited before it keep their session-level agent but are capped again on their next prompt unless switched once with `ob-thread model ID --steps unlimited`.
@@ -254,7 +642,7 @@ Member transcripts on the main thread's timeline UI + Stop council (2026-11-04):
 
 ## Council-first delegation (enforced)
 
-Agent-started work runs in councils, not loose threads (2026-11-21): `POST /api/threads` (`startThread` in `apps/control/src/threads.ts`) rejects any non-sandbox start without a `council` name — 400 naming the fix — so helpers, background jobs, detached long jobs, and persona teammates (a one-member council is the single-helper shape; `--persona` rides the member) group in the council viewer and wake the coordinator as a team instead of polluting the dashboard thread list. `standalone: true` (`ob-thread start --standalone`, guarded in the CLI too) is the explicit bypass reserved for a separate thread the user asked for; it refuses combination with `--council`/`--sandbox`, and sandbox starts stay exempt (the dashboard's cookie-auth sandbox launch is the only non-agent caller). Quick in-turn fan-out still uses the task tool — it creates no dashboard thread. Seed AGENTS.md (`## Team`, `## Working rules`) and the `council`/`thread`/`persona` skills teach council-first; persona delegation now happens as council members, so delegated teammates are followed in the council pane rather than their own visible thread unless the user asked for a separate thread. Control + CLI/seed changed → existing desktops need `bun run images && bun run update`.
+Agent-started work runs in councils, not loose threads (2026-11-21): `POST /api/threads` (`startThread` in `apps/control/src/threads.ts`) rejects any non-sandbox start without a `council` name — 400 naming the fix — so helpers, background jobs, detached long jobs, and persona teammates (a one-member council is the single-helper shape; `--persona` rides the member) group in the council viewer and wake the coordinator as a team instead of polluting the dashboard thread list. `standalone: true` (`ob-thread start --standalone`, guarded in the CLI too) is the explicit bypass reserved for a separate thread the user asked for; it refuses combination with `--council`/`--sandbox`, and sandbox starts stay exempt (the dashboard's cookie-auth sandbox launch is the only non-agent caller). Keep work that fits the active persona in the current chat. All delegation, even quick help or a whole task for a specialist, uses council members. Compare the active ID in `teamSystemLine` with the roster to avoid self-delegation. Opening a separate conversation requires an explicit user request. Seed AGENTS.md (`## Team`, `## Working rules`) and the `council`/`thread`/`persona` skills teach council-first; persona delegation now happens as council members, so delegated teammates are followed in the council pane rather than their own visible thread unless the user asked for a separate thread. Run the seed-agents, prompt-send, personas, threads and ob-thread tests separately. Ship control with the rebuilt desktop via `bun run images && bun run update`.
 
 ## Sandbox threads (untrusted prompts)
 
@@ -451,7 +839,7 @@ Deployed 2026-12-10 (`bun run update`; migration 0036 at boot). The same bench a
 - **Full-size files for a few hundred pixels of column.** PNG/JPEG/WebP snapshots get a 1280 px WebP thumbnail beside the original through `Bun.Image`, the runtime's own pipeline (no dependency; the decode and the encode run off the JavaScript thread, bytes are handed to it — never a path, which would read any file). A runtime without it (before Bun 1.3.14), a file it cannot decode and animated GIFs are served whole, as before. It is served as `/api/workspace/snapshot/<id>/thumb.webp` with the same yearly `immutable` caching. Chat shows the thumbnail; the lightbox and the download use the original; a thumbnail that cannot be read falls back to it. Measured 430 KB PNG → 19 KB, 5.9 MB PNG → 165 KB. Manifest rows carry `width`/`height` (its `metadata()`, so a turned photo reports the size it is shown at; `workspace_media.width/height`, migration 0036) and `thumb`.
 - **A hidden view fetched on every open.** Projects and Media mount on first use and stay mounted; the vault had fetched every album cover, full size, while its tab was not open (7.6 MB here), and its covers and tiles are lazy now. The model catalog (`/api/models` probes every provider and takes seconds) and the cron list load 1.5 s after the open thread painted (`useSettledTask`).
 
-`bun scripts/verify-dashboard-media.ts --url … --thread ses_…` proves the behavior in the host's Chrome on a desktop and a phone viewport (36 checks): only media near the viewport has a source, image requests stay near the visible ones, no live-route request once snapshots exist, nothing fetched twice, boxes are reserved and no image moves the layout when its bytes land on a throttled link, scrolling loads the rest and older history, the lightbox shows the original, the manifest is kept, no sideways overflow, console clean. Tests: `near-viewport.test.ts` (the geometry), `media-manifest.test.ts`, `api-single-flight.test.ts`, `media-scope.render.test.tsx`, `hooks.render.test.tsx` (reconnect counting), `build-mode.test.ts`; control `workspace-snapshots.test.ts` (adoption, manifest, thumbnail and the size a turned photo shows at), `workspace-snapshots-server.test.ts` (the routes through the real listener, thumbnail served as WebP), `docker.test.ts` (the phase while a start job runs). `@types/bun` 1.4.5 carries the pipeline's types. Deploy: control + web → `bun run update` (rebuilds the control image and applies migration 0036 at boot; its `oven/bun:1.4` has the pipeline); no desktop image change. A dashboard-only deploy (`bun run deploy:dashboard`) works against the old control plane (GET fallback, whole snapshots, lazy loading) but keeps the phase-flap reloads until the control ships.
+`bun scripts/verify-dashboard-media.ts --url … --thread ses_…` proves the behavior in the host's Chrome on a desktop and a phone viewport (36 checks): only media near the viewport has a source, image requests stay near the visible ones, no live-route request once snapshots exist, nothing fetched twice, boxes are reserved and no image moves the layout when its bytes land on a throttled link, scrolling loads the rest and older history, the lightbox shows the original, the manifest is kept, no sideways overflow, console clean. Tests: `near-viewport.test.ts` (the geometry), `media-manifest.test.ts`, `api-single-flight.test.ts`, `media-scope.render.test.tsx`, `hooks.render.test.tsx` (reconnect counting), `build-mode.test.ts`; control `workspace-snapshots.test.ts` (adoption, manifest, thumbnail and the size a turned photo shows at), `workspace-snapshots-server.test.ts` (the routes through the real listener, thumbnail served as WebP), `docker.test.ts` (the phase while a start job runs). `@types/bun` 1.5.0 carries the pipeline's types. Deploy: control + web → `bun run update` (rebuilds the control image and applies migration 0036 at boot; its `oven/bun:1.5.0` has the pipeline); no desktop image change. A dashboard-only deploy (`bun run deploy:dashboard`) works against the old control plane (GET fallback, whole snapshots, lazy loading) but keeps the phase-flap reloads until the control ships.
 
 ## Browser conversation SQLite + delta sync
 
@@ -473,7 +861,7 @@ Provider-aware catalog (2026-11-03): the spec list in `voice-providers.ts` is th
 
 ## Provider catalogs (all provider config, 2026-11-03)
 
-The voice treatment now applies to every provider kind. Shared shape in `apps/control/src/provider-catalog.ts` (`CatalogSpec`: typed provider id, `vaultSlug`, credential `fields[]`, `models[]`, `defaultModel`, `allowCustomModel`) with per-kind catalogs in `image-providers.ts` / `video-providers.ts` (model lists merged — `videoModelCatalog` is derived, pattern guards kept) / `model3d-providers.ts` / `system1.ts` (specs extend `CatalogSpec` with endpoint metadata) / `watchdog-catalog.ts` (extracted from `watchdog.ts`, re-exported, so `team.ts` validates without a cycle). Flat storage parses through `parseImageConfig`/`parseVideoConfig`/`parseModel3dConfig` into discriminated unions (account-backed variants cannot lack an account id); the `*AuthReady` checks are those parsers. Media/LLM kinds set `allowCustomModel: true` — the model select is the curated path and Custom stays an explicit escape hatch (new Replicate slugs, just-released models), unlike voice's closed lists. Vault slugs live on the specs (`key-vault.ts` derives its slug lookups from the catalogs; `KeyVaultField` gained `secret`, slug ids are the `KeyVaultSlug` union). Team overlay: `normalizeCatalogOverlay` in `team.ts` validates image/video/model3d/system1/watchdog sections on save (unknown provider throws, blank model fills the default — the merge test's model-clear expectation changed accordingly), provider ids in `TeamProviderOverlay` (control `team.ts` + web `api.ts`) are the catalog id unions so a hand-typed provider name does not compile (untrusted JSON crosses only through `parseProviders`/save validation; the admin import resolves ids through the catalogs, unknown imports as unset), the admin sections have no free-text fallback — a missing catalog renders an explicit "control plane is older than this dashboard" caption instead of manual provider entry — and `GET /api/admin/team` serves `providerCatalogs` beside `voiceProviders`. Web: `apps/web/src/provider-catalog.ts` + `ProviderFields.tsx` (`CatalogFields`, `CatalogModelSelect`) drive a single `MediaProviderForm` behind the Image/Video/Model3d wrappers, the Watchdog and System1 forms (System1 keeps its endpoint composition, field visibility now comes from `spec.fields`), `KeyVault.tsx` reads `field.secret`, and the admin Team tab renders those sections through `TeamProviderFields` (chat is the exception: since 2026-11-10 `TeamChatFields` in `apps/web/src/admin/TeamChatFields.tsx` picks the provider from the admin desktop's connected OpenCode providers via `GET /api/models` and lists only that provider's models in the model select — switching provider takes its first model, a saved pick missing from the setup stays visible flagged; it previously listed the key-vault `chatProvider` slugs with a free-text model, which never followed the actual OpenCode logins). No DB migration; storage shapes unchanged.
+The voice treatment now applies to every provider kind. Shared shape in `apps/control/src/provider-catalog.ts` (`CatalogSpec`: typed provider id, `vaultSlug`, credential `fields[]`, `models[]`, `defaultModel`, `allowCustomModel`) with per-kind catalogs in `image-providers.ts` / `video-providers.ts` (model lists merged — `videoModelCatalog` is derived, pattern guards kept) / `model3d-providers.ts` / `system1.ts` (specs extend `CatalogSpec` with endpoint metadata) / `watchdog-catalog.ts` (extracted from `watchdog.ts`, re-exported, so `team.ts` validates without a cycle). Flat storage parses through `parseImageConfig`/`parseVideoConfig`/`parseModel3dConfig` into discriminated unions (account-backed variants cannot lack an account id); the `*AuthReady` checks are those parsers. Media/LLM kinds set `allowCustomModel: true` — the model select is the curated path and Custom stays an explicit escape hatch (new Replicate slugs, just-released models), unlike voice's closed lists. Vault slugs live on the specs (`key-vault.ts` derives its slug lookups from the catalogs; `KeyVaultField` gained `secret`, slug ids are the `KeyVaultSlug` union). Team overlay: `normalizeCatalogOverlay` in `team.ts` validates image/video/model3d/system1/watchdog sections on save (unknown provider throws, blank model fills the default — the merge test's model-clear expectation changed accordingly), provider ids in `TeamProviderOverlay` (control `team.ts` + web `api.ts`) are the catalog id unions so a hand-typed provider name does not compile (untrusted JSON crosses only through `parseProviders`/save validation; the admin import resolves ids through the catalogs, unknown imports as unset), the admin sections have no free-text fallback — a missing catalog renders an explicit "control plane is older than this dashboard" caption instead of manual provider entry — and `GET /api/admin/team` serves `providerCatalogs` beside `voiceProviders`. Web: `apps/web/src/provider-catalog.ts`, `CatalogFields` in `ProviderFields.tsx` and `InventoryPicker` drive a single `MediaProviderForm` behind the Image/Video/Model3d wrappers, the Watchdog and System1 forms (System1 keeps its endpoint composition, field visibility now comes from `spec.fields`), `KeyVault.tsx` reads `field.secret`, and the admin Team tab renders those sections through `TeamProviderFields` (chat is the exception: since 2026-11-10 `TeamChatFields` in `apps/web/src/admin/TeamChatFields.tsx` picks the provider from the admin desktop's connected OpenCode providers via `GET /api/models` and lists only that provider's models in the model select — switching provider takes its first model, a saved pick missing from the setup stays visible flagged; it previously listed the key-vault `chatProvider` slugs with a free-text model, which never followed the actual OpenCode logins). No DB migration; storage shapes unchanged.
 
 **The plugin's recall bounds live where the plugin reads them (2026-12-11, #165)**: `images/opencode/seed/openviking-config.json` is copied to `~/.config/opencode/openviking-config.json` at every boot, but `@openviking/opencode-plugin` 2026.10.14 — what opencode resolves for the seed's `@latest` — no longer reads that file: every knob comes from the `plugin` section of `~/.openviking/ovcli.conf` or an `OPENVIKING_*` variable, and no reader of the old file remains in the package. The bounds it declared were therefore not applied (`autoRecall.limit: 6` against a live default of 10); only what the control plane passes as environment was live (`docker.ts`: the server URL, key, peer id, `OPENVIKING_RECALL_PEER_SCOPE=actor`). The entrypoint now writes a `plugin` section into the `ovcli.conf` it already writes — `recallLimit: 6`, `recallMaxTokens: 1600` (the plugin's own default, sent only when configured), `recallDedupTurns: 5` — and keeps the old file for a desktop whose cached plugin still reads it. The automatic-context half of #165 is a wake: a `[council: …]` or `[teammate]` message is posted as an ordinary prompt (`delegations.ts`) and the plugin recalls on its text. The plugin declares `recallQueryFilters` and reads no such filter on recall in 2026.10.14 (only `captureFilters` is applied), so the section carries the rule for the version that applies it: `d/^\[(council:|teammate\])/`, in the plugin's own rule syntax — the character after the operator is the delimiter, so the pattern cannot contain `/`; a first draft used `|` and its alternation ended the pattern ("unknown flag t"). Verified through the plugin's own `compileInputFilters`/`applyInputFilters`: it drops both wake forms and keeps a user's words, a cron run, and a reply that only mentions a wake. It does nothing until upstream applies it (volcengine/OpenViking). A seed-plugin hook cannot stand in: the plugin list is sorted (`unique` in the entrypoint), so the seed's hooks run before the plugin's prompt hook, and the context is written under an internal metadata key afterwards. `images/opencode/viking-knobs.ts` — started in the background by the entrypoint, `--once` to skip the wait for the plugin to be installed — reads the installed plugin's `config-schema.mjs` and appends one line to `~/.open-bot/viking-knobs.log`: how many keys were written, which the installed plugin does not know (ignored by it), and which are declared but not applied in that version (`APPLIED_FROM`, a hand-kept floor: `recallQueryFilters` from 2026.11.1). It never fails a boot. Tests: `viking-knobs.test.ts` (the written keys against the 81 knob names captured from 2026.10.14, the rule's shape, the report for each state, the script's exits, the image and entrypoint wiring). Image only → `bun run images && bun run update`; no control or DB change.
 
@@ -636,7 +1024,7 @@ The host runs in one of two application modes — a whole-host toggle the admin 
 
 **Team OpenViking overlay & centralized OpenAI OAuth broker (2026-12-12):** OpenViking is now part of team mode (`providers.viking` in `TeamProviderOverlay`, `resolveVikingProvider` in `apps/control/src/key-vault.ts` with vault fallback for `cloudflare`/`openai`/`google`, `TeamVikingFields` in Admin → Team, and read-only team-mode lock on Config → Memory `VikingModels`/`PUT /api/viking`). `ensureTeamVikingOverlay` runs once at boot to seed `providers.viking` on already-team hosts from the admin's own desktop row (`db.getRawVikingProvider`), preventing fallback to stale legacy `viking_provider (id=1)` credentials; `syncViking` recreates running `ob-vk-*` containers live when `OPENVIKING_CONF_CONTENT` drifts, `resolveVikingVlm` derives Cloudflare custom-VLM `apiBase` from `embedAccountId`, and `team_opencode_auth` merges into OpenCode-sourced VLM lookup at boot. For ChatGPT/OpenAI OAuth in team mode, `apps/control/src/openai-oauth-broker.ts` stores the admin's OAuth grant in `app_settings.team_openai_oauth`, serializes single-flight refreshes against `auth.openai.com/oauth/token`, and serves `POST /llm/openai/v1/responses` to `chatgpt.com/backend-api/codex/responses` (system/developer → `instructions`, `store: false`, `stream: true` with SSE-to-JSON collection for non-streaming callers, Codex headers, 1x `401` refresh retry, Responses API token usage/quotas, sandbox tokens refused). Every team desktop — admin included — routes `openai` through `${OPEN_BOT_CONTROL_URL}/llm/openai/v1` using its own `llmToken` so only the control plane refreshes the grant; `connectedModels` filters brokered `openai` models to the Codex-eligible subset, switching back to personal mode restores the latest OAuth token to the admin desktop, and Admin → Team exposes broker status + Synchronize/Disconnect (`DELETE /api/admin/team/openai-oauth`). Tests: `openai-oauth-broker.test.ts`, `team-viking-server.test.ts`, `team-resolvers.test.ts`, `team.test.ts`, `viking-models.test.ts`, `docker.test.ts`, web `team-viking.render.test.tsx`, `viking-models.render.test.tsx`. Control + web only (no DB migration or desktop image change) → `bun run update`.
 
-**Deferred member relaunch (2026-12-08, #285):** a provider usage limit with a known reset is data: `providerResetAt` parses the provider's `reset(s) at …` stamp (zone-less = UTC, fractional seconds and offsets accepted), `stopSourceFor` adds `stopKind: "usage_limit"`, and `ob-thread wait`/`status` plus `council status` report `stopKind`, `resetAt`, `providerLimit`. Both wakes carry the ready command: `ob-thread post <member> --at <reset + 5 min> "continue: ..."`. `ob-thread post ID --at TIME TEXT` (ISO with Z/offset, or `+30m`/`+2h`; flags before the text; an empty `--at` is a usage error, never an immediate post; `at_in_past` under 30 s, `at_too_far` over 30 days) stores a one-shot `cron_jobs` row (`runKind: "post"`, migration 0034 `target_session_id`): one pending post per member, a second `--at` replaces it. At TIME it posts what a direct post sends, or skips when the session is gone, the council closed, the member busy, or a newer turn started; a prelude failure (desktop start, endpoint) re-arms the row with the same bounded three-attempt retry as a delivery failure and retires it with a failed outcome notice instead of stranding it past due; outcome: a `cron_notice` and a never-dropped `notice` line to the coordinator. `ob-thread post ID --scheduled` inspects, `ob-cron remove JOBID` cancels; deleting the member or closing the council cancels too. Known limit: a control-plane crash mid-fire leaves the row past-due (no boot reconcile yet); an older control plane treats a pending `post` row as a prompt. DB migration 0034 + control + CLI/seed → `bun run update`, then `bun run images && bun run update`.
+**Deferred member relaunch (2026-12-08, #285):** a provider usage limit with a known reset is data: `providerResetAt` parses the provider's `reset(s) at …` stamp (zone-less = UTC, fractional seconds and offsets accepted), `stopSourceFor` adds `stopKind: "usage_limit"`, and `ob-thread wait`/`status` plus `council status` report `stopKind`, `resetAt`, `providerLimit`. Both wakes carry the ready command: `ob-thread post <member> --at <reset + 5 min> "continue: ..."`. `ob-thread post ID --at TIME TEXT` (ISO with Z/offset, or `+30m`/`+2h`; flags before the text; an empty `--at` is a usage error, never an immediate post; `at_in_past` under 30 s, `at_too_far` over 30 days) stores a one-shot `cron_jobs` row (`runKind: "post"`, migration 0034 `target_session_id`): one pending post per member, a second `--at` replaces it. At TIME it posts what a direct post sends, or skips when the session is gone, the council closed, the member busy, or a newer turn started; a prelude failure (desktop start, endpoint) re-arms the row with the same bounded three-attempt retry as a delivery failure and retires it with a failed outcome notice instead of stranding it past due; outcome: a `cron_notice` and a never-dropped `notice` line to the coordinator. `ob-thread post ID --scheduled` inspects, `ob-cron remove JOBID` cancels; deleting the member or closing the council cancels too. With [migration 0063](docs/ovhcloud-scaling-plan.md#scheduled-job-claims), the scheduler flags interrupted dispatches in `lastError` at startup. Check the destination before retrying. The consumed time cannot replay and a separately committed retry keeps its time and attempt count. A controller predating 0034 treats a pending `post` row as a prompt. DB migration 0034 + control + CLI/seed → `bun run update`, then `bun run images && bun run update`.
 
 ### Team-config freshness in open dashboards (2026-12-07)
 

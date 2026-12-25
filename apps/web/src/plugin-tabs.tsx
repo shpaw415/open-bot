@@ -20,7 +20,9 @@ import AccessibleDialog, {
 } from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
 import { DevicePermission, captureIssue, type DeviceIssue, type DeviceRequest } from "./DevicePermission"
-import { MediaRelay } from "./plugin-media"
+import { useDashboardFrame } from "./dashboard-frame"
+import { coordinatedCapture } from "./dashboard-microphone"
+import { browserAllowsCapture, MediaRelay } from "./plugin-media"
 import { AppPages } from "./app-pages"
 import {
   type AppRecent,
@@ -379,14 +381,16 @@ export function appTabFrameProps(isolated: boolean) {
 // asks the shell to capture, and the shell relays the live tracks over an
 // in-page WebRTC loopback, so an opaque-origin frame gets a real MediaStream
 // without being a secure context. Location fixes and clipboard writes cross
-// the same bridge as plain messages. The shell owns every permission (its
-// own trusted origin); the user confirms per app tab and kind.
+// the same bridge as plain messages. The shell checks browser grants for
+// camera and microphone and remembers explicit choices per app tab and kind.
 function mediaConstraints(value: unknown): boolean | MediaTrackConstraints {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as MediaTrackConstraints
   return value === true
 }
 
 type MediaAsk = DeviceRequest & {
+  reply?: MessagePort
+  microphone?: AbortController
   relay?: number
   deadline?: ReturnType<typeof setTimeout>
   geoOpts?: PositionOptions
@@ -1043,7 +1047,7 @@ export function AppTab(props: AppTabProps) {
   const { identity, tab, passive, surface } = props
   const host = useContext(WindowContext)
   const desktopKey = host?.desktop && [host.windowId, host.desktop.revision, tab.tabId, tab.path]
-  const key = JSON.stringify([desktopKey, identity, tab.pluginId, tab.installId, !!passive, surface?.kind, surface?.id])
+  const key = JSON.stringify([desktopKey, identity, tab.pluginId, tab.installId, tab.frameRevision, !!passive, surface?.kind, surface?.id])
   return <AppTabFrame key={key} {...props} />
 }
 
@@ -1064,7 +1068,9 @@ export type AppTabProps = {
 }
 
 function AppTabFrame({ tab, surface, passive = false, launch = null, identity = "", onNavigate, onClose, onPaneWidth }: AppTabProps) {
-  const [src, setSrc] = useState("")
+  const [documentFrame, setDocumentFrame] = useState({ url: "", staticRevision: "", staticTab: "" })
+  // Static frames have no bridge URL or frameRef, including after navigation.
+  const src = documentFrame.staticRevision ? "" : documentFrame.url
   const [isolated, setIsolated] = useState(false)
   const [phase, setPhase] = useState<"minting" | "ready" | "error">("minting")
   const [error, setError] = useState("")
@@ -1105,6 +1111,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   const voiceBusy = useFrameVoice(frameRef, phase === "ready" ? src : "", isolated, tab.pluginId,
     voice, frameVisible && (!desk || desk.active))
   const frameExpanded = surface?.kind !== "floating" || surface.expanded
+  const canReuseMediaGrant = useRef(false)
+  canReuseMediaGrant.current = !passive && !isolated && frameVisible && frameExpanded && !blocked
   const paneKind: "primary" | "secondary" | "modal" | "widget" =
     surface?.kind === "modal"
       ? "modal"
@@ -1134,8 +1142,11 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   const bridges = useRef(new Map<string, MediaRelay>())
   const retryRef = useRef<MediaAsk | null>(null)
   const captureIds = useRef(new Map<string, MediaAsk>())
-  const forgetCapture = (req: MediaAsk) => {
+  const forgetCapture = (req: MediaAsk, retry = false) => {
     clearTimeout(req.deadline)
+    // Release the dictation reservation even if the browser is still waiting.
+    req.microphone?.abort()
+    if (!retry) req.reply?.close()
     if (captureIds.current.get(req.id) === req) captureIds.current.delete(req.id)
     if (retryRef.current === req) retryRef.current = null
   }
@@ -1146,7 +1157,13 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (target) sendToFrame(target, msg)
   }, [])
   const appWindow = usePluginWindow(tab,identity,launch,Boolean(onPaneWidth),postToFrame)
+  const replyMedia = (req: MediaAsk, message: Record<string, unknown>) => {
+    const data = { source: "open-bot-shell", id: req.id, ...message }
+    if (req.reply) req.reply.postMessage(data)
+    else postToFrame(data)
+  }
   const denyPost = (req: MediaAsk, error: string) => {
+    if (req.kind === "media") replyMedia(req, { type: "media-denied", error })
     forgetCapture(req)
     if (req.kind === "geo") {
       postToFrame({
@@ -1166,31 +1183,25 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       })
       return
     }
-    postToFrame({
-      source: "open-bot-shell",
-      type: "media-denied",
-      id: req.id,
-      error,
-    })
   }
-  const releaseBridge = (id: string) => {
+  const releaseBridge = (id: string, reason?: string) => {
     const req = captureIds.current.get(id)
-    if (req?.kind === "media") forgetCapture(req)
+    if (req?.kind === "media") {
+      if (reason) denyPost(req, reason)
+      else forgetCapture(req)
+    }
     const bridge = bridges.current.get(id)
     bridges.current.delete(id)
     bridge?.close()
   }
   const cancelMedia = (req: MediaAsk, reason?: string) => {
     if (captureIds.current.get(req.id) !== req) return
-    if (askRef.current === req) {
-      askRef.current = askQueue.current.shift() ?? null
-      setMediaAsk(askRef.current)
-    } else {
+    if (askRef.current === req) advanceAsk()
+    else {
       askQueue.current = askQueue.current.filter(item => item !== req)
     }
     if (retryRef.current === req) setMediaDenied(null)
-    releaseBridge(req.id)
-    if (reason) denyPost(req, reason)
+    releaseBridge(req.id, reason)
   }
   const dismissFailure = () => {
     if (retryRef.current) cancelMedia(retryRef.current, "permission denied")
@@ -1203,7 +1214,15 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   // interaction, even before the shell's MutationObserver has rerendered.
   const mayApproveDevice = () => captureAllowed(captureEpoch.current) &&
     (!desktopRef.current || !document.querySelector('[role="dialog"][aria-modal="true"],dialog[open]'))
-  const startBridge = async (req: MediaAsk) => {
+  const canAutoCapture = (req: MediaAsk) => {
+    const frame = frameRef.current
+    if (!frame || (!desktopRef.current && !req.reply) || !canReuseMediaGrant.current ||
+        document.hidden || !mayApproveDevice() || frame.closest("[inert], [hidden]")) return false
+    if (frame.isConnected && frame.checkVisibility?.({ visibilityProperty: true }) === false) return false
+    const dialogs = document.querySelectorAll('[aria-modal="true"],dialog[open]')
+    return !dialogs.length || dialogs[dialogs.length - 1]?.contains(frame)
+  }
+  const startBridge = async (req: MediaAsk, automatic = false) => {
     const epoch = captureEpoch.current
     const current = () => captureAllowed(epoch) && captureIds.current.get(req.id) === req
     if (!current()) return
@@ -1212,16 +1231,20 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       const devices = navigator.mediaDevices
       if (!devices) throw new Error("device capture needs a secure context — open the dashboard over https or localhost")
       if (req.display && !devices.getDisplayMedia) throw new Error("screen capture is unavailable")
+      if (!req.display && req.audio) req.microphone = new AbortController()
       stream = req.display
         ? await devices.getDisplayMedia({ video: req.video || true, audio: req.audio })
-        : await devices.getUserMedia({ audio: req.audio, video: req.video })
-      if (!current()) {
+        : await coordinatedCapture({ audio: req.audio, video: req.video }, false, req.microphone?.signal)
+      if (!current() || (automatic && !canAutoCapture(req))) {
         for (const track of stream.getTracks()) track.stop()
-        return
+        return cancelMedia(req, "unavailable")
       }
       clearTimeout(req.deadline)
       const send = (message: Record<string, unknown>) => {
-        if (current()) postToFrame({ source: "open-bot-shell", id: req.id, ...message })
+        if (!current()) return
+        if (automatic && message.type === "media-offer" && !canAutoCapture(req))
+          return cancelMedia(req, "unavailable")
+        replyMedia(req, message)
       }
       const bridge = new MediaRelay(stream, send, () => {
         if (captureIds.current.get(req.id) !== req) return
@@ -1244,8 +1267,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         retryRef.current = req
         decisions.current.delete(askKey(req))
       } else {
-        releaseBridge(req.id)
-        denyPost(req, caught instanceof Error ? caught.message : "device capture failed")
+        releaseBridge(req.id, caught instanceof Error ? caught.message : "device capture failed")
       }
       setMediaDenied({ req, issue, retry })
     }
@@ -1355,19 +1377,23 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (req.kind === "media") {
       const timeout = req.relay === 2 ? 120_000 : 12_000
       req.deadline = setTimeout(() => cancelMedia(req, "device request expired"), timeout)
-      if (req.relay === 2) postToFrame({ source: "open-bot-shell", type: "media-pending", id: req.id })
+      if (req.relay === 2) replyMedia(req, { type: "media-pending" })
     }
+    reviewAsk(req)
+  }
+  const advanceAsk = () => {
+    askRef.current = null
+    setMediaAsk(null)
+    // A choice made while a request was queued can settle it immediately.
+    while (!askRef.current && askQueue.current.length) reviewAsk(askQueue.current.shift()!)
+  }
+  const reviewAsk = (req: MediaAsk) => {
     // The browser's screen picker needs a new user activation every time.
     const prior = decisions.current.get(askKey(req))
+    if (prior === false) return denyPost(req, "user denied")
     if (prior === true && !req.display) {
-      if (req.kind === "geo") startGeo(req)
-      else if (req.kind === "midi") void startMidi(req)
-      else void startBridge(req)
-      return
-    }
-    if (prior === false) {
-      denyPost(req, "user denied")
-      return
+      if (req.kind !== "media") return applyDecision(req, true)
+      if (canAutoCapture(req)) return void startBridge(req, true)
     }
     if (askRef.current) {
       if (desktopRef.current) return denyPost(req, "busy")
@@ -1375,14 +1401,30 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       return
     }
     askRef.current = req
-    setMediaAsk(req)
+    // Reserve the prompt slot during the lookup so cancellation, ordering and
+    // Desktop's single-request limit also apply while the browser responds.
+    if (req.kind !== "media" || req.display || !canAutoCapture(req)) {
+      setMediaAsk(req)
+      return
+    }
+    void browserAllowsCapture(req).then((granted) => {
+      if (askRef.current !== req || captureIds.current.get(req.id) !== req) return
+      if (!granted || !canAutoCapture(req)) {
+        setMediaAsk(req)
+        return
+      }
+      void startBridge(req, true)
+      advanceAsk()
+    })
   }
   const resolveAsk = (allow: boolean) => {
     const req = askRef.current
     if (!req) return
     decisions.current.set(askKey(req), allow)
-    askRef.current = askQueue.current.shift() ?? null
-    setMediaAsk(askRef.current)
+    applyDecision(req, allow)
+    advanceAsk()
+  }
+  const applyDecision = (req: MediaAsk, allow: boolean) => {
     if (!allow) {
       denyPost(req, "user denied")
       return
@@ -1415,6 +1457,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   useEffect(() => {
     let alive = true
     let current = ""
+    let readOnly = false
     let handle = ""
     // #27: one stable, non-secret id per mounted tab, sent on every mint
     // (first, keep-alive remint, retry) so the framed page can tell a
@@ -1445,12 +1488,17 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       if (desk && (!identity || !tab.installId || !desk.revision ||
           tab.frameRevision !== desk.revision || typeof host?.windowId !== "string" || passive || surface))
         throw new Error("Desktop app binding unavailable")
-      return api<{ frameUrl: string; isolated?: boolean; passive?: boolean; desktop?: DesktopGrant }>("/api/pages/frame", {
+      const staticFrame = !desk && !passive && !surface && !launchRef.current &&
+        (tab.path ?? "/") === "/" && tab.installId && tab.frameRevision
+        ? { version: 1, installId: tab.installId, frameRevision: tab.frameRevision, tabId: tab.tabId }
+        : undefined
+      return api<{ frameUrl: string; isolated?: boolean; passive?: boolean; desktop?: DesktopGrant; staticFrame?: number }>("/api/pages/frame", {
         method: "POST",
         body: JSON.stringify({
           pluginId: tab.pluginId,
           path: tab.path ?? "/",
           tabContextId: tabContextIdRef.current,
+          staticFrame,
           ...(desk && { desktop: {
             version: 1, installId: tab.installId, frameRevision: desk.revision, tabId: tab.tabId,
           } }),
@@ -1478,8 +1526,16 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         }
         // Older controls silently ignore unknown flags and mint active grants.
         if (passive && body.passive !== true) throw new Error("Passive frames unavailable")
-        current = withLaunch(body.frameUrl)
-        setSrc(current)
+        if (body.staticFrame !== undefined && (body.staticFrame !== 1 || !staticFrame || body.isolated ||
+            !/^\/api\/pages\/_frame\/[a-zA-Z0-9_-]{43}\/$/.test(body.frameUrl)))
+          throw new Error("Static plugin frame unavailable")
+        readOnly = body.staticFrame === 1
+        current = readOnly ? body.frameUrl : withLaunch(body.frameUrl)
+        setDocumentFrame({
+          url: current,
+          staticRevision: readOnly && staticFrame ? staticFrame.frameRevision : "",
+          staticTab: readOnly ? tab.tabId : "",
+        })
         setIsolated(!desk && Boolean(body.isolated))
         setPhase("ready")
         setError("")
@@ -1550,7 +1606,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             }
           }
           if (!frameProbeNeedsRemint(res.status)) return
-          void run(true)
+          void run(!readOnly)
         })
         .catch(() => {})
     }
@@ -1580,8 +1636,11 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   const hasVaultRequest = !passive && vaultCreateSlugs.length > 0
   const uiControlLevel =
     !desk && !passive && frameVisible && frameExpanded ? uiPerm.level : false
-  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer })
-  bridgeHost.current = { tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer }
+  const dashboardCaps = useDashboardFrame(frameRef,phase === "ready" ? src : "",isolated,tab,identity,
+    !passive && frameVisible && frameExpanded && surface?.kind !== "modal",peer,host?.windowId)
+  const dashboardKey = dashboardCaps.join(",")
+  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer, dashboardCaps })
+  bridgeHost.current = { tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer, dashboardCaps }
   const followedThread = launch?.threadId || ""
   const theme = useContext(FrameTheme)
   const themeRef = useRef(theme)
@@ -1630,6 +1689,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (surfaceRef.current?.kind === "floating") capabilities.push("floating", "floating.expand", "floating.collapse",
       "floating.resize", "floating.hide", "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange")
     if (identity && tab.installId && tab.pluginId) {
+      capabilities.push(...bridgeHost.current.dashboardCaps)
       if (bridgeHost.current.voice) capabilities.push("voice", "voice.availability", "voice.start")
       if (bridgeHost.current.uiControlLevel) {
         capabilities.push("ui", "ui.state", "ui.read", "ui.wait")
@@ -1674,7 +1734,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     postToFrame({ source: "open-bot-shell", type: "ob-capabilities", capabilities })
   }, [postToFrame, mobile, passive])
   // biome-ignore lint/correctness/useExhaustiveDependencies: republish when permissions read through bridgeHost.current change
-  useEffect(postCapabilities, [postCapabilities, voice, hasVaultRequest, uiControlLevel])
+  useEffect(postCapabilities, [postCapabilities, voice, hasVaultRequest, uiControlLevel, dashboardKey])
   const postContext = useCallback(() => {
     const context = pluginFrameContext(
       tab.pluginId,
@@ -2130,16 +2190,37 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       if (!data.id) return
       const id = String(data.id)
       if (data.type === "media-request") {
-        if (captureIds.current.has(id)) return
+        // A Classic WindowProxy survives navigation. Only a plugin document
+        // with the minted frame tag and its own reply port can reuse grants.
+        const reply = event.ports?.[0]
+        if (captureIds.current.has(id)) {
+          for (const port of event.ports ?? []) port.close()
+          return
+        }
+        if (reply || data.frame !== undefined) {
+          const url = new URL(frameRef.current!.src, location.href)
+          const tag = url.pathname.split("/")[4]?.slice(0, 20)
+          if (desktopRef.current || event.origin !== "null" || !tag || data.frame !== tag ||
+              !reply || event.ports.length !== 1 || data.display || data.relay !== 2) {
+            for (const port of event.ports) port.close()
+            return
+          }
+        }
         dismissFailure()
-        decide({
+        const req: MediaAsk = {
           id,
+          reply,
           kind: "media",
           relay: data.relay,
           display: Boolean(data.display),
           audio: mediaConstraints(data.audio),
           video: mediaConstraints(data.video),
-        })
+        }
+        if (reply) reply.onmessage = ({ data }) => {
+          if (captureIds.current.get(id) === req && data?.type === "media-answer" &&
+              data.id === id && typeof data.sdp === "string") void bridges.current.get(id)?.answer(data.sdp)
+        }
+        decide(req)
       } else if (data.type === "geo-request") {
         const raw = (data.opts ?? {}) as Record<string, unknown>
         decide({
@@ -2221,7 +2302,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         if (data.op === "open") void port.open()
         else void port.close()
       } else if (data.type === "media-answer") {
-        if (typeof data.sdp === "string") void bridges.current.get(id)?.answer(data.sdp)
+        if (!captureIds.current.get(id)?.reply && typeof data.sdp === "string") void bridges.current.get(id)?.answer(data.sdp)
       } else if (data.type === "media-release") {
         const req = captureIds.current.get(id)
         if (req?.kind !== "media") return
@@ -2246,6 +2327,19 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   if (surface && (phase === "error" || !src))
     return <button type="button" title={error} onClick={() => setNonce(n => n + 1)}>Retry</button>
   if (phase === "minting") return <AppTabSkeleton tab={tab} />
+  if (phase === "ready" && documentFrame.staticRevision && documentFrame.staticRevision === tab.frameRevision &&
+      documentFrame.staticTab === tab.tabId && !desk && !surface && !passive && !launch && (tab.path ?? "/") === "/")
+    return (
+      <iframe
+        key={documentFrame.url}
+        title={tab.title}
+        src={documentFrame.url}
+        sandbox=""
+        allow="camera 'none'; microphone 'none'; display-capture 'none'; midi 'none'; geolocation 'none'"
+        referrerPolicy="no-referrer"
+        style={{ display: "block", width: "100%", height: "100%", border: "none" }}
+      />
+    )
   if (phase === "error" || !src)
     return (
       <AppTabError
@@ -2292,7 +2386,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           } : mediaDenied?.retry ? () => {
             const { req } = mediaDenied
             if (!mayApproveDevice() || retryRef.current !== req) return
-            forgetCapture(req)
+            forgetCapture(req, true)
             setMediaDenied(null)
             decisions.current.delete(askKey(req))
             decide(req)
@@ -2350,6 +2444,11 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         referrerPolicy="no-referrer"
         style={{ display: "block", width: "100%", height: "100%", border: "none", background: "transparent" }}
         onLoad={() => {
+          // New Classic shims request after load. Retire the previous
+          // document even if its pagehide message never arrived.
+          for (const req of captureIds.current.values()) {
+            if (req.reply) cancelMedia(req, "cancelled")
+          }
           setFrameLoaded(true)
           appWindow.announce()
           postTheme()

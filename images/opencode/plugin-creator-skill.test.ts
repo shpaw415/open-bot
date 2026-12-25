@@ -6,6 +6,7 @@ const skillDir = join(import.meta.dir, "seed/skills/plugin-creator")
 const index = readFileSync(join(skillDir, "SKILL.md"), "utf8")
 const CARDS = [
   "ai-connectors.md",
+  "dashboard-actions.md",
   "directive.md",
   "shape.md",
   "manifest.md",
@@ -87,6 +88,19 @@ describe("plugin-creator seed skill", () => {
     expect(personas).toContain("plugin-creator skill's guide")
   })
 
+  test("the studio walkthrough gets preview URLs from the registered job and waits for the stage", () => {
+    const guide = (file: string) => readFileSync(join(skillDir, file), "utf8")
+      .split("## Test a theme before installation")[1]?.split("\n## ")[0]?.trim()
+    const preview = guide("testing.md")
+    expect(preview).toEqual(guide("../../../../../docs/plugin-appearance.md"))
+    expect(preview).toContain("ob-plugin dev DIR --theme")
+    expect(preview).toContain('ob-process log "$id"')
+    expect(preview).toContain('.mode == "theme"')
+    expect(preview).toContain('ob-process stop "$id"')
+    expect(preview).toContain("data-forced-colors=false")
+    expect(preview).toContain("data-overflow=false")
+  })
+
   test("the cards carry the load-bearing conventions", () => {
     const read = (card: string) => readFileSync(join(skillDir, card), "utf8")
     // smallest-shape ladder and runtime token rules
@@ -101,9 +115,12 @@ describe("plugin-creator seed skill", () => {
     expect(read("testing.md")).toContain("smoke.test.ts")
     expect(read("testing.md")).toContain("bun test")
     expect(read("testing.md")).toContain("fresh temp directory")
-    // theme: variables + dark override + guarded frame APIs
-    expect(read("pages-theme.md")).toContain("--surface")
-    expect(read("pages-theme.md")).toContain("prefers-color-scheme: dark")
+    // Host tokens with system fallbacks, theme preview and guarded frame APIs
+    expect(read("pages-theme.md")).toContain("var(--ob-surface, Canvas)")
+    expect(read("pages-theme.md")).toContain("color-scheme: light dark")
+    expect(read("pages-theme.md")).toContain("openbot.theme.onChange(listener)")
+    expect(read("pages-theme.md")).toContain("testing.md#test-a-theme-before-installation")
+    expect(read("testing.md")).toContain('mode: "theme"')
     expect(read("pages-theme.md")).toContain("x-open-bot-page-token")
     // review council: security, good practices, conditional UI/UX before using or publishing
     const review = read("review.md")

@@ -1,3 +1,4 @@
+import { AppearanceSettings } from "./AppearanceSettings"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -21,7 +22,7 @@ import { Endpoints } from "./Endpoints"
 import { Hardware } from "./Hardware"
 import { BLOCKED_CONFIG_TABS } from "@open-bot/nav-dom/routes"
 import type { AnyConfigTab } from "./routes"
-import { normalizeSearchText } from "./search"
+import { normalizeSearchText, webSearchKeywords } from "./search"
 import TextField from "./TextField"
 import "./settings.css"
 import { useChatModelList } from "./chat-model-list"
@@ -29,6 +30,7 @@ import { Experiences } from "./Experiences"
 import { ImageProvider } from "./ImageProvider"
 import {
   BackupIcon,
+  BoltIcon,
   BugReportIcon,
   ChatIcon,
   ComputerIcon,
@@ -62,6 +64,7 @@ import { NotificationSettings } from "./NotificationSettings"
 import { Personalities } from "./Personalities"
 import { ConnectorAccess } from "./ConnectorAccess"
 import { PluginProviders } from "./PluginProviders"
+import { Workers } from "./Workers"
 import { Plugins } from "./Plugins"
 import { Processes } from "./Processes"
 import { Providers } from "./Providers"
@@ -80,6 +83,7 @@ import { VideoProvider } from "./VideoProvider"
 import { VikingHealth } from "./VikingHealth"
 import { VikingModels } from "./VikingModels"
 import { VoiceProvider } from "./VoiceProvider"
+import { WebSearchProvider } from "./WebSearchProvider"
 import { Watchdog } from "./Watchdog"
 
 const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
@@ -96,8 +100,10 @@ const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
   packs: <PersonIcon />,
   "team-projects": <FolderIcon />,
   skills: <ExtensionIcon />,
+  appearance: <ImageIcon />,
   plugins: <ExtensionIcon />,
   mcp: <HubIcon />,
+  workers: <BoltIcon />,
   endpoints: <PublicIcon />,
   backup: <BackupIcon />,
   hardware: <ComputerIcon />,
@@ -139,9 +145,11 @@ const TAB_DESCRIPTIONS: Record<AnyConfigTab, string> = {
   "team-projects": "Créer des projets partagés et gérer les membres et leurs accès.",
   packs: "Assistants, extensions et ressources partagés par votre équipe.",
   skills: "Packs d’instructions supplémentaires pour l’assistant.",
+  appearance: "Thèmes, couleurs, typographie, bureau et sons des extensions.",
   plugins: "Extensions installées, marketplace et politique d’installation.",
   mcp: "Serveurs MCP auxquels l’assistant se connecte.",
-  endpoints: "Points d’accès des Workers et pages publiques des extensions.",
+  workers: "Déployer et surveiller les Workers, gérer les accès, les webhooks et les salons.",
+  endpoints: "Sites hébergés et pages publiques des extensions.",
   backup: "Instantanés et restauration de cette instance.",
   hardware: "Disque, mémoire et processeur de l’environnement.",
   processes: "Processus de fond lancés par l’assistant — suivi et arrêt.",
@@ -642,8 +650,10 @@ function renderSection(
   onChanged: (profile?: Me) => void,
   readOnly: boolean,
   lockedModel: boolean,
+  onTab: (next: AnyConfigTab | "") => void,
   onChat?: () => void,
 ) {
+  const openWorkers = me.role === "admin" ? () => onTab("workers") : undefined
   switch (tab) {
     case "providers":
       return (
@@ -651,6 +661,7 @@ function renderSection(
         <a href="/setup">{me.language === "fr" ? "Relancer la configuration guidée" : "Run guided setup"}</a>
         <ManagedAI fr={me.language === "fr"} onChanged={onChanged} />
         <div data-ob-ui-protected="true">
+        <WebSearchProvider fr={me.language === "fr"} />
         <ConnectorAccess fr={me.language === "fr"} />
         <PluginProviders fr={me.language === "fr"} onChanged={onChanged} />
         </div>
@@ -717,12 +728,22 @@ function renderSection(
       return <CustomSkills />
     case "backup":
       return <Backup me={me} />
+    case "appearance":
+      return <AppearanceSettings fr={me.language === "fr"} />
     case "plugins":
-      return <Plugins isAdmin={me.role === "admin"} language={me.language} />
+      return <Plugins onAppearance={() => onTab("appearance")} isAdmin={me.role === "admin"} language={me.language} onWorkers={openWorkers} />
+    case "workers":
+      return me.role === "admin" ? (
+        <Workers key={me.id} fr={me.language === "fr"} onSites={() => onTab("endpoints")} />
+      ) : (
+        <Alert severity="info">
+          {me.language === "fr" ? "Accès réservé aux administrateurs." : "Administrator access required."}
+        </Alert>
+      )
     case "mcp":
       return <McpView />
     case "endpoints":
-      return <Endpoints fr={me.language === "fr"} />
+      return <Endpoints fr={me.language === "fr"} onWorkers={openWorkers} />
     case "hardware":
       return <Hardware />
     case "processes":
@@ -745,7 +766,7 @@ const aliases: Record<AnyConfigTab, string> = {
     "2fa totp password security login recovery codes passkey mot de passe",
   language: "language english french français anglais",
   chat: "steps limite étapes model thinking effort reasoning default",
-  providers: "token login provider fournisseur oauth abonnement subscription",
+  providers: `token login provider fournisseur oauth abonnement subscription ${webSearchKeywords.join(" ")}`,
   keys: "token vault credentials api key secret coffre",
   skills: "skills instructions",
   personas: "personas agents personalities",
@@ -755,8 +776,10 @@ const aliases: Record<AnyConfigTab, string> = {
   media: "images videos 3d generation",
   voice: "speech voice microphone stt tts audio",
   nav: "system1 clef jev browser navigation",
+  appearance: "theme thème couleurs styles apparence appearance bureau chat sounds",
   plugins: "plugins marketplace update mises à jour",
-  endpoints: "webhook url endpoints worker supabase",
+  workers: "supabase edge bindings sqlite rooms websockets secrets déploiements",
+  endpoints: "webhook url endpoints sites hosting hébergement",
   hardware: "hardware cpu ram disk storage",
   processes: "processes tasks logs",
   security: "watchdog security protection",
@@ -851,6 +874,7 @@ export function Config({
           <input
             type="search"
             autoComplete="off"
+            data-ob-ui-protected={results[0] && BLOCKED_CONFIG_TABS.has(results[0]) ? "true" : undefined}
             aria-label="Rechercher un paramètre"
             placeholder="Rechercher un paramètre…"
             value={query}
@@ -860,8 +884,10 @@ export function Config({
                 e.stopPropagation()
                 setQuery("")
               }
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && results[0])
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && results[0]) {
+                if (BLOCKED_CONFIG_TABS.has(results[0]) && !e.isTrusted) return
                 onTab(results[0])
+              }
             }}
           />
           <output>
@@ -989,7 +1015,7 @@ export function Config({
             <Button onClick={resetTeamModeCache}>Réessayer</Button>
           </Alert>
         )}
-        {renderSection(activeTab, me, onChanged, readOnly, locked, onChat)}
+        {renderSection(activeTab, me, onChanged, readOnly, locked, onTab, onChat)}
       </Stack>
     </div>
   )

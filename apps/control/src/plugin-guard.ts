@@ -4,7 +4,6 @@ import type {
   CronNotice,
   Db,
   GuardQuestionSpec,
-  GuardReviewContext,
   QuestionSpec,
 } from "@open-bot/db"
 import { PLUGIN_ID_PATTERN } from "@open-bot/plugin-kit"

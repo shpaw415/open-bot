@@ -154,6 +154,31 @@ function displayAuthor(name: string | null, email: string | null): string {
   return "open-bot user"
 }
 
+// Keep listing approval and release metadata in one read without loading
+// the README, manifest or review. The left join preserves the two 404 cases.
+export async function trustTarget(
+  db: D1Database,
+  pluginId: string,
+  requested: unknown,
+) {
+  const version = typeof requested === "string" ? requested.trim() : ""
+  return db
+    .prepare(
+      `SELECT p.owner_user_id, v.version, v.security_status, v.review_requester
+         FROM plugins p
+         LEFT JOIN plugin_versions v
+           ON v.plugin_id = p.id AND v.version = COALESCE(?2, p.latest_version)
+        WHERE p.id = ?1 AND p.status = 'approved'`,
+    )
+    .bind(pluginId, version || null)
+    .first<{
+      owner_user_id: string | null
+      version: string | null
+      security_status: string | null
+      review_requester: string | null
+    }>()
+}
+
 export async function getTrustSummary(
   db: D1Database,
   pluginId: string,
@@ -162,28 +187,22 @@ export async function getTrustSummary(
   viewerIsAuthor = false,
 ): Promise<TrustSummary> {
   try {
-    const [verCounts, totalCounts, viewerRow, reportRows] = await Promise.all([
+    // The selected release has its own counts. Only published releases
+    // contribute to the all-version totals, even when a review changes.
+    const [counts, viewerRow, reportRows] = await Promise.all([
       db
         .prepare(
-          `SELECT verdict, COUNT(*) AS count
-           FROM plugin_trust_ratings
-           WHERE plugin_id = ?1 AND version = ?2
-           GROUP BY verdict`,
-        )
-        .bind(pluginId, version)
-        .all<{ verdict: string; count: number }>(),
-      db
-        .prepare(
-          `SELECT r.verdict, COUNT(*) AS count
+          `SELECT r.verdict,
+                  COUNT(*) FILTER (WHERE r.version = ?2) AS count,
+                  COUNT(*) FILTER (WHERE v.security_status IN ('pass', 'unreviewed')) AS total
            FROM plugin_trust_ratings r
-           JOIN plugin_versions v
+           LEFT JOIN plugin_versions v
              ON v.plugin_id = r.plugin_id AND v.version = r.version
            WHERE r.plugin_id = ?1
-             AND v.security_status IN ('pass', 'unreviewed')
            GROUP BY r.verdict`,
         )
-        .bind(pluginId)
-        .all<{ verdict: string; count: number }>(),
+        .bind(pluginId, version)
+        .all<{ verdict: string; count: number; total: number }>(),
       viewerUserId
         ? db
             .prepare(
@@ -219,17 +238,14 @@ export async function getTrustSummary(
         }>(),
     ])
     const summary = emptyTrustSummary(version, viewerIsAuthor)
-    for (const row of verCounts.results ?? []) {
-      if (row.verdict === "trustworthy")
-        summary.trustworthy = Number(row.count) || 0
-      else if (row.verdict === "untrustworthy")
-        summary.untrustworthy = Number(row.count) || 0
-    }
-    for (const row of totalCounts.results ?? []) {
-      if (row.verdict === "trustworthy")
-        summary.totalTrustworthy = Number(row.count) || 0
-      else if (row.verdict === "untrustworthy")
-        summary.totalUntrustworthy = Number(row.count) || 0
+    for (const row of counts.results ?? []) {
+      if (row.verdict === "trustworthy") {
+        summary.trustworthy = row.count
+        summary.totalTrustworthy = row.total
+      } else if (row.verdict === "untrustworthy") {
+        summary.untrustworthy = row.count
+        summary.totalUntrustworthy = row.total
+      }
     }
     if (
       viewerRow &&
@@ -254,9 +270,8 @@ export async function getTrustSummary(
   }
 }
 
-// Batched lookup for catalog listings, scoped to each plugin's current
-// `latest_version`. Deduplicates IDs and chunks into batches of 50 to stay
-// well below Cloudflare D1's 100-bind-parameter SQL ceiling.
+// Match only the displayed releases via the (plugin_id, version) index
+// prefix. Each pair uses two of D1's 100 bind parameters.
 export async function getCatalogTrustMap(
   db: D1Database,
   items: { id: string; version: string }[],
@@ -267,27 +282,26 @@ export async function getCatalogTrustMap(
   for (const item of items) {
     if (!versionById.has(item.id)) versionById.set(item.id, item.version)
   }
-  const uniqueIds = [...versionById.keys()]
+  const releases = [...versionById]
   try {
-    for (let i = 0; i < uniqueIds.length; i += CATALOG_TRUST_CHUNK_SIZE) {
-      const batch = uniqueIds.slice(i, i + CATALOG_TRUST_CHUNK_SIZE)
-      const placeholders = batch.map((_, idx) => `?${idx + 1}`).join(", ")
+    for (let i = 0; i < releases.length; i += CATALOG_TRUST_CHUNK_SIZE) {
+      const batch = releases.slice(i, i + CATALOG_TRUST_CHUNK_SIZE)
+      const placeholders = batch.map(() => "(?, ?)").join(", ")
       const rows = await db
         .prepare(
-          `SELECT plugin_id, version, verdict, COUNT(*) AS count
-           FROM plugin_trust_ratings
-           WHERE plugin_id IN (${placeholders})
-           GROUP BY plugin_id, version, verdict`,
+          `WITH requested(plugin_id, version) AS (VALUES ${placeholders})
+           SELECT r.plugin_id, r.verdict, COUNT(*) AS count
+           FROM requested q JOIN plugin_trust_ratings r
+             ON r.plugin_id = q.plugin_id AND r.version = q.version
+           GROUP BY r.plugin_id, r.verdict`,
         )
-        .bind(...batch)
+        .bind(...batch.flat())
         .all<{
           plugin_id: string
-          version: string
           verdict: string
           count: number
         }>()
       for (const row of rows.results ?? []) {
-        if (versionById.get(row.plugin_id) !== row.version) continue
         const entry = out.get(row.plugin_id) ?? {
           trustworthy: 0,
           untrustworthy: 0,

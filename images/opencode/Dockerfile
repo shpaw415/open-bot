@@ -1,11 +1,18 @@
-FROM oven/bun:1.4.5 AS plugin-dev-build
+# Recovery only. This immutable compiler reproduces previously approved React bundles.
+FROM oven/bun@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS react-v1
+FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun-runtime
+FROM bun-runtime AS plugin-dev-build
 WORKDIR /build
+COPY --from=react-v1 /usr/local/bin/bun /opt/open-bot/react-v1/bun
 COPY packages/plugin-build/ packages/plugin-build/
 COPY packages/plugin-react/src/ packages/plugin-react/src/
 COPY packages/plugin-ui/src/ packages/plugin-ui/src/
 COPY packages/plugin-kit/ packages/plugin-kit/
 COPY images/opencode/react-runtime/bun.lock packages/plugin-build/bun.lock
-RUN cd packages/plugin-build && bun install --frozen-lockfile --ignore-scripts && bun src/runtime.ts /build/react-v1.json
+RUN cd packages/plugin-build && bun install --frozen-lockfile --ignore-scripts \
+    && bun src/runtime.ts /build/react-v3.json \
+    && bun src/runtime.ts /build/react-v2.json --previous \
+    && /opt/open-bot/react-v1/bun src/runtime.ts /build/react-v1.json
 RUN bun build packages/plugin-build/src/cli.ts --target=bun --outfile react-build.js \
     && bun build packages/plugin-build/src/dialog.ts --target=bun --outfile react-dialog.js \
     && bun build packages/plugin-build/src/new.ts --target=bun --outfile react-new.js
@@ -14,7 +21,13 @@ COPY packages/nav-dom/ packages/nav-dom/
 COPY apps/control/src/plugin-frame-bridge.ts apps/control/src/plugin-frame-proxy.ts apps/control/src/plugin-media-shim.ts apps/control/src/plugin-db-engine.ts apps/control/src/plugin-db-process.ts apps/control/src/
 COPY apps/control/src/plugin-artifact.ts apps/control/src/env.ts apps/control/src/http-error.ts apps/control/src/
 COPY apps/web/src/plugin-storage.ts apps/web/src/
-COPY scripts/plugin-dev.ts scripts/plugin-dev-shell.ts scripts/preview-frame.ts scripts/plugin-compat-test.ts scripts/
+COPY apps/web/src/theme-studio/ apps/web/src/theme-studio/
+COPY apps/web/src/AgentOrb.tsx apps/web/src/AppearanceStage.tsx apps/web/src/appearance-context.ts apps/web/src/appearance-effects.ts apps/web/src/appearance-stage.css apps/web/src/appearance-protected.css apps/web/src/app.css apps/web/src/dialog-a11y.ts apps/web/src/back-nav.ts apps/web/src/dirty-form.ts apps/web/src/orb-motion.ts apps/web/src/notify-sound.ts apps/web/src/plugin-theme.ts apps/web/src/tool-colors.ts apps/web/src/
+COPY apps/web/src/desktop/desktop.css apps/web/src/desktop/
+COPY apps/web/public/logo-mark.png theme-studio/
+RUN ln -s /build/packages/plugin-build/node_modules apps/web/node_modules \
+    && bun build apps/web/src/theme-studio/index.tsx --target browser --production --minify --outdir theme-studio
+COPY scripts/plugin-dev.ts scripts/plugin-theme-studio.ts scripts/plugin-dev-shell.ts scripts/preview-frame.ts scripts/plugin-compat-test.ts scripts/
 # Resolve the dependency-free workspace packages without installing the monorepo.
 RUN mkdir -p node_modules/@open-bot /build/plugin-server \
     && ln -s /build/packages/plugin-kit node_modules/@open-bot/plugin-kit \
@@ -62,26 +75,7 @@ RUN arch=$(dpkg --print-architecture) \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
-# OpenCode is pinned to 1.19.6 (the version the desktop stack is verified
-# against). On 2026-12-17 the installer's default channel flipped to the 2.x
-# line, whose `--version` output is "opencode vX.Y.Z" and whose matching SDK
-# package (@opencode/plugin) replaced @opencode-ai/plugin, and its --version
-# flag can no longer fetch 1.x (the scoped packages never carried 1.x).
-# The pinned npm platform tarball is the same artifact the installer used;
-# bumping is separate, verified work.
-RUN arch=$(dpkg --print-architecture) \
-    && case "$arch" in \
-         amd64) oc_pkg=opencode-linux-x64; oc_sha=378f7ba827c63e61390e35b9b26336c56b202bfe71a531cd10b488da771321ff ;; \
-         arm64) oc_pkg=opencode-linux-arm64; oc_sha=a5931cbf47a2ddd72b966e2e46b7752902026f54d088736337a524ee198232e3 ;; \
-         *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
-       esac \
-    && curl -fsSL -o /tmp/opencode.tgz "https://registry.npmjs.org/${oc_pkg}/-/${oc_pkg}-1.19.6.tgz" \
-    && echo "${oc_sha}  /tmp/opencode.tgz" | sha256sum -c - \
-    && mkdir -p /opt/opencode \
-    && tar -xzf /tmp/opencode.tgz -C /opt/opencode --strip-components=1 \
-    && rm /tmp/opencode.tgz \
-    && chmod -R a+rX /opt/opencode \
-    && ln -sf /opt/opencode/bin/opencode /usr/local/bin/opencode \
+RUN --mount=type=bind,source=images/install-opencode.sh,target=/tmp/install-opencode.sh sh /tmp/install-opencode.sh \
     && useradd --create-home --shell /bin/bash agent \
     && mkdir -p /home/agent/.bun/install/cache \
     && chown -R agent:agent /home/agent/.bun
@@ -94,33 +88,41 @@ RUN version="$(opencode --version)" && test -n "$version" \
 # Plugin-authoring toolchain: a pinned registry package that nothing in this
 # repository feeds, so it is installed with the other downloads instead of
 # behind the seed and script copies that change on most commits.
-RUN npm install --prefix /opt/open-bot/ts --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.2 @types/bun@1.4.5 @types/react@19.1.12 @types/react-dom@19.1.9 \
+RUN npm install --prefix /opt/open-bot/ts --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.2 @types/bun@1.5.0 @types/react@19.1.12 @types/react-dom@19.1.9 \
     && ln -sf /opt/open-bot/ts/node_modules/.bin/tsc /usr/local/bin/tsc
 # OpenCode 1.x needs a working v1 factory. Newer Viking versions export a
 # no-op for it. The pinned plugin is installed here, with the other downloads;
 # the check further down verifies actual MCP registration before shipping.
 RUN npm install --ignore-scripts --no-audit --no-fund --prefix /opt/open-bot/viking-v1 @openviking/opencode-plugin@2026.12.2
 
-RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5" \
-    && cp /root/.bun/bin/bun /usr/local/bin/bun \
-    && chmod 755 /usr/local/bin/bun \
-    && test "$(bun --version)" = "1.4.5" \
+COPY --from=bun-runtime /usr/local/bin/bun /usr/local/bin/bun
+RUN test "$(bun --version)" = "1.5.0" \
     && mkdir -p /opt/cf-ai \
     && cd /opt/cf-ai \
     && bun add cloudflare-ai-worker-cli \
     && ln -sf /opt/cf-ai/node_modules/.bin/cf-ai /usr/local/bin/cf-ai \
     && chmod -R a+rx /opt/cf-ai
 
-# CLI subscription providers for the cli-bridge (apps/control/src/cli-bridge):
-# Claude Code via npm, Muse as its self-updating launcher script.
-# The bridge reports a missing CLI per-request, so neither install is
-# allowed to fail the image build.
-RUN (npm install -g @anthropic-ai/claude-code && claude --version) \
-    || echo "claude-code install failed; cli-bridge will report it missing"
-# Codex (OpenAI), best-effort like Claude Code: the bridge speaks to its
-# app-server and reports it missing when the install failed.
-RUN (npm install -g @openai/codex && codex --version) \
-    || echo "codex install failed; cli-bridge will report it missing"
+# Only the launchers belong in the persistent /usr/local volume. Docker
+# copies that tree for each new desktop and boot checksums it on every wake.
+# Keep the two optional installs independent. A previous image's launcher
+# can survive on the volume, so never leave a partial install at its target.
+# Even --version can create locks and links in the caller's home. Keep
+# that build-time state out of the home Docker seeds for every new user.
+RUN --mount=type=tmpfs,target=/home/agent chown agent:agent /home/agent \
+    && if npm install -g --prefix /opt/claude-code @anthropic-ai/claude-code \
+        && su -s /bin/sh agent -c '/opt/claude-code/bin/claude --version'; then \
+      ln -s /opt/claude-code/bin/claude /usr/local/bin/claude; \
+    else \
+      rm -rf /opt/claude-code && echo "claude-code install failed; cli-bridge will report it missing"; \
+    fi
+RUN --mount=type=tmpfs,target=/home/agent chown agent:agent /home/agent \
+    && if npm install -g --prefix /opt/codex @openai/codex \
+        && su -s /bin/sh agent -c '/opt/codex/bin/codex --version'; then \
+      ln -s /opt/codex/bin/codex /usr/local/bin/codex; \
+    else \
+      rm -rf /opt/codex && echo "codex install failed; cli-bridge will report it missing"; \
+    fi
 # Muse's launcher downloads its binary next to the launcher script, so
 # it cannot live in root-owned /usr/local/bin: build a seed (launcher +
 # pre-downloaded binary) that seed-muse.sh copies into ~/.local/bin at
@@ -146,7 +148,7 @@ RUN curl -fsSL -o /tmp/agy-install.sh https://antigravity.google/cli/install.sh 
 # installed there. Take it here, once, while the tree is stable and cached
 # with the downloads above. The steps below only add small CLI files to
 # /usr/local, and the last step syncs those into the copy (rsync, no rewrite),
-# so a seed or script edit no longer re-creates a 1.1 GB layer.
+# so a seed or script edit does not rebuild the entire snapshot.
 RUN cp -a /usr/local /opt/image-usr-local
 
 COPY images/opencode/gpio-3d /opt/gpio-3d
@@ -158,6 +160,7 @@ RUN python3 -m venv /opt/gpio-3d/venv \
     && chmod -R a+rX /opt/gpio-3d
 
 COPY images/opencode/seed /opt/open-bot/seed
+COPY examples/voice-tools/open-bot.plugin.json examples/voice-tools/main.tsx examples/voice-tools/index.html examples/voice-tools/server.ts /opt/open-bot/seed/skills/plugin-creator/examples/voice-tools/
 COPY examples/agent-dialogs/design.json examples/agent-dialogs/preview.tsx examples/agent-dialogs/preview.html /opt/open-bot/seed/skills/ui/examples/
 # Ship only the reviewed starter files. A checkout can contain local build archives.
 COPY examples/workers/intake/open-bot.plugin.json examples/workers/intake/worker.ts /opt/open-bot/seed/skills/worker/examples/intake/
@@ -186,6 +189,7 @@ COPY --chmod=755 scripts/ob-db.sh /usr/local/bin/ob-db
 COPY --chmod=755 scripts/ob-stack.sh /usr/local/bin/ob-stack
 COPY scripts/ob-skill.sh /usr/local/bin/ob-skill
 COPY --chmod=755 scripts/ob-viking.sh /usr/local/bin/ob-viking
+COPY --chmod=755 scripts/ob-web-search.sh /usr/local/bin/ob-web-search
 COPY scripts/ob-report.sh /usr/local/bin/ob-report
 COPY scripts/ob-thread.sh /usr/local/bin/ob-thread
 COPY --chmod=755 scripts/ob-ask.sh /usr/local/bin/ob-ask
@@ -199,10 +203,12 @@ COPY examples/ai-connector/ /opt/open-bot/templates/provider-adapter/
 COPY examples/inference-runtime/ /opt/open-bot/templates/provider-agent/
 COPY packages/plugin-kit/src/connector.ts /opt/open-bot/templates/provider-adapter/connector.ts
 COPY scripts/ob-plugin.sh /usr/local/bin/ob-plugin
-COPY --from=plugin-dev-build /build/react-v1.json /build/react-build.js /build/react-dialog.js /build/react-new.js /opt/open-bot/
+COPY --from=react-v1 /usr/local/bin/bun /opt/open-bot/react-v1/bun
+COPY --from=plugin-dev-build /build/react-v1.json /build/react-v2.json /build/react-v3.json /build/react-build.js /build/react-dialog.js /build/react-new.js /opt/open-bot/
 COPY packages/plugin-build/starter/ /opt/open-bot/starter/
 COPY packages/plugin-react/src/ /opt/open-bot/plugin-react/src/
 COPY packages/plugin-ui/src/ /opt/open-bot/plugin-ui/src/
+COPY --from=plugin-dev-build /build/theme-studio/ /opt/open-bot/theme-studio/
 COPY --from=plugin-dev-build /build/plugin-dev.js /opt/open-bot/plugin-dev.js
 COPY --from=plugin-dev-build /build/preview-frame.js /opt/open-bot/preview-frame.js
 COPY --from=plugin-dev-build /build/plugin-compat-test.js /opt/open-bot/plugin-compat-test.js
@@ -218,7 +224,7 @@ RUN printf '{"name":"@open-bot/plugin-server","version":"1.1.0","type":"module",
     && chmod -R a+rX /opt/open-bot/node_modules/@open-bot/plugin-server /opt/open-bot/ts /opt/open-bot/plugin-compat-test.js /opt/open-bot/plugin-server-forbidden.ts /opt/open-bot/plugin-server-tsconfig.json /opt/open-bot/empty-bunfig.toml
 ENV NODE_PATH=/opt/open-bot/node_modules
 RUN cd / \
-    && test "$(bun --version)" = "1.4.5" \
+    && test "$(bun --version)" = "1.5.0" \
     && tsc --version \
     && test -f /opt/open-bot/plugin-compat-test.js \
     && bun --install=disable --config=/opt/open-bot/empty-bunfig.toml --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json -e 'import { servePlugin, definePluginServer, verifyPluginServer } from "@open-bot/plugin-server"; if (typeof servePlugin !== "function" || typeof verifyPluginServer !== "function") process.exit(1); const s = Bun.serve({ port: 0, fetch: () => new Response("ok") }); const hasReload = typeof s.reload === "function"; s.stop(true); if (!hasReload) process.exit(1)' \

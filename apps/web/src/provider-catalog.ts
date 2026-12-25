@@ -89,14 +89,3 @@ export function hasField(
 export function normalizeModel(spec: PublicCatalogSpec, model: string) {
   return model.trim() || spec.defaultModel
 }
-
-export const CUSTOM_MODEL = "__custom__"
-
-export function isCustomModel(
-  spec: PublicCatalogSpec | undefined,
-  model: string,
-): boolean {
-  return Boolean(
-    spec && spec.models.length > 0 && model !== "" && !modelFor(spec, model),
-  )
-}

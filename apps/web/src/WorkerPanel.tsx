@@ -2,7 +2,7 @@ import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import type {
   WorkerCommand,
   WorkerDelivery,
@@ -18,8 +18,13 @@ import Stack from "./stack"
 import { WorkerImport } from "./WorkerImport"
 import { WorkerOperations } from "./WorkerOperations"
 import { WorkerRooms } from "./WorkerRooms"
+import { WorkerSummary, workerRole } from "./WorkerSummary"
 
 const url = "/api/worker-pilot"
+function accessUnavailable(error: unknown) {
+  return error instanceof ApiHttpError && [401, 403, 404].includes(error.status)
+}
+
 type Reply = {
   preview?: WorkerPreview
   cleanupPending?: boolean
@@ -40,19 +45,18 @@ function submit(action: WorkerCommand, signal: AbortSignal) {
 
 export function WorkerPanel({
   fr = false,
-  plugins = false,
   onInstalled,
 }: {
   fr?: boolean
-  plugins?: boolean
   onInstalled?: () => Promise<void>
 }) {
+  const prefix = useId()
   const [overview, setOverview] = useState<WorkerOverview>()
   const [pending, setPending] = useState<string>()
   const [interrupted, setInterrupted] = useState<string>()
   const [cleanup, setCleanup] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(false)
+  const [failure, setFailure] = useState<"unavailable" | "error">()
   const [secret, setSecret] = useState<{ plugin: string; value: string }>()
   const [history, setHistory] = useState<{
     grant: string
@@ -64,7 +68,6 @@ export function WorkerPanel({
   const load = useCallback(async (signal: AbortSignal) => {
     const next = await api<WorkerOverview>(url, { signal, cache: "no-store" })
     // A stale proxy or older host can return another endpoint’s shape.
-    // Keep legacy page controls usable and withhold Worker actions.
     if (!Array.isArray(next?.installed) || !Array.isArray(next?.staged))
       throw Error("Invalid Worker overview")
     if (!signal.aborted) setOverview(next)
@@ -73,11 +76,8 @@ export function WorkerPanel({
     const controller = new AbortController()
     active.current = controller
     load(controller.signal).catch((e) => {
-      if (
-        !controller.signal.aborted &&
-        !(e instanceof ApiHttpError && e.status === 404)
-      )
-        setError(true)
+      if (!controller.signal.aborted)
+        setFailure(accessUnavailable(e) ? "unavailable" : "error")
     })
     return () => controller.abort()
   }, [load])
@@ -93,7 +93,7 @@ export function WorkerPanel({
     setBusy(true)
     setSecret(undefined)
     setHistory(undefined)
-    setError(false)
+    setFailure(undefined)
     let submitted = false
     try {
       if (action) {
@@ -138,6 +138,17 @@ export function WorkerPanel({
       }
       await load(signal)
     } catch (err) {
+      if (signal.aborted) return
+      if (accessUnavailable(err)) {
+        setInterrupted(undefined)
+        setCleanup(false)
+        setSecret(undefined)
+        setHistory(undefined)
+        setPending(undefined)
+        setOverview(undefined)
+        setFailure("unavailable")
+        return
+      }
       if (action?.op === "inspect") return
       // A rejected submission has no receipt. A dropped response might.
       if (
@@ -148,13 +159,13 @@ export function WorkerPanel({
           (action?.op === "progress" && err.status === 409))
       )
         setPending(undefined)
-      setError(true)
+      setFailure("error")
       setOverview(undefined)
     } finally {
       setBusy(false)
     }
   }
-  if (!overview && !error && !pending) return null
+  const loading = !overview && !failure && !pending
   function control(label: string, action: WorkerCommand, detail: string) {
     const id =
       "target" in action
@@ -233,9 +244,15 @@ export function WorkerPanel({
             flexWrap="wrap"
             alignItems="center"
           >
-            <Typography variant="subtitle1" component="h3">
+            <Typography
+              variant="subtitle1"
+              component="h3"
+              id={`${prefix}-${plugin}`}
+              tabIndex={-1}
+            >
               {item.name} · v{item.version}
             </Typography>
+            <Chip size="small" label={workerRole(item, t)} />
             <Chip size="small" label={health} />
             {placement && (
               <Chip
@@ -250,13 +267,7 @@ export function WorkerPanel({
           </Stack>
           <Typography variant="caption">
             {plugin} · {t("Deployment", "Déploiement")}{" "}
-            <code>{item.digest}</code>
-            {plugins && (
-              <>
-                {" "}
-                · <code>{item.revision}</code>
-              </>
-            )}
+            <code>{item.digest}</code> · <code>{item.revision}</code>
           </Typography>
           {placement?.recentFailure && (
             <Alert severity="warning">
@@ -390,8 +401,7 @@ export function WorkerPanel({
                 )}
               </>
             )}
-            {plugins &&
-              overview?.operations &&
+            {overview?.operations &&
               placement &&
               !item.rooms &&
               !item.blocked &&
@@ -419,8 +429,7 @@ ${t("Interrupt current calls immediately.", "Interrompre immédiatement les appe
                     { op: "dedicate", target },
                     item.digest,
                   )}
-            {plugins &&
-              previous &&
+            {previous &&
               control(
                 `${t("Roll back to ", "Revenir à ")}v${previous.version}`,
                 {
@@ -448,8 +457,7 @@ ${t("Interrupt current calls immediately.", "Interrompre immédiatement les appe
                   .filter(Boolean)
                   .join("\n"),
               )}
-            {plugins &&
-              !item.enabled &&
+            {!item.enabled &&
               !placement &&
               !staged &&
               control(
@@ -512,7 +520,11 @@ ${t("Interrupt current calls immediately.", "Interrompre immédiatement les appe
     )
   }
   return (
-    <section data-ob-ui-protected="true" aria-label="Workers" aria-busy={busy}>
+    <section
+      data-ob-ui-protected="true"
+      aria-label="Workers"
+      aria-busy={busy || loading}
+    >
       <Stack spacing={1.5}>
         <Stack
           direction="row"
@@ -520,11 +532,13 @@ ${t("Interrupt current calls immediately.", "Interrompre immédiatement les appe
           justifyContent="space-between"
         >
           <Typography variant="h6" component="h2">
-            {plugins
-              ? t("Worker deployments", "Déploiements Worker")
-              : t("Worker endpoints", "Points d’accès Worker")}
+            {t("Worker deployments", "Déploiements Worker")}
           </Typography>
-          <Button size="small" disabled={busy} onClick={() => void run()}>
+          <Button
+            size="small"
+            disabled={busy || loading}
+            onClick={() => void run()}
+          >
             {t("Refresh", "Actualiser")}
           </Button>
         </Stack>
@@ -534,10 +548,24 @@ ${t("Interrupt current calls immediately.", "Interrompre immédiatement les appe
             "Les Workers s’exécutent à la demande sans réveiller le bureau Linux.",
           )}
         </Typography>
-        {plugins && overview?.operations && (
+        {loading && (
+          <output>{t("Loading Workers…", "Chargement des Workers…")}</output>
+        )}
+        {failure === "unavailable" && (
+          <Alert severity="info">
+            {t(
+              "Worker management is unavailable here. It requires the owner account on the isolated pilot listener with a pinned runtime image. Standard startup only checks readiness.",
+              "La gestion des Workers est indisponible ici. Utilisez le compte propriétaire sur le serveur pilote isolé avec une image d’exécution épinglée. Le démarrage standard vérifie uniquement la disponibilité.",
+            )}
+          </Alert>
+        )}
+        {overview && (
+          <WorkerSummary overview={overview} t={t} prefix={prefix} />
+        )}
+        {overview?.operations && (
           <WorkerOperations sample={overview.operations} t={t} />
         )}
-        {plugins && overview?.discardable && (
+        {overview?.discardable && (
           <WorkerImport
             busy={busy || !!pending}
             t={t}
@@ -608,7 +636,7 @@ ${t("Interrupt current calls immediately.", "Interrompre immédiatement les appe
             </Button>
           </div>
         )}
-        {error && (
+        {failure === "error" && (
           <Alert severity="error">
             {t(
               "Worker status unavailable. Refresh before retrying.",
@@ -647,17 +675,16 @@ ${t("Interrupt current calls immediately.", "Interrompre immédiatement les appe
             )}
           </Alert>
         )}
-        {plugins &&
-          overview?.discardable?.map((c) => (
-            <div key={c.id} style={{ overflowWrap: "anywhere" }}>
-              {c.plugin} · <code>{c.digest.slice(0, 12)}</code>{" "}
-              {control(
-                t("Discard staged bundle", "Supprimer la version préparée"),
-                { op: "discard", candidate: c },
-                c.digest,
-              )}
-            </div>
-          ))}
+        {overview?.discardable?.map((c) => (
+          <div key={c.id} style={{ overflowWrap: "anywhere" }}>
+            {c.plugin} · <code>{c.digest.slice(0, 12)}</code>{" "}
+            {control(
+              t("Discard staged bundle", "Supprimer la version préparée"),
+              { op: "discard", candidate: c },
+              c.digest,
+            )}
+          </div>
+        ))}
         {overview?.staged.map((c) => (
           <Paper
             variant="outlined"

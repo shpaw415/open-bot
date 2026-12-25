@@ -31,3 +31,13 @@ test("listing discloses automatic execution and dashboard interactions without s
   expect(html).toContain("plugin server endpoints")
   expect(html).toContain("open dialogs")
 })
+
+test("discloses dashboard grants, speech recipients, commands and keyboard shortcuts", () => {
+  const result = validatePluginManifest({...stock, compatibility:{minApiVersion:"1.7.0"},
+    permissions:{dashboardActions:["chat.dictate","open.chat"]},
+    dashboard:{...stock.dashboard,nativeCommands:[{id:"chat",action:"open.chat",shortcut:"Alt+Shift+G"}],
+      contributions:[{slot:"nav.item",command:"chat"}]}})
+  if (!result.ok) throw Error(JSON.stringify(result.issues))
+  const html = renderToStaticMarkup(createElement(CapabilitiesPanel,{manifest:result.manifest}))
+  for (const word of ["chat.dictate","speech provider","Alt+Shift+G","nav.item"]) expect(html).toContain(word)
+})

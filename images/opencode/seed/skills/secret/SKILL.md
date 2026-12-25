@@ -1,19 +1,34 @@
 ---
 name: secret
-description: Use the private Chrome vault for website logins. Request protected credentials, API slots, unattended fetch grants, private GitHub git access, and user-held plugin secrets with ob-secret. Load whenever a task needs a protected API key, GitHub/Cloudflare vault slot, or a plugin secret the user holds.
+description: Request Open-bot provider keys for STT, TTS, chat and media with ob-secret. Use the private Chrome vault for website logins and ob-secret for protected APIs, private GitHub access and plugin secrets. Load whenever a task needs a protected API key, GitHub/Cloudflare vault slot, or a plugin secret the user holds.
 ---
 
 # Protected secrets (`ob-secret`)
 
 Protected credentials live in the control-plane secret vault and never enter chat history or agent-readable files. **Never ask for tokens, API keys, or passwords in chat.** If the person pastes a secret into chat unprompted, never echo or save it:
 - For a protected API key, GitHub/Cloudflare token, or `vaultCreate` plugin secret: never pass it to any CLI — advise rotating the exposed key first and pasting the **new** key into the secure approval card (`ob-secret`), noting the card stays open for **10 minutes** (or offer to send a fresh card once rotated).
-- For a chat provider, memory, media generation, voice, or `vaultRead` plugin key: never pass it to any CLI or `ob-secret` — advise rotating it and point them directly to **Settings (Paramètres) → AI Services (Services IA)**, **Memory (Mémoire)**, **Media generation (Génération de médias)**, **Voice (Voix)**, or **Extensions** (use exact French labels directly in French).
+- For an Open-bot provider, advise rotating the exposed key. Request only the replacement through the provider card below. For plugin `vaultRead`, direct the owner to **Settings (Paramètres) → Extensions**.
 - If unsure what a pasted key is for: advise rotating it and ask which service they want to connect.
 - For website logins, never use credentials pasted into chat. Recommend changing the exposed password.
 
+## Open-bot provider keys
+
+In ordinary foreground chat, run `ob-secret providers` first. This lists public targets and whether a key is saved in each location. Reuse configured credentials through the service. Never read back a key to check it. Request only a missing key or an explicit replacement. Choose one exact target for the requested service.
+
+```sh
+ob-secret request --session SESSION --operation provider.store --target voice/groq-stt
+```
+
+- For speech-to-text or text-to-speech prefer `voice/PROVIDER_ID` (for example `voice/openai-stt` or `voice/xai-tts`). **Save voice settings** sets up just that service. Explain any provider switch and the use of defaults. The other speech service keeps its settings.
+- For chat or a reusable key use `keys/SLUG` (for example `keys/anthropic`, `keys/openai` or `keys/replicate`). Explain that **Save to API Keys** makes this key readable by the desktop and agent and available to services and authorized plugins. Service-specific credentials and OAuth can still take precedence. Only request `keys/cloudflare/gatewayToken` for the AI Gateway token. The owner enters any required account ID on the card.
+- Point to the ten-minute card and end the turn. Only a status returns. Acceptance means saved, not verified. Never retry a declined or uncertain request automatically.
+- Never supply credentials, a URL or any other options. For unlisted providers use the relevant Settings page. Shared keys are managed under Admin → Team. Never use this flow for website logins, plugin secrets, or protected API operations.
+
+For chat model switches, STT or TTS setup, independent speech languages, voice selection and microphone or playback tests, load `providers` for `ob-config`. A speech model card can collect missing credentials. For a chat switch, wait for the key receipt before choosing a connected model.
+
 ## Website accounts
 
-Use the website vault by default for a new website login. Load `desktop`, then use `ob-chrome --session SESSION login HTTPS_ORIGIN` once. The owner chooses whether to reuse or save credentials, completes MFA and approves access to a temporary private Chrome session. Point to the card and end the turn. Only the owner can manage these accounts in Settings → API Keys. Never request a website password via `ob-secret`, an API slot, a plugin, chat or a generic question. Only a matching one-time report listed in the prompt uses `ob-chrome ... sign-in`.
+Use the website vault by default for a new website login. Load `desktop`, find the login page on the intended site yourself, then use `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once with its path and no query, fragment or secrets. The owner chooses whether to reuse or save credentials, completes MFA and approves access to a temporary private Chrome session. Follow the desktop skill for choices and verified field handles. Point to the card and end the turn only when waiting=true. Explain blockers without a shared-screen login. Only the owner can manage these accounts in Settings → API Keys. Never request a website password via `ob-secret`, an API slot, a plugin, chat or a generic question. Only a matching one-time report listed in the prompt uses `ob-chrome ... sign-in`.
 
 ## Core flow
 

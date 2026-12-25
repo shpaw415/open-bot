@@ -18,6 +18,7 @@ import { act, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { AgentNotices, NoticeDialog } from "./AgentNotices"
 import { AppHeader } from "./AppHeader"
+import { NativeNoticeToggle } from "./NativeNoticeControls"
 import type { Me } from "./api"
 import {
   clearNotices,
@@ -31,6 +32,7 @@ import {
   readNotices,
 } from "./notices"
 import { resetNotifyPolicyStore } from "./notify-policy"
+import { registerNotifyCue } from "./notify-sound"
 
 const origWebSocket = globalThis.WebSocket
 const origNotification = globalThis.Notification
@@ -132,6 +134,149 @@ afterEach(async () => {
 
 afterAll(() => {
   if (registeredHere) GlobalRegistrator.unregister()
+})
+
+test("a browser permission granted after sign-out cannot trigger a test in the next login", async () => {
+  const permission = Promise.withResolvers<NotificationPermission>()
+  let requested = false
+  let shown = false
+  class FakeNotification {
+    static permission: NotificationPermission = "default"
+    static requestPermission() {
+      requested = true
+      return permission.promise
+    }
+    constructor() {
+      shown = true
+    }
+  }
+  Object.defineProperty(window, "isSecureContext", {
+    configurable: true,
+    value: true,
+  })
+  globalThis.Notification = FakeNotification as unknown as typeof Notification
+  const { root, container } = await mount(
+    <>
+      <AgentNotices key="a" onOpenNotice={() => {}} />
+      <NativeNoticeToggle fr={false} />
+    </>,
+  )
+  const trigger = container.querySelector("button")
+  if (!trigger) throw new Error("permission control not mounted")
+  await click(trigger)
+  expect(requested).toBe(true)
+  await act(async () => {
+    root.render(<AgentNotices key="b" onOpenNotice={() => {}} />)
+  })
+  await act(async () => {
+    FakeNotification.permission = "granted"
+    permission.resolve("granted")
+  })
+  expect(shown).toBe(false)
+})
+
+describe("reply lookup lifetime", () => {
+  test("only the latest idle lookup reads messages and a retired account stops at metadata", async () => {
+    const originalFetch = globalThis.fetch
+    const metadata = [
+      Promise.withResolvers<Response>(),
+      Promise.withResolvers<Response>(),
+      Promise.withResolvers<Response>(),
+    ]
+    const calls: string[] = []
+    const signals: (AbortSignal | null | undefined)[] = []
+    globalThis.fetch = (async (path: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(String(path))
+      if (String(path).includes("/message?")) return Response.json([])
+      signals.push(init?.signal)
+      return metadata[signals.length - 1].promise
+    }) as typeof fetch
+    try {
+      const { root } = await mount(<AgentNotices onOpenNotice={() => {}} />)
+      const socket = activeSockets[activeSockets.length - 1]
+      const idle = (sessionID: string) => {
+        socket.emit({ type: "message.part.updated", properties: { sessionID } })
+        socket.emit({ type: "session.idle", properties: { sessionID } })
+      }
+      await act(async () => {
+        idle("first")
+        idle("second")
+        idle("first")
+        metadata[0].resolve(Response.json({ title: "stale" }))
+        metadata[2].resolve(Response.json({ title: "current" }))
+      })
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, false, false])
+      await act(async () => root.render(null))
+      expect(signals[1]?.aborted).toBe(true)
+      await act(async () => {
+        metadata[1].resolve(Response.json({ title: "retired" }))
+      })
+      expect(calls.filter((path) => path.includes("/message?"))).toEqual([
+        "/api/opencode/session/first/message?limit=5",
+      ])
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  for (const stop of ["switch", "deleted", "live"] as const) {
+    test(`a delayed reply only reaches the original live session (${stop})`, async () => {
+      const originalFetch = globalThis.fetch
+      const sessionID = `ses_${stop}`
+      const id = `reply_${stop}`
+      let send!: (response: Response) => void
+      let signal: AbortSignal | null | undefined
+      const unread = localStorage.getItem("ob-unread")
+      const claims = localStorage.getItem("ob-notified")
+      globalThis.fetch = (async (path: RequestInfo | URL, init?: RequestInit) => {
+        if (String(path).includes("/message?")) {
+          signal = init?.signal
+          return new Promise<Response>((resolve) => {
+            send = resolve
+          })
+        }
+        return Response.json({ title: "Private thread" })
+      }) as typeof fetch
+      try {
+        const { root } = await mount(<AgentNotices key="a" onOpenNotice={() => {}} />)
+        const socket = activeSockets[activeSockets.length - 1]
+        await act(async () => {
+          socket.emit({ type: "message.part.updated", properties: { sessionID } })
+          socket.emit({ type: "session.idle", properties: { sessionID } })
+        })
+        expect(send).toBeDefined()
+        if (stop === "switch") {
+          await act(async () => {
+            root.render(<AgentNotices key="b" onOpenNotice={() => {}} />)
+          })
+          clearNotices()
+        }
+        if (stop === "deleted") {
+          socket.emit({ type: "session.deleted", properties: { info: { id: sessionID } } })
+        }
+        await act(async () => {
+          send(Response.json([{
+            info: { role: "assistant", id, time: { completed: Date.now() } },
+            parts: [{ type: "text", text: "Private reply" }],
+          }]))
+        })
+        if (stop === "live") {
+          expect(readNotices()[0]?.body).toBe("Private reply")
+        } else {
+          expect(readNotices()).toHaveLength(0)
+          expect(localStorage.getItem("ob-unread")).toBe(unread)
+          expect(localStorage.getItem("ob-notified")).toBe(claims)
+          expect(signal?.aborted).toBe(true)
+        }
+      } finally {
+        globalThis.fetch = originalFetch
+        for (const [key, value] of [["ob-unread", unread], ["ob-notified", claims]] as const) {
+          if (value === null) localStorage.removeItem(key)
+          else localStorage.setItem(key, value)
+        }
+      }
+    })
+  }
 })
 
 describe("non-thread dashboard notifications modal", () => {
@@ -442,6 +587,11 @@ describe("non-thread dashboard notifications modal", () => {
     // Unfocused, so the two native-only alerts are not replaced by an in-page surface.
     const origHasFocus = document.hasFocus
     document.hasFocus = () => false
+    let cues = 0
+    const release = registerNotifyCue(() => {
+      cues++
+      return true
+    })
 
     function Harness() {
       const [active, setActive] = useState<NoticeItem | null>(null)
@@ -487,6 +637,7 @@ describe("non-thread dashboard notifications modal", () => {
       await emit(pluginNotice("Build finished"))
       expect(createdNative).toEqual(["CI: Build finished"])
       expect(claims()).toContain("plugin-notice:ci:Build finished")
+      expect(cues).toBe(1)
 
       // The user mutes plugins on another device: the hub's echo arrives here.
       await emit({
@@ -539,7 +690,9 @@ describe("non-thread dashboard notifications modal", () => {
       })
       expect(createdNative).toHaveLength(4)
       expect(createdNative[3]).toBe("Évaluer Demo ?")
+      expect(cues).toBe(1)
     } finally {
+      release()
       document.hasFocus = origHasFocus
     }
   })

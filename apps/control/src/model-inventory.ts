@@ -520,7 +520,12 @@ export type PagePool = Map<string, Promise<Row>>;
 export async function fetchInventory(
   input: InventoryRequest,
   signal: AbortSignal,
-  shared?: { pool: PagePool; scope: string; previous?: readonly Model[] },
+  shared?: {
+    pool: PagePool;
+    scope: string;
+    previous?: readonly Model[];
+    checkCurrent?: () => void;
+  },
 ): Promise<Model[] | null> {
   const api = source(input);
   const base = input.baseUrl?.trim().replace(/\/$/, "");
@@ -583,6 +588,7 @@ export async function fetchInventory(
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
       for (const model of pending.slice(0, 12)) {
         if (deadline.aborted) break;
+        shared?.checkCurrent?.();
         const endpoint = new URL(api!.base + "/models/schema");
         endpoint.searchParams.set("model", model.id);
         try {
@@ -633,6 +639,7 @@ export async function fetchInventory(
     total: number | undefined,
     pages: number | undefined;
   for (let page = 1; page <= 20; page++) {
+    shared?.checkCurrent?.();
     const pageKey = shared?.scope + ":" + url.href;
     let pending = shared?.pool.get(pageKey);
     if (!pending) {

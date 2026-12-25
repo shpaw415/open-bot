@@ -1,4 +1,16 @@
-import { registerWebsite, websiteSpec, websiteAction } from "./website-login"
+import {
+  discoverWebsite,
+  entryFor,
+  websiteOperation,
+  type Verified,
+} from "./website-discovery"
+import {
+  websiteOccupancy,
+  hasWebsiteBrowser,
+  prepareWebsite,
+  websiteRequest,
+  websiteAction,
+} from "./website-login"
 import type { AgentQuestion, Db, User } from "@open-bot/db"
 import {
   ASK_MARKER,
@@ -56,7 +68,12 @@ const SEND_GRACE_MS = 120_000
 const ROOT_HOPS = 6
 
 type Message = {
-  info?: { id?: unknown; role?: unknown; time?: { created?: unknown } }
+  info?: {
+    parentID?: unknown
+    id?: unknown
+    role?: unknown
+    time?: { created?: unknown }
+  }
   parts?: { type?: unknown; text?: unknown }[]
 } | null
 
@@ -122,14 +139,39 @@ export async function askThread(
   body: Record<string, unknown>,
 ): Promise<Response> {
   if (body.kind === "website-action") return websiteAction(db, userId, body)
-  const website = body.kind === "website" ? websiteSpec(body.origin) : null
+  if (body.kind === "website")
+    return websiteOperation(userId, body, () =>
+      fileQuestion(db, hub, userId, body),
+    )
+  return fileQuestion(db, hub, userId, body)
+}
+
+async function fileQuestion(
+  db: Db,
+  hub: EventHub,
+  userId: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const entry =
+    body.kind === "website"
+      ? entryFor(userId, String(body.session), body.discovery)
+      : undefined
   if (
     body.kind === "website" &&
-    (!website ||
-      Object.keys(body).some((k) => !["session", "kind", "origin"].includes(k)))
+    ["select", "request"].includes(String(body.mode)) &&
+    !entry
   )
+    return Response.json({ state: "blocked", waiting: false, reason: "stale" })
+  const website =
+    body.kind === "website"
+      ? websiteRequest(entry?.origin ?? body.origin, entry?.path ?? body.path)
+      : null
+  if (body.kind === "website" && !website)
     return Response.json(
-      { error: "Use an exact public HTTPS origin without a path." },
+      {
+        error:
+          "Use a public HTTPS site and a plain login path such as /login, without a query or fragment.",
+      },
       { status: 400 },
     )
   const session = body.session
@@ -149,7 +191,7 @@ export async function askThread(
       { status: 400 },
     )
   const spec =
-    website ??
+    website?.spec ??
     (site
       ? signInSpec(site)
       : body.kind === "ui"
@@ -178,7 +220,9 @@ export async function askThread(
   if (!ctx)
     return Response.json(
       {
-        error: "Desktop unavailable. Ask in chat and stop.",
+        error: website
+          ? "Desktop unavailable. Stop without asking for credentials."
+          : "Desktop unavailable. Ask in chat and stop.",
         code: "desktop_unavailable",
       },
       { status: 503 },
@@ -212,7 +256,11 @@ export async function askThread(
     )
   const path = `/session/${thread}`
   const [messages, status] = await Promise.all([
-    fetchJson(ctx.base, ctx.headers, `${path}/message?limit=1`),
+    fetchJson(
+      ctx.base,
+      ctx.headers,
+      `${path}/message?limit=${website ? TAIL_MESSAGES : 1}`,
+    ),
     fetchSessionStatusMap(ctx.base, ctx.headers),
   ])
   const asking = Array.isArray(messages) ? (messages.at(-1) as Message) : null
@@ -229,69 +277,136 @@ export async function askThread(
   if (!step || !running || running.type === "idle")
     return Response.json(
       {
-        error: "Not a thread running a turn. Ask in chat and stop.",
+        error: website
+          ? "Sign-in requires an active turn. Stop."
+          : "Not a thread running a turn. Ask in chat and stop.",
         code: "thread_not_askable",
       },
       { status: 409 },
     )
-  const createdAt = Date.now()
-  if (waitingForAnswer(db.threadQuestion(userId, thread)?.state))
-    return Response.json({ error: "Already waiting" }, { status: 409 })
-  const display = spec.ui?.displayOnly
-  // Views don't reserve the next prompt. Bound accumulating views per account.
-  if (
-    spec.ui &&
-    db.questionInbox(userId, false).questions.filter((q) => q.spec.ui).length >=
-      16
-  )
-    return Response.json({ error: "Too many pending dialogs" }, { status: 429 })
-  const row = db.createAgentQuestion({
-    id: crypto.randomUUID(),
-    userId,
-    source: display ? "display" : THREAD_QUESTION,
-    runId: `${userId}:${thread}`,
-    messageId: step,
-    label: askerLabel(db, userId, thread, title),
-    threadId: thread,
-    spec,
-    createdAt,
-    expiresAt: createdAt + ttlMs,
-  })
-  if (!row)
+  const publish = (verified?: Verified) => {
+    const createdAt = Date.now()
+    if (waitingForAnswer(db.threadQuestion(userId, thread)?.state))
+      return Response.json({ error: "Already waiting" }, { status: 409 })
+    const display = spec.ui?.displayOnly
+    // Views don't reserve the next prompt. Bound accumulating views per account.
+    if (
+      spec.ui &&
+      db.questionInbox(userId, false).questions.filter((q) => q.spec.ui)
+        .length >= 16
+    )
+      return Response.json(
+        { error: "Too many pending dialogs" },
+        { status: 429 },
+      )
+    const register =
+      website && verified
+        ? prepareWebsite(userId, website.loginPath, verified)
+        : undefined
+    const row = db.createAgentQuestion({
+      id: crypto.randomUUID(),
+      userId,
+      source: display ? "display" : THREAD_QUESTION,
+      runId: `${userId}:${thread}`,
+      messageId: step,
+      label: askerLabel(db, userId, thread, title),
+      threadId: thread,
+      spec,
+      createdAt,
+      expiresAt: createdAt + ttlMs,
+    })
+    if (!row)
+      return Response.json(
+        {
+          error: "Already requested in this step. End the turn.",
+          code: "already_requested",
+        },
+        { status: 409 },
+      )
+    register?.(row)
+    if (site) registerSignIn(row, site)
+    const coordinator = withCoordinators(db, userId, [row])[0]?.coordinator
+    hub.emit(userId, {
+      type: "questions.changed",
+      // Views update the inbox without sending an answer-required alert.
+      properties: display
+        ? {}
+        : {
+            created: {
+              id: row.id,
+              title: row.spec.title,
+              threadId: row.threadId,
+              ...(coordinator ? { coordinator } : {}),
+            },
+          },
+    })
     return Response.json(
       {
-        error: "Already requested in this step. End the turn.",
-        code: "already_requested",
+        waiting: !display,
+        question: row.id,
+        thread,
+        next: display
+          ? "View posted. Continue without waiting."
+          : "End your turn now. The answer arrives as this thread's next prompt.",
       },
+      { status: 201 },
+    )
+  }
+  if (!website) return publish()
+  const anchor = (tail: unknown) => {
+    if (!Array.isArray(tail)) return
+    const last = tail.at(-1)?.info
+    const user = tail
+      .slice()
+      .reverse()
+      .find(
+        (m) => m?.info?.role === "user" && !isNonConversationalUserMessage(m),
+      )?.info?.id
+    if (
+      last?.id === step &&
+      last.role === "assistant" &&
+      typeof user === "string" &&
+      (!last.parentID || last.parentID === user)
+    )
+      return user
+  }
+  const turn = anchor(messages)
+  if (!turn)
+    return Response.json(
+      { error: "Cannot verify the calling turn." },
       { status: 409 },
     )
-  if (website) registerWebsite(row)
-  if (site) registerSignIn(row, site)
-  const coordinator = withCoordinators(db, userId, [row])[0]?.coordinator
-  hub.emit(userId, {
-    type: "questions.changed",
-    // Views update the inbox without sending an answer-required alert.
-    properties: display
-      ? {}
-      : {
-          created: {
-            id: row.id,
-            title: row.spec.title,
-            threadId: row.threadId,
-            ...(coordinator ? { coordinator } : {}),
-          },
-        },
-  })
-  return Response.json(
-    {
-      waiting: !display,
-      question: row.id,
-      thread,
-      next: display
-        ? "View posted. Continue without waiting."
-        : "End your turn now. The answer arrives as this thread's next prompt.",
-    },
-    { status: 201 },
+  const live = async () => {
+    const [tail, current, root] = await Promise.all([
+      fetchJson(
+        ctx.base,
+        ctx.headers,
+        `${path}/message?limit=${TAIL_MESSAGES}`,
+      ),
+      fetchSessionStatusMap(ctx.base, ctx.headers),
+      rootSession(ctx, session),
+    ])
+    const owner = db.userById(userId)
+    return (
+      !!owner &&
+      !owner.mustChangePassword &&
+      !owner.disabled &&
+      root?.id === thread &&
+      !!current?.[thread] &&
+      current[thread].type !== "idle" &&
+      anchor(tail) === turn &&
+      !waitingForAnswer(db.threadQuestion(userId, thread)?.state)
+    )
+  }
+  return discoverWebsite(
+    userId,
+    thread,
+    turn,
+    { origin: website.spec.signIn!.origin, path: website.loginPath },
+    body,
+    (origin) => websiteOccupancy(userId, origin),
+    live,
+    publish,
   )
 }
 
@@ -539,6 +654,12 @@ export function remindPendingQuestions(
   const live = new Map<string, number>()
   for (const q of db.pendingThreadQuestions()) {
     if (q.expiresAt <= now) continue
+    if (q.spec.signIn?.chrome && !hasWebsiteBrowser(q.id)) {
+      // Private browser state cannot survive a control restart.
+      if (db.answerQuestion(q.id, q.userId, null))
+        hub.emit(q.userId, { type: "questions.changed" })
+      continue
+    }
     const last = reminded.get(q.id)
     if (now - q.createdAt < REMIND_AFTER_MS) continue
     if (last !== undefined && now - last < REMIND_EVERY_MS) {

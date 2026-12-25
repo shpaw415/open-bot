@@ -6,9 +6,21 @@ on:
       - 'scripts/*plugin*'
       - 'apps/control/src/*plugin*'
       - 'apps/web/src/plugin-react*'
+      - 'apps/web/src/*ppearance*'
+      - 'apps/web/src/*theme*'
+      - 'apps/web/src/theme-studio/**'
+      - 'apps/web/src/tool-colors*'
+      - 'apps/web/src/chat-renderer*'
+      - 'apps/web/scripts/appearance-*'
+      - 'apps/web/src/notify-sound.ts'
+      - 'scripts/verify-desktop.cjs'
+      - 'scripts/verify-appearance-*.cjs'
+      - 'examples/appearance/**'
       - 'examples/*-react/**'
       - 'images/opencode/Dockerfile'
-      - 'images/opencode/seed/skills/plugin-creator/react.md'
+      - 'images/opencode/seed/skills/plugin-creator/**'
+      - 'images/opencode/plugin-creator-skill.test.ts'
+      - 'docs/plugin-appearance.md'
       - '.github/workflows/plugin-react.yml'
   workflow_dispatch:
 permissions:
@@ -18,12 +30,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun scripts/typecheck-plugin-react.ts
@@ -32,5 +44,15 @@ jobs:
           for target in packages/plugin-kit packages/plugin-server packages/plugin-build scripts/plugin-react-cli.test.ts scripts/plugin-react-score.test.ts apps/control/src/plugin-react.test.ts apps/control/src/plugin-artifact.test.ts apps/web/src/plugin-react.render.test.tsx scripts/plugin-dev.test.ts; do
             bun test "$target"
           done
+      - run: |
+          set -eu
+          for target in images/opencode/plugin-creator-skill.test.ts scripts/ob-plugin-dev.test.ts scripts/plugin-theme-cli.test.ts apps/control/src/{plugin-appearance,plugin-frame-bridge}.test.ts apps/web/src/{notices.render.test.tsx,appearance.test.ts,appearance-stage.render.test.tsx,plugin-theme.render.test.tsx,tool-colors.render.test.tsx,chat-renderer-frame.test.ts}; do
+            bun test "$target"
+          done
       - run: npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts playwright@1.58.2
       - run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)" node scripts/verify-plugin-react.cjs
+      - run: |
+          export NODE_PATH="$RUNNER_TEMP/pw/node_modules" CHROME_PATH="$(command -v google-chrome)"
+          node scripts/verify-appearance-stage.cjs
+          node scripts/verify-appearance-settings.cjs
+          node scripts/verify-plugin-theme-studio.cjs

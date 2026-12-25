@@ -2,6 +2,7 @@ import type { InstalledPlugin, PluginAppliedLog } from "@open-bot/db"
 import type { PluginManifest } from "@open-bot/plugin-kit"
 import {
   digest,
+  reactBuilder,
   runtimeDigest,
 } from "../../../packages/plugin-build/src/runtime"
 import { isRunning, opencodeExec, type PluginToolFile } from "./docker"
@@ -17,18 +18,31 @@ const invalid = () =>
     "plugin_react_revision",
   )
 
+function checkedBuilder(pin: string) {
+  if (!pin) throw invalid()
+  try {
+    return reactBuilder(pin)
+  } catch {
+    throw invalid()
+  }
+}
+
 // Build under the same isolated Desktop boundary as the reviewed source.
-export async function desktopReact(userId: string, root: string) {
+export async function desktopReact(
+  userId: string,
+  root: string,
+  pin = runtimeDigest,
+) {
   const response = await opencodeExec(
     userId,
     [
-      "bun",
+      checkedBuilder(pin).binary ?? "bun",
       "--no-env-file",
       "--install=disable",
       "--config=/opt/open-bot/empty-bunfig.toml",
       "/opt/open-bot/react-build.js",
       root,
-      runtimeDigest,
+      pin,
     ],
     125000,
   )
@@ -43,7 +57,7 @@ export async function desktopReact(userId: string, root: string) {
     typeof result.html !== "string" ||
     !result.html ||
     Buffer.byteLength(result.html) > 33554432 ||
-    result.runtimeDigest !== runtimeDigest ||
+    result.runtimeDigest !== pin ||
     result.sha256 !== digest(result.html)
   )
     throw invalid()
@@ -58,14 +72,16 @@ export function reactReceipt(
   manifest: PluginManifest,
   files: PluginToolFile[],
   revision?: string,
+  pin = runtimeDigest,
 ): Receipt {
+  checkedBuilder(pin)
   const ui = files.filter((f) => f.name === PLUGIN_UI_FILE_NAME)
   const server = files.find((f) => f.name === manifest.dashboard?.pages?.entry)
   if (!server || ui.length !== 1 || ui[0]!.exec || !ui[0]!.content)
     throw invalid()
   return {
     runtime: "react-v1",
-    runtimeDigest,
+    runtimeDigest: pin,
     html: digest(ui[0]!.content),
     server: digest(server.content),
     revision:
@@ -74,11 +90,12 @@ export function reactReceipt(
   }
 }
 export function verifyReceipt(expected: Receipt | undefined, actual: Receipt) {
+  checkedBuilder(actual.runtimeDigest)
   if (
     !expected ||
     expected.runtime !== "react-v1" ||
-    expected.runtimeDigest !== runtimeDigest ||
-    actual.runtimeDigest !== runtimeDigest ||
+    actual.runtime !== expected.runtime ||
+    actual.runtimeDigest !== expected.runtimeDigest ||
     actual.html !== expected.html ||
     actual.server !== expected.server ||
     actual.revision !== expected.revision
@@ -94,14 +111,13 @@ export function reactName(receipt: Receipt) {
 export function reactServerName(receipt: Receipt) {
   return "react-" + receipt.server.slice(0, 48) + ".js"
 }
-export async function checkDesktopRuntime(userId: string) {
+export async function checkDesktopRuntime(userId: string, pin = runtimeDigest) {
   if (!(await isRunning(names(userId).opencode))) return
   const result = await opencodeExec(userId, [
     "sha256sum",
-    "/opt/open-bot/react-v1.json",
+    "/opt/open-bot/" + checkedBuilder(pin).catalog,
   ])
-  if (result.code || result.stdout.split(" ")[0] !== runtimeDigest)
-    throw invalid()
+  if (result.code || result.stdout.split(" ")[0] !== pin) throw invalid()
 }
 export function reactFiles(
   files: PluginToolFile[],
@@ -128,7 +144,6 @@ export async function verifyReactLaunch(
   const review = row.applied.review
   if (
     !receipt ||
-    receipt.runtimeDigest !== runtimeDigest ||
     receipt.runtime !== "react-v1" ||
     (row.localPath &&
       (!review || review.revision !== receipt.revision || !checkout))
@@ -138,7 +153,7 @@ export async function verifyReactLaunch(
   const result = await opencodeExec(row.userId, [
     "sha256sum",
     "--",
-    "/opt/open-bot/react-v1.json",
+    "/opt/open-bot/" + checkedBuilder(receipt.runtimeDigest).catalog,
     base + reactName(receipt),
     checkout ?? base + reactServerName(receipt),
   ])
@@ -148,7 +163,7 @@ export async function verifyReactLaunch(
     .map((line) => line.split(" ")[0])
   if (
     result.code ||
-    hashes[0] !== runtimeDigest ||
+    hashes[0] !== receipt.runtimeDigest ||
     hashes[1] !== receipt.html ||
     hashes[2] !== receipt.server
   )

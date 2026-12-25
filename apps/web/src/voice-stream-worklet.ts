@@ -1,9 +1,10 @@
-// Web Audio downmixes to mono. Batch 20 ms per transferable buffer.
+// Web Audio downmixes to mono. The realtime companion keeps 20 ms buffers.
 export const voiceWorklet = `
 class VoicePCM extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super()
-    this.frame = new DataView(new ArrayBuffer(960))
+    this.frameBytes = 2 * (options?.processorOptions?.frameSamples ?? 480)
+    this.frame = new DataView(new ArrayBuffer(this.frameBytes))
     this.used = 0
     this.weight = 0
     this.sum = 0
@@ -27,7 +28,7 @@ class VoicePCM extends AudioWorkletProcessor {
       this.used += 2
       if (this.used === this.frame.byteLength) {
         this.emit(this.frame.buffer)
-        this.frame = new DataView(new ArrayBuffer(960))
+        this.frame = new DataView(new ArrayBuffer(this.frameBytes))
         this.used = 0
       }
   }

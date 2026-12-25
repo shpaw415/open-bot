@@ -228,7 +228,7 @@ export function parseMcpList(
 }
 
 // The session permission ruleset for a persona: null when unrestricted
-// (never send rules — the session keeps whatever it had), a lone catch-all
+// (stale session rules are handled on reapply), a lone catch-all
 // deny for a block-all list (the skill tool itself disappears — that is the
 // point), else a catch-all skill deny followed by one allow per allowed
 // skill. Skill denies must carry allow rules after them: a trailing
@@ -565,10 +565,21 @@ export function teamSystemLine(
   personaId?: string | null,
 ): string {
   if (db.councilMemberBySession?.(userId, sessionId))
-    return "You are a council member. If you lack the expertise, skill or MCP tool for this brief, report the gap to your coordinator; do not delegate the same brief again."
-  if (personaId === PLUGIN_CREATOR_ID)
-    return "In this thread you own OpenBot plugin design, creation, review orchestration, and ecosystem maintenance directly — never delegate plugin creation away. Only delegate unrelated non-plugin subtasks outside your scope via `ob-persona list --verbose` and `ob-thread start --council SLUG --persona ID --from SESSION --title TITLE --message BRIEF`."
-  return "If you don't know how to do a task or lack a required skill or MCP tool, run `ob-persona list --verbose` first. Delegate the missing part to a qualified persona whose scope covers it via `ob-thread start --council SLUG --persona ID --from SESSION --title TITLE --message BRIEF`. Use these commands directly if the council skill is outside your scope. Change persona scopes only when the user asks, never to bypass a restriction. If nobody fits, explain the gap."
+    return "You are a council member. Do this brief here. If you lack the expertise, skill or MCP tool, report the gap to your coordinator. Never re-delegate this brief or start a separate conversation."
+  const identity = personaId
+    ? `Your active persona ID is ${personaId}.`
+    : `This chat has no bound persona. Treat the default Assistant (roster ID ${ASSISTANT_ID}) as yourself.`
+  const ownership =
+    personaId === PLUGIN_CREATOR_ID
+      ? "In this thread you own OpenBot plugin design, creation, review orchestration, and ecosystem maintenance directly — never delegate plugin creation away. Only delegate unrelated non-plugin subtasks outside your scope."
+      : "Do work within your expertise and scope here. Delegate when a skill, MCP tool or expertise is missing or the user requests help from another persona."
+  return [
+    identity,
+    "Start a separate thread only when the user explicitly asks for one. Never launch a copy of your own persona to do the same task.",
+    ownership,
+    "To delegate a task, check `ob-persona list --verbose` and choose a qualified council member with a different roster ID. Use `ob-thread start --council SLUG --persona ID --from SESSION --title TITLE --message BRIEF` even for one helper or a whole task. Report results here.",
+    "Use these commands directly if the council skill is outside your scope. Change persona scopes only when the user asks, never to bypass a restriction. If nobody fits, explain the gap.",
+  ].join(" ")
 }
 
 // What an agent that runs its own tools — a CLI harness behind the bridge
@@ -677,11 +688,9 @@ export function mergeSystem(existing: unknown, line: string): string {
 // opencode-side, so application is compare-then-clear-then-set below).
 // Rules persist in opencode.db, so this survives restarts; the per-prompt
 // re-apply on persona-bound threads covers edits and binding moves anyway.
-// An empty ruleset normally sends nothing — except for the Assistant, whose
-// all-skills base must also clear a stale seed-only ruleset persisted on a
-// session from before the base widened (PATCH null, or the MCP-only array
-// when there are MCP denies to keep). Fire-and-forget: a failure degrades
-// to unrestricted, never blocks the prompt.
+// The Assistant and plugin personas can lose their last restriction on
+// upgrade. Their existing sessions may still need a clear even when the
+// desired ruleset is empty.
 function ruleKey(rule: ScopeRule): string {
   return `${rule.permission}\0${rule.pattern}\0${rule.action}`
 }
@@ -739,6 +748,37 @@ export async function applyPersonaScope(
   }
 }
 
+// A null PATCH clears the entire session. Only clear a plugin's old scope
+// when every rule has the shape produced by skillRulesetFromList/mcpDenyRules.
+function isPersonaRuleset(value: unknown): boolean {
+  if (!Array.isArray(value) || !value.length) return false
+  let skillDeny = false
+  for (const rule of value) {
+    if (
+      !rule ||
+      typeof rule.permission !== "string" ||
+      typeof rule.pattern !== "string"
+    )
+      return false
+    if (rule.permission === "skill") {
+      if (rule.action === "deny" && rule.pattern === "*") skillDeny = true
+      else if (
+        !skillDeny ||
+        rule.action !== "allow" ||
+        !SLUG_PATTERN.test(rule.pattern)
+      )
+        return false
+    } else if (
+      rule.action !== "deny" ||
+      rule.pattern !== "*" ||
+      !rule.permission.endsWith("_*") ||
+      !MCP_NAME_PATTERN.test(rule.permission.slice(0, -2))
+    )
+      return false
+  }
+  return true
+}
+
 async function applyPersonaScopeNow(
   db: Db,
   userId: string,
@@ -749,9 +789,20 @@ async function applyPersonaScopeNow(
 ): Promise<void> {
   const ruleset = await personaScope(db, userId, persona)
   const permission = ruleset && ruleset.length > 0 ? ruleset : null
-  const clearStale =
+  const clearAssistant =
     persona !== null && builtinLoadsAllSkills(persona) && !persona.skillsNone
-  if (permission === null && !clearStale) return
+  if (permission === null && !clearAssistant) {
+    if (
+      !persona ||
+      persona.builtin ||
+      persona.skillsEffective !== null ||
+      persona.mcpEffective !== null ||
+      // Sandbox profiles use the same rule format and own their permissions.
+      db.sandboxBySession(sessionId) ||
+      !pluginOwnership(db, userId).personaById.has(persona.id)
+    )
+      return
+  }
   const sessionUrl = `${base}/session/${encodeURIComponent(sessionId)}`
   const patch = async (value: ScopeRule[] | null) => {
     const res = await fetch(sessionUrl, {
@@ -787,6 +838,15 @@ async function applyPersonaScopeNow(
       if (currentPermission === null) return
       if (Array.isArray(currentPermission) && currentPermission.length === 0)
         return
+      if (!clearAssistant) {
+        // The binding or a user block may have changed during the GET.
+        if (!persona || !isPersonaRuleset(currentPermission)) return
+        if (db.threadPersona(userId, sessionId)?.personaId !== persona.id)
+          return
+        const latest = resolvePersona(db, userId, persona.id)
+        if (latest?.skillsEffective !== null || latest.mcpEffective !== null)
+          return
+      }
       await patch(null)
       return
     }

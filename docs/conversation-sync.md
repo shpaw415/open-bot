@@ -47,22 +47,33 @@ types and SHA-256 canonicalization live in `packages/message-sync/index.ts`.
    `[id, isUser]` inventory is sent only when membership, order, or roles differ;
    it reconciles deletions and maintains absolute user-message receipt offsets.
 4. **Backfill:** the reply lists remaining missing/changed ids. Subsequent
-   requests ask for those ids in bounded batches, rather than retransmitting
-   the growing known-version manifest on every batch.
+   requests ask for those ids in bounded batches. When a reply includes a
+   `backfill` handle, send it only with `want` and the matching `orderDigest`.
+   Control keeps the undelivered, trimmed bodies for up to 30 seconds, scoped
+   to the account, thread, daemon kind, address and authorization. Each id is
+   consumed once. The process holds at most 16 snapshots with a 64 MiB budget
+   and a 32 MiB per-snapshot cap. Missing, expired or mismatched handles
+   fall back to a fresh read. Live message events end browser reuse.
 5. **Verification:** SQLite computes its digest from versions actually committed
    locally, never blindly adopts the server digest during a partial backfill.
-   A final check detects further changes made while batches were in flight.
+   After cached batches the browser checks again against a fresh daemon read
+   to catch changes made during the download.
 
 Responses are `no-store`; invalid manifests and oversized request bodies are
 rejected. Existing GET paging/full-array callers remain supported. The upstream
-OpenCode API still requires a full message-list fetch inside the control plane;
-the delta protocol reduces **control-plane to browser** transfer.
+OpenCode API still requires a full message-list fetch for a fresh digest.
+For a local desktop or sandbox, an uninterrupted cold sync that fits the cache
+needs two such reads across multiple batches, including final verification when
+history is unchanged. The [assigned desktop pilot](node-supervision.md#dashboard-history-pilot)
+reads each batch through its coordinator and never uses a local cache handle.
 
 ## Live updates and recovery
 
 The shared `/api/events` WebSocket persists absolute message-info, part-update,
 part-removal, and message-removal events once, including for cached threads that
-are not currently visible. Writes are batched briefly in the worker. The visible
+are not currently visible. The worker applies each batch in event order and
+hashes and writes each changed message once. A deletion clears pending edits
+before any later recreation of the same id. The visible
 transcript continues to apply events immediately, without serializing its whole
 window on every token. A deleted thread removes its cached SQL rows.
 

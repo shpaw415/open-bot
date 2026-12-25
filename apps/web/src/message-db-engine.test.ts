@@ -77,6 +77,34 @@ describe("persistent conversation SQL + sync protocol", () => {
     } finally { sql.close() }
   })
 
+  test("a pending edit batch invalidates the digest and late updates cannot resurrect or cross sessions", async () => {
+    const { sql, db } = engine()
+    try {
+      await db.init()
+      const original = transcript(140)
+      await synchronize(db, original)
+      await synchronize(db, original, "other")
+      const edited = structuredClone(original)
+      for (const row of edited) row.parts![0].text += " edited"
+      const first = await syncMessages(edited, await db.manifest("s", true))
+      expect(first.pending).toBe(true)
+      expect(first.order).toBeUndefined()
+      await db.apply("s", first)
+      // All rows already had versions. On interruption a new sync still needs
+      // to compare the 40 older versions with the server.
+      const partial = await db.manifest("s", true)
+      expect(partial.digest).toBe("")
+      expect(partial.known).toHaveLength(140)
+      const last = await syncMessages(edited, partial)
+      expect(last.updates).toHaveLength(40)
+      await db.events("s", [{ type: "message.removed", properties: { messageID: "m0" } }])
+      await db.apply("s", last)
+      expect((await db.page("s", 140))?.messages).toEqual(edited.slice(1))
+      expect((await db.manifest("s", false)).digest).not.toBe(last.digest)
+      expect((await db.page("other", 140))?.messages).toEqual(original)
+    } finally { sql.close() }
+  })
+
   test("absolute streamed info/parts persist and replay safely over a stale HTTP snapshot", async () => {
     const { sql, db } = engine()
     try {
@@ -109,8 +137,15 @@ describe("persistent conversation SQL + sync protocol", () => {
       await db.init()
       await synchronize(db, transcript(2))
       const before = await db.manifest("s", true)
-      await expect(db.apply("s", { digest: "bad", order: [["duplicate", false], ["duplicate", true]] })).rejects.toThrow()
+      const messages = transcript(129)
+      const first = await syncMessages(messages, before)
+      // The duplicate arrives after the first 128 rows have been staged.
+      const order = first.order!.slice(0, 128)
+      order.push(order[0])
+      await expect(db.apply("s", { ...first, order })).rejects.toThrow()
       expect(await db.manifest("s", true)).toEqual(before)
+      await db.apply("s", first)
+      expect((await db.page("s"))?.messages).toEqual(messages.slice(-100))
     } finally { sql.close() }
   })
 
@@ -161,4 +196,45 @@ describe("persistent conversation SQL + sync protocol", () => {
       expect(await db.screenOutcome("s")).toBeNull()
     } finally { sql.close() }
   })
+})
+
+test("a burst of ordered live changes reads and writes each changed body once", async () => {
+  const sql = new Database(":memory:")
+  const statements: string[] = []
+  const db = new MessageDatabase({ async query(query, values = []) {
+    statements.push(query)
+    return sql.query(query).values(...values)
+  } })
+  try {
+    await db.init()
+    await synchronize(db, transcript(2))
+    statements.length = 0
+    const event = (part: object) => ({
+      type: "message.part.updated", properties: { part: { messageID: "m1", ...part } },
+    })
+    await db.events("s", [
+      ...Array.from({ length: 50 }, (_, i) => event({ id: "p1", type: "text", text: String(i) })),
+      ...["a", "b"].map(id => event({
+        id: "work", type: "harness-steps", incremental: true,
+        steps: [{ id, tool: "test", title: id, status: "running" }],
+      })),
+      { type: "message.part.removed", properties: { messageID: "m1", partID: "p1" } },
+      event({ id: "p1", type: "text", text: "finished" }),
+    ])
+    expect(statements.filter(query => query.startsWith("SELECT payload"))).toHaveLength(1)
+    expect(statements.filter(query => query.startsWith("INSERT INTO messages"))).toHaveLength(1)
+    const messages = (await db.page("s"))!.messages
+    expect(messages[1].parts?.[0].steps?.map(step => step.id)).toEqual(["a", "b"])
+    expect(messages[1].parts?.[1].text).toBe("finished")
+    expect((await db.manifest("s", true)).known?.[1][1]).toBe(await contentVersion(messages[1]))
+
+    const add = (id: string) => ({ type: "message.updated", properties: { info: { id, role: "assistant" } } })
+    await db.events("s", [
+      event({ id: "discard", type: "text", text: "obsolete" }), add("new"),
+      { type: "message.removed", properties: { messageID: "m1" } }, add("m1"),
+    ])
+    const after = (await db.page("s"))!.messages
+    expect(after.map(m => m.info?.id)).toEqual(["m0", "new", "m1"])
+    expect(after[2].parts).toBeUndefined()
+  } finally { sql.close() }
 })

@@ -19,6 +19,54 @@ const last = (predicate: (line: string) => boolean) =>
 // all copied near the end of this Dockerfile. What sits below those copies
 // re-runs each time, so only small steps may.
 describe("desktop image layer order", () => {
+  for (const [name, pkg, prefix] of [
+    ["claude", "@anthropic-ai/claude-code", "/opt/claude-code"],
+    ["codex", "@openai/codex", "/opt/codex"],
+  ]) {
+    test(`${name} publishes only a working launcher before the volume snapshot`, () => {
+      const install = first(pkg)
+      expect(install).toBeGreaterThan(-1)
+      expect(install).toBeLessThan(
+        first("cp -a /usr/local /opt/image-usr-local"),
+      )
+      const command = lines[install]
+      const mount = "RUN --mount=type=tmpfs,target=/home/agent "
+      expect(command).toStartWith(mount)
+      // Exercise the Dockerfile's actual shell branching without downloading
+      // packages, changing user or writing to /opt on the test machine.
+      const run = (fail: string) => {
+        const result = Bun.spawnSync(
+          [
+            "/bin/sh",
+            "-c",
+            `chown() { echo "chown $*"; }
+             npm() { echo "npm $*"; [ "$FAIL" != npm ]; }
+             su() { echo "su $*"; [ "$FAIL" != version ]; }
+             ln() { echo "ln $*"; }
+             rm() { echo "rm $*"; }
+             ${command.slice(mount.length)}`,
+          ],
+          { env: { PATH: "/nonexistent", FAIL: fail } },
+        )
+        expect(result.exitCode).toBe(0)
+        return result.stdout.toString()
+      }
+      const bin = `${prefix}/bin/${name}`
+      const ok = run("")
+      expect(ok).toContain("chown agent:agent /home/agent")
+      expect(ok).toContain(`npm install -g --prefix ${prefix} ${pkg}`)
+      expect(ok).toContain(`su -s /bin/sh agent -c ${bin} --version`)
+      expect(ok).toContain(`ln -s ${bin} /usr/local/bin/${name}`)
+      expect(ok).not.toContain("rm ")
+      for (const failure of ["npm", "version"]) {
+        const output = run(failure)
+        expect(output).not.toContain("ln ")
+        // An older persistent link must not resolve to a partial download.
+        expect(output).toContain(`rm -rf ${prefix}`)
+      }
+    })
+  }
+
   test("the /usr/local snapshot is taken once, with the downloads", () => {
     const copies = lines.filter((line) =>
       line.includes("cp -a /usr/local /opt/image-usr-local"),
@@ -66,7 +114,7 @@ describe("desktop image layer order", () => {
     expect(syncLine).toContain("--delete")
   })
   test("the pinned npm installs sit with the downloads, not behind the copies", () => {
-    const typescript = first("typescript@5.9.2 @types/bun@1.4.5")
+    const typescript = first("typescript@5.9.2 @types/bun@1.5.0")
     const viking = first("@openviking/opencode-plugin@")
     expect(typescript).toBeGreaterThan(-1)
     expect(viking).toBeGreaterThan(-1)

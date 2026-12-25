@@ -22,6 +22,7 @@ import {
   keyVaultPublic,
   keyVaultSpecById,
 } from "./key-vault"
+import { backgroundInventory } from "./maintenance"
 import {
   deleteUserVault,
   MAX_VAULT_CAP_MB,
@@ -48,7 +49,6 @@ import {
   getTeamConfig,
   getTeamOpencodeAuth,
   redactTeamConfig,
-  resolveQuota,
   saveTeamConfig,
   setTeamOpencodeAuth,
   sharedVikingActive,
@@ -56,6 +56,8 @@ import {
   type TeamProviderOverlay,
   teamOpencodeAuthPublic,
   vikingOverlayFromProvider,
+  weeklyLimit,
+  weeklyWindowStart,
 } from "./team"
 import {
   applyTeamChange,
@@ -106,6 +108,10 @@ const kinds = ["chat", "small", "embed", "vlm"] as const
 
 function json(body: unknown, status = 200) {
   return Response.json(body, { status })
+}
+
+function report(body: unknown) {
+  return Response.json(body, { headers: { "cache-control": "no-store" } })
 }
 
 async function readJson(req: Request) {
@@ -339,8 +345,11 @@ export async function handleAdmin(
   hub?: EventHub,
   holdOpen?: () => void,
   expectedOrigin?: string | null,
+  currentAdmin?: () => boolean,
 ) {
-  if (actor.role !== "admin") return json({ error: "admin only" }, 403)
+  if (actor.role !== "admin" || actor.disabled || actor.mustChangePassword)
+    return json({ error: "admin only" }, 403)
+  const retired = () => req.signal.aborted || (currentAdmin && !currentAdmin())
   if (url.pathname === "/api/admin/updates") return handleUpdates(req, url)
   if (url.pathname === "/api/admin/settings" && req.method === "GET") {
     return json({
@@ -409,21 +418,29 @@ export async function handleAdmin(
     })
   }
   if (url.pathname === "/api/admin/users" && req.method === "GET") {
+    const inventory = await backgroundInventory().catch(() => undefined)
+    if (retired()) return json({ error: "admin only" }, 403)
     const users = db.listUsers()
-    const phases = await Promise.all(
-      users.map(async (row) => ({
-        ...row,
-        desktop: await desktopPhase(row.id),
-      })),
-    )
-    return json({ users: phases })
+    const phases = []
+    // Bound fallback inspections if the daemon cannot provide a snapshot.
+    for (let i = 0; i < users.length; i += 8) {
+      const batch = await Promise.all(
+        users.slice(i, i + 8).map(async (row) => ({
+          ...row,
+          desktop: await desktopPhase(row.id, inventory),
+        })),
+      )
+      if (retired()) return json({ error: "admin only" }, 403)
+      phases.push(...batch)
+    }
+    return report({ users: phases })
   }
   if (url.pathname === "/api/admin/usage" && req.method === "GET") {
     const days = usageDays(url.searchParams.get("days"))
     const userId = url.searchParams.get("userId") || undefined
-    const since = utcDay(Date.now()) - (days - 1) * 86_400_000
+    const now = Date.now()
+    const since = utcDay(now) - (days - 1) * 86_400_000
     const rows = db.usageGrouped(since, userId)
-    const emails = new Map(db.listUsers().map((row) => [row.id, row.email]))
     const totals = emptyKind()
     const byKind = new Map(kinds.map((kind) => [kind, emptyKind()]))
     const daily = new Map<
@@ -436,7 +453,7 @@ export async function handleAdmin(
         }
       >
     >()
-    for (const day of fillDays(Date.now(), days)) daily.set(day, new Map())
+    for (const day of fillDays(now, days)) daily.set(day, new Map())
     for (const row of rows) {
       totals.promptTokens += row.promptTokens
       totals.completionTokens += row.completionTokens
@@ -452,7 +469,7 @@ export async function handleAdmin(
       const bucket = daily.get(row.day) ?? new Map()
       daily.set(row.day, bucket)
       const user = bucket.get(row.userId) ?? {
-        email: emails.get(row.userId) ?? row.userId,
+        email: row.email ?? row.userId,
         byKind: Object.fromEntries(kinds.map((kind) => [kind, emptyKind()])),
       }
       const slot = user.byKind[row.kind] ?? emptyKind()
@@ -463,7 +480,7 @@ export async function handleAdmin(
       user.byKind[row.kind] = slot
       bucket.set(row.userId, user)
     }
-    return json({
+    return report({
       days,
       totals,
       subscriptionUsage: readTeamSubscriptionUsage(db),
@@ -768,37 +785,26 @@ export async function handleAdmin(
     })
   }
   if (url.pathname === "/api/admin/team/quotas" && req.method === "GET") {
-    const config = getTeamConfig(db)
-    const now = Date.now()
-    let hostCores: number | null = null
-    try {
-      hostCores = await hostCpuCores()
-    } catch {
-      hostCores = null
-    }
-    return json({
-      default: config.quotaDefaultTokens,
-      behavior: config.quotaBehavior,
+    const hostCores = await hostCpuCores().catch(() => null)
+    if (retired()) return json({ error: "admin only" }, 403)
+    const { quotaDefaultTokens, quotaBehavior } = getTeamConfig(db)
+    const users = db
+      .teamQuotaRows(weeklyWindowStart(Date.now()))
+      .map((row) => ({
+        ...row,
+        limitTokens: weeklyLimit(row.weeklyTokens, quotaDefaultTokens),
+      }))
+    return report({
+      default: quotaDefaultTokens,
+      behavior: quotaBehavior,
       hostCores,
-      users: db.listUsers().map((user) => {
-        const quota = resolveQuota(db, user.id, now)
-        const desktop = db.desktop(user.id)
-        return {
-          userId: user.id,
-          email: user.email,
-          weeklyTokens: db.getUserQuota(user.id)?.weeklyTokens ?? null,
-          used: quota.used,
-          limitTokens: quota.limitTokens,
-          memoryMb: desktop?.memoryMb ?? null,
-          diskGb: desktop?.diskGb ?? null,
-          cpuCores: desktop?.cpuCores ?? null,
-        }
-      }),
+      users,
     })
   }
   if (url.pathname === "/api/admin/team/quota" && req.method === "PUT") {
     holdOpen?.()
     const body = await readJson(req)
+    if (retired()) return json({ error: "admin only" }, 403)
     const userId = String(body.userId ?? "").trim()
     if (!db.userById(userId)) return json({ error: "user not found" }, 404)
     const raw = body.weeklyTokens
@@ -845,6 +851,7 @@ export async function handleAdmin(
       try {
         hostCores = await hostCpuCores()
       } catch (error) {
+        if (retired()) return json({ error: "admin only" }, 403)
         return json(
           {
             error: `could not read the host CPU count: ${
@@ -854,6 +861,8 @@ export async function handleAdmin(
           500,
         )
       }
+      if (retired()) return json({ error: "admin only" }, 403)
+      if (!db.userById(userId)) return json({ error: "user not found" }, 404)
       if ((cpuRaw as number) > hostCores) {
         return json(
           {
@@ -879,6 +888,7 @@ export async function handleAdmin(
           memoryRaw as number | null,
         )
       } catch (error) {
+        if (retired()) return json({ error: "admin only" }, 403)
         return json(
           {
             error: `saved, but the running desktop could not be retuned: ${
@@ -888,12 +898,15 @@ export async function handleAdmin(
           500,
         )
       }
+      if (retired()) return json({ error: "admin only" }, 403)
+      if (!db.userById(userId)) return json({ error: "user not found" }, 404)
     }
     let cpuApplied: boolean | null = null
     if ("cpuCores" in body) {
       try {
         cpuApplied = await applyDesktopCpuLimit(userId, cpuRaw as number | null)
       } catch (error) {
+        if (retired()) return json({ error: "admin only" }, 403)
         return json(
           {
             error: `saved, but the running desktop could not be retuned: ${
@@ -903,6 +916,8 @@ export async function handleAdmin(
           500,
         )
       }
+      if (retired()) return json({ error: "admin only" }, 403)
+      if (!db.userById(userId)) return json({ error: "user not found" }, 404)
     }
     const desktop = db.desktop(userId)
     return json({

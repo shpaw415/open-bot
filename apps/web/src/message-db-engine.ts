@@ -11,6 +11,21 @@ export interface MessageSql {
   query(sql: string, values?: (string | number | null)[]): Promise<unknown[][]>
 }
 
+// Use at most 384 parameters for the rows and only eight statement shapes
+// per query in the worker's prepared statement cache. Only placeholders go
+// into the SQL string, including for the short tail of a batch.
+function* triples<T>(rows: T[], bind: (row: T, index: number) => [string, number | string, number | string]) {
+  let start = 0
+  while (start < rows.length) {
+    let count = 128
+    while (start + count > rows.length) count /= 2
+    const values: (string | number)[] = []
+    for (let i = start; i < start + count; i++) values.push(...bind(rows[i], i))
+    yield { placeholders: Array(count).fill("(?,?,?)").join(","), values }
+    start += count
+  }
+}
+
 /** All SQL and JSON work lives in the worker, off the rendering thread. */
 export class MessageDatabase {
   constructor(private sql: MessageSql) {}
@@ -98,19 +113,23 @@ export class MessageDatabase {
       await this.sql.query("INSERT OR IGNORE INTO conversations(session) VALUES(?)", [session])
       if (reply.order) {
         await this.sql.query("CREATE TEMP TABLE IF NOT EXISTS incoming (id TEXT PRIMARY KEY, position INTEGER, is_user INTEGER)")
-        await this.sql.query("DELETE FROM incoming")
-        for (let i = 0; i < reply.order.length; i++) {
-          const [id, user] = reply.order[i]
-          await this.sql.query("INSERT INTO incoming VALUES(?,?,?)", [id, i, user ? 1 : 0])
+        const order = triples(reply.order, ([id, user], i) => [id, i, user ? 1 : 0])
+        for (const { placeholders, values } of order) {
+          await this.sql.query(`INSERT INTO incoming VALUES ${placeholders}`, values)
         }
         await this.sql.query("DELETE FROM messages WHERE session=? AND id NOT IN (SELECT id FROM incoming)", [session])
         await this.sql.query(`INSERT INTO messages(session,id,position,is_user)
           SELECT ?,id,position,is_user FROM incoming WHERE true
           ON CONFLICT(session,id) DO UPDATE SET position=excluded.position,is_user=excluded.is_user
           WHERE position != excluded.position OR is_user != excluded.is_user`, [session])
+        await this.sql.query("DELETE FROM incoming")
       }
-      for (const row of reply.updates ?? []) {
-        await this.sql.query("UPDATE messages SET version=?,payload=? WHERE session=? AND id=?", [row.version, JSON.stringify(row.message), session, row.id])
+      const bodies = triples(reply.updates ?? [], row => [row.id, row.version, JSON.stringify(row.message)])
+      for (const { placeholders, values } of bodies) {
+        // An older backfill may refer to rows already removed by live events.
+        await this.sql.query(`WITH bodies(id,version,payload) AS (VALUES ${placeholders})
+          UPDATE messages AS m SET version=b.version,payload=b.payload
+          FROM bodies AS b WHERE m.session=? AND m.id=b.id`, [...values, session])
       }
       if (reply.screenOutcome !== undefined) {
         await this.writeScreenOutcomeRow(session, reply.screenOutcome)
@@ -118,8 +137,13 @@ export class MessageDatabase {
       // Certify only bytes actually committed locally. In particular, a
       // missing-message batch cannot certify an edit that happened elsewhere
       // in the server transcript while the initial backfill was running.
-      const versions = await this.sql.query("SELECT id,version FROM messages WHERE session=? ORDER BY position", [session])
-      const digest = versions.every((row) => row[1]) ? await contentVersion(versions) : ""
+      // Leave the digest invalid between batches, even if all rows have an
+      // older version. Only the final batch needs a full transcript scan.
+      let digest = ""
+      if (!reply.pending) {
+        const versions = await this.sql.query("SELECT id,version FROM messages WHERE session=? ORDER BY position", [session])
+        if (versions.every((row) => row[1])) digest = await contentVersion(versions)
+      }
       await this.sql.query("UPDATE conversations SET digest=? WHERE session=?", [digest, session])
     })
   }
@@ -158,24 +182,27 @@ export class MessageDatabase {
     // Unopened threads have no snapshot yet. Their first sync fills it.
     if (!(await this.sql.query("SELECT session FROM conversations WHERE session=?", [session])).length) return
     await this.transaction(async () => {
+      // Retain insertion order for new messages. A removal discards any
+      // pending edits so recreation later in this batch starts at the tail.
+      const changed = new Map<string, ChatMessage>()
       for (const event of events) {
         const props = event.properties as { info?: ChatMessage["info"]; part?: { messageID?: string }; messageID?: string; partID?: string } | undefined
         const id = props?.info?.id ?? props?.part?.messageID ?? props?.messageID
         if (!id) continue
         if (event.type === "message.removed") {
+          changed.delete(id)
           await this.sql.query("DELETE FROM messages WHERE session=? AND id=?", [session, id])
           continue
         }
-        const rows = await this.sql.query("SELECT payload FROM messages WHERE session=? AND id=?", [session, id])
-        const messages: ChatMessage[] = rows[0]?.[0] ? [JSON.parse(String(rows[0][0]))] : []
-        let next: ChatMessage[] | null
-        if (event.type === "message.part.removed") {
-          next = messages.map((message) => ({ ...message, parts: message.parts?.filter((part) => part.id !== props?.partID) }))
-        } else {
-          next = applyMessageDelta(messages, event)
+        let current = changed.get(id)
+        if (!current) {
+          const rows = await this.sql.query("SELECT payload FROM messages WHERE session=? AND id=?", [session, id])
+          if (rows[0]?.[0]) current = JSON.parse(String(rows[0][0]))
         }
-        if (!next?.[0]) continue
-        const message = next[0]
+        const next = applyMessageDelta(current ? [current] : [], event)?.[0]
+        if (next && next !== current) changed.set(id, next)
+      }
+      for (const [id, message] of changed) {
         const version = await contentVersion(message)
         await this.sql.query(`INSERT INTO messages(session,id,position,is_user,version,payload)
           VALUES(?,?,(SELECT COALESCE(MAX(position),-1)+1 FROM messages WHERE session=?),?,?,?)

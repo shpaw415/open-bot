@@ -5,10 +5,12 @@ export const BLOCKED_CONFIG_TABS = new Set([
   "security",
   "keys",
   "providers",
+  "appearance",
   "plugins",
   "mcp",
   "sandbox",
   "backup",
+  "workers",
   "endpoints",
 ])
 

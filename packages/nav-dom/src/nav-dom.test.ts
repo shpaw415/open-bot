@@ -77,6 +77,8 @@ describe("@open-bot/nav-dom privacy & receipts", () => {
       "/config/chat/../account",
       // What reaches the user's screen is the user's decision, never the agent's.
       "/config/notifications",
+      "/config/workers",
+      "/config?tab=workers",
       "/config/endpoints",
       "/config?tab=endpoints",
       "/config/plugins",
@@ -102,6 +104,7 @@ describe("@open-bot/nav-dom privacy & receipts", () => {
     expect(sanitizeDashboardRoute("/apps?split=/config/keys", { rejectSplit: true })).toBeNull()
     expect(sanitizeDashboardRoute("/?setup=1", { preserveSetup: true })).toBe("/?setup=1")
     expect(isBlockedDashboardRoute("/?setup=1")).toBe(true)
+    expect(isBlockedDashboardRoute("/config/appearance")).toBe(true)
     expect(isBlockedDashboardRoute("/config/chat")).toBe(false)
     expect(isBlockedDashboardRoute("/automations")).toBe(false)
   })

@@ -530,10 +530,20 @@ export type ThemeToken =
   | "border"
   | "accent"
   | "primary"
+  | "nav"
+  | "elevated"
+  | "message"
+  | "secondary"
+  | "on-primary"
+  | "focus"
+  | "success"
+  | "warning"
+  | "danger"
 
 export interface OpenBotTheme {
-  /** Null mode and empty tokens until the first dashboard theme arrives. */
+  /** Embedded frames may get a mode hint before any colors arrive. */
   readonly mode: "light" | "dark" | null
+  /** Empty until the first snapshot. Older hosts supply the seven base keys. */
   readonly tokens: Readonly<Partial<Record<ThemeToken, string>>>
   onChange(listener: (theme: OpenBotTheme) => void): Unsubscribe
 }
@@ -733,7 +743,29 @@ export interface VoiceSession {
   ): Unsubscribe
 }
 
+/** Receipts contain no thread, message, draft or provider data. */
+export type DashboardReceipt = { status: "accepted" | "completed"; handle?: string }
+export type NavigationRequest = { target?: "beside" | "current" } & (
+  | { destination: "home" | "apps" | "help" | "voice" | "language"; pick?: never }
+  | { destination: "chat" | "projects" | "media" | "automations"; pick?: true }
+)
+
 export interface OpenBot {
+  /** Host-reviewed requests. Await system.info() and check supports() for each method. */
+  navigation?: { open(options: NavigationRequest): Promise<DashboardReceipt> }
+  chat?: {
+    stt: {
+      start(): Promise<DashboardReceipt>
+      stop(handle: string): Promise<DashboardReceipt>
+      cancel(handle: string): Promise<DashboardReceipt>
+    }
+    tts: {
+      speak(options: {target: "latestReply" | "pick"}): Promise<DashboardReceipt>
+      stop(handle: string): Promise<DashboardReceipt>
+      setAutoRead(enabled: boolean): Promise<DashboardReceipt>
+    }
+    composer: { insert(options: {text: string}): Promise<DashboardReceipt> }
+  }
   fab?: {
     update(id: string, patch: FabPatch): Promise<unknown>
     hide(id: string): Promise<unknown>
@@ -770,7 +802,8 @@ export interface OpenBot {
     start(options: {
       personality: string
       language: string
-      maxDurationSeconds: number
+      /** Omit to let the user choose within the host's current offer. */
+      maxDurationSeconds?: number
       instructions: string
     }): Promise<VoiceSession>
   }
@@ -1000,6 +1033,12 @@ export type ChatRenderInput = {
   streaming: boolean
 }
 export type ChatRendererApi = {
+  /** Register before DOMContentLoaded for the initial snapshot. Older hosts
+   * may omit onTheme. Changes do not replay content through onRender. */
+  onTheme?(listener: (snapshot: {
+    readonly mode: "light" | "dark"
+    readonly tokens: Readonly<Partial<Record<ThemeToken, string>>>
+  }) => void): Unsubscribe
   onRender(draw: (input: ChatRenderInput) => void | Promise<void>): void
 }
 declare global {

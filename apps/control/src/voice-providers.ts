@@ -46,6 +46,25 @@ export function voiceSharedFieldsPresent(
   )
 }
 
+// Old rows use one language for both services. Snapshot the previous
+// transcription choice before a playback-only edit, even when it was auto.
+export function withVoiceLanguages(
+  current: VoiceConfig,
+  body: Record<string, unknown>,
+): VoiceConfig {
+  const shared = body.language === undefined ? undefined : String(body.language ?? "").trim()
+  const language = body.ttsLanguage === undefined
+    ? shared ?? current.language
+    : String(body.ttsLanguage ?? "").trim()
+  const sttLanguage = body.sttLanguage === undefined
+    ? shared ?? current.sttLanguage ?? current.language
+    : String(body.sttLanguage ?? "").trim()
+  const next = { ...current, language }
+  if (sttLanguage === language) delete next.sttLanguage
+  else next.sttLanguage = sttLanguage
+  return next
+}
+
 // Merge a PUT body onto the saved voice config, field by field: an absent
 // section or field keeps the stored value, a present field replaces it (blank
 // clears). Provider config is shared in team mode; voice/language are
@@ -142,11 +161,7 @@ export function applyVoicePatch(
               : "")
     }
   }
-  next.language =
-    body.language === undefined
-      ? current.language
-      : String(body.language ?? "").trim()
-  return { next, error: null }
+  return { next: withVoiceLanguages(next, body), error: null }
 }
 
 export type ResolvedVoice = {
@@ -309,6 +324,7 @@ export type SttInput = {
   config: SttConfig
   language: string
   audio: Uint8Array
+  signal?: AbortSignal
   mime: string
   fetchImpl?: FetchImpl
 }
@@ -373,6 +389,7 @@ async function cloudflareStt(
     {
       method: "POST",
       headers,
+      signal: input.signal,
       body: bodyInit,
     },
     60_000,
@@ -436,6 +453,7 @@ async function multipartStt(
     {
       method: "POST",
       headers: { authorization: `Bearer ${target.apiKey}` },
+      signal: input.signal,
       body: form,
     },
     60_000,
@@ -499,6 +517,7 @@ export async function runStt(input: SttInput): Promise<string> {
 }
 
 export type TtsInput = {
+  maxBytes?: number
   config: TtsConfig
   language: string
   text: string
@@ -529,7 +548,7 @@ async function cloudflareTts(
     ? AbortSignal.any([input.signal, timeout])
     : timeout
   const parts: Uint8Array[] = []
-  let remaining = SPEECH_MAX_BYTES
+  let remaining = Math.min(input.maxBytes ?? SPEECH_MAX_BYTES, SPEECH_MAX_BYTES)
   for (const [index, text] of chunks.entries()) {
     try {
       signal.throwIfAborted()
@@ -614,6 +633,17 @@ async function cloudflareTts(
   return { bytes: speechWav(parts), mime: "audio/wav" }
 }
 
+async function playbackBytes(response: Response, input: TtsInput) {
+  if (input.maxBytes === undefined) return new Uint8Array(await response.arrayBuffer())
+  return readBoundedBytes(
+    response,
+    input.maxBytes,
+    "audio_too_large",
+    "Speech audio too large",
+    input.signal,
+  )
+}
+
 export async function runTts(input: TtsInput): Promise<TtsAudio> {
   const fetchImpl = input.fetchImpl ?? fetch
   const config = input.config
@@ -634,6 +664,7 @@ export async function runTts(input: TtsInput): Promise<TtsAudio> {
             authorization: `Bearer ${config.apiKey}`,
             "content-type": "application/json",
           },
+          signal: input.signal,
           body: JSON.stringify({
             model: config.model,
             input: text,
@@ -646,7 +677,7 @@ export async function runTts(input: TtsInput): Promise<TtsAudio> {
       if (!response.ok)
         throw new Error(await providerError(response, "OpenAI", "tts"))
       return {
-        bytes: new Uint8Array(await response.arrayBuffer()),
+        bytes: await playbackBytes(response, input),
         mime: "audio/mpeg",
       }
     }
@@ -661,6 +692,7 @@ export async function runTts(input: TtsInput): Promise<TtsAudio> {
             authorization: `Bearer ${config.apiKey}`,
             "content-type": "application/json",
           },
+          signal: input.signal,
           body: JSON.stringify({
             text,
             voice_id: config.voice || "eve",
@@ -672,7 +704,7 @@ export async function runTts(input: TtsInput): Promise<TtsAudio> {
       if (!response.ok)
         throw new Error(await providerError(response, "xAI", "tts"))
       return {
-        bytes: new Uint8Array(await response.arrayBuffer()),
+        bytes: await playbackBytes(response, input),
         mime:
           response.headers.get("content-type")?.split(";")[0] || "audio/wav",
       }

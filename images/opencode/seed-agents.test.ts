@@ -155,13 +155,31 @@ describe("OpenBot ecosystem & plugin knowledge enforcement (do not remove)", () 
     expect(index).toContain("DIRECTIVE.md")
   })
 
-  test("AGENTS.md routes whole tasks to a better-fitting persona in a new visible thread and redirects the user", () => {
-    expect(agents).toContain("Route whole tasks to a better-fitting persona")
+  test("desktop instructions keep matching work here and reserve separate threads for user requests", () => {
+    const thread = readFileSync(join(seedDir, "skills/thread/SKILL.md"), "utf8")
+    const council = readFileSync(join(seedDir, "skills/council/SKILL.md"), "utf8")
+    const persona = readFileSync(join(seedDir, "skills/persona/SKILL.md"), "utf8")
+    for (const prompt of [agents, opencode.agent.build.prompt]) {
+      expect(prompt).toContain(
+        "Start a separate thread only when the user explicitly asks for one",
+      )
+    }
+    expect(agents).toContain("If your current persona fits, do the work here")
     expect(agents).toContain("ob-persona list --verbose")
     expect(agents).toContain(
-      "ob-thread start --standalone --persona <id> --display",
+      "ob-thread start --council SLUG --persona ID --from SESSION",
     )
-    expect(agents).toContain("/chat?thread=<id>")
+    expect(agents).toContain("exclude your active persona")
+    expect(persona).toContain("Never delegate your task to your own persona ID")
+    for (const skill of [thread, council]) {
+      expect(skill.replace(/\s+/g, " ")).toContain(
+        "Use `--standalone` only when the user explicitly asks for a separate thread",
+      )
+    }
+    for (const prompt of [agents, thread, council, persona]) {
+      expect(prompt).not.toContain("ob-thread start --standalone --persona")
+      expect(prompt).not.toContain("/chat?thread=<id>")
+    }
   })
 
   test("AGENTS.md and opencode.json enforce staying in the user's language without switching", () => {

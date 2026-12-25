@@ -2,6 +2,7 @@ import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
+import ClickAwayListener from "@shpaw415/mui-lite/ClickAwayListener"
 import Divider from "@shpaw415/mui-lite/Divider"
 import Drawer from "@shpaw415/mui-lite/Drawer"
 import IconButton from "@shpaw415/mui-lite/IconButton"
@@ -24,6 +25,7 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react"
@@ -34,7 +36,14 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
+import { WebsiteAccess } from "./WebsiteLogin"
+import { DashboardButtons, useDashboardChat } from "./dashboard-host"
+import { ChatSpeech, cancellable, eligibleReply, type DashboardChat, type DashboardComposer } from "./dashboard-chat"
+import { coordinatedCapture, microphoneAvailable } from "./dashboard-microphone"
+import { verifyDashboardSpeech } from "./dashboard-speech"
+import { soleReview } from "./desktop/peer"
 import AgentOrb from "./AgentOrb"
+import { ThinkingIndicator } from "./AppearanceStage"
 import {
   ThreadQuestionCards,
   ThreadQuestions,
@@ -68,13 +77,13 @@ import {
 } from "./back-nav"
 import {
   type CouncilData,
-  CouncilGroupSwitcher,
   CouncilOverlay,
   CouncilPane,
   councilRunning,
   councilRunningIds,
   councilSwitchPatch,
 } from "./CouncilView"
+import { type ComposerModel as Model, useComposerCatalogs } from "./composer-catalogs"
 import type { CronJobInfo } from "./CronView"
 import {
   chatActivityLabel,
@@ -118,7 +127,6 @@ import {
   STALE_TURN_MS,
   screenCardState,
   showLivePreview,
-  speakableText,
   splitPluginCards,
   type TranscriptEntry,
   turnError,
@@ -134,6 +142,7 @@ import {
   useSubscriptionUsage,
 } from "./subscription-usage"
 import { useConversations } from "./conversations"
+import { useThreadDeletions } from "./thread-deletions"
 import {
   clearComposerSeed,
   consumeComposerSeed,
@@ -158,7 +167,6 @@ import {
   useElementWidth,
   useEventStream,
   useMobile,
-  useSettledTask,
   useUnreadThreads,
   useViewportBelow,
 } from "./hooks"
@@ -239,7 +247,6 @@ import {
   OPEN_THREAD_EVENT,
   seenThread,
   setNoticeFocus,
-  THREAD_KEY,
 } from "./notify"
 import {
   notifyPolicyUnsupported,
@@ -258,6 +265,8 @@ import {
   usePreviewPower,
 } from "./PreviewView"
 import { Providers } from "./Providers"
+import { PlacementButtons } from "./dashboard-placements"
+import { SelectedDestination } from "./dashboard-arrival"
 import { PluginActionRow, runTarget } from "./plugin-actions"
 import { type Command, shellRegistry } from "./plugin-commands"
 import {
@@ -340,7 +349,11 @@ import {
   type SessionStatus,
   ThreadBusyIndicator,
 } from "./thread-busy"
-import { expandFolder, parseCollapsedFolders } from "./thread-folders"
+import {
+  expandFolder,
+  groupThreads,
+  parseCollapsedFolders,
+} from "./thread-folders"
 import { publishThreadInfos } from "./thread-info"
 import { dropQueueItem, isQueueItemGone, reviewedMessage } from "./thread-queue"
 import {
@@ -362,12 +375,6 @@ const BUILTIN_PERSONA_NAMES: Record<string, string> = {
   "plugin-creator": "Open-bot Plugin Creator",
 }
 
-type Model = {
-  providerID: string
-  modelID: string
-  name?: string
-  variants?: string[]
-}
 // GET /api/thread-model: effective values for the picker plus the explicit
 // per-thread pick (null halves follow the desktop default).
 type ThreadModelPayload = {
@@ -838,6 +845,7 @@ function cronSchedule(job: CronJobInfo): string {
 }
 
 type BubbleViewProps = {
+  dashboardChat: DashboardChat | null
   streaming: boolean
   entry: TranscriptEntry
   tourThread?: string
@@ -889,6 +897,7 @@ type BubbleViewProps = {
 }
 
 const MessageBubble = memo(function MessageBubble({
+  dashboardChat,
   streaming,
   displayOverride,
   tourThread,
@@ -1160,6 +1169,7 @@ const MessageBubble = memo(function MessageBubble({
               </IconButton>
             </Tip>
           )}
+          {dashboardChat && <DashboardButtons slot="chat.message.controls" chat={dashboardChat} message={message.lastMessageId} />}
           <Tip title={reading ? "Stop reading" : "Read out loud"}>
             <span>
               <IconButton
@@ -1173,7 +1183,7 @@ const MessageBubble = memo(function MessageBubble({
                     onStopSpeak()
                     return
                   }
-                  onSpeak(bubbleKey, message.text)
+                  onSpeak(message.lastMessageId || bubbleKey, message.text)
                 }}
               >
                 {reading && speechLoading ? (
@@ -1198,6 +1208,49 @@ const MessageBubble = memo(function MessageBubble({
   )
 })
 
+function ThreadDeleteConfirmation({
+  targets,
+  cancel,
+  confirm,
+}: {
+  targets: SessionInfo[]
+  cancel: () => void
+  confirm: () => void
+}) {
+  const single = targets.length === 1
+  return (
+    <ClickAwayListener
+      mouseEvent="onMouseDown"
+      touchEvent="onTouchStart"
+      onClickAway={cancel}
+    >
+      <fieldset
+        className="ob-thread-delete-confirm"
+        aria-label={
+          single
+            ? THREADS_UI.deleteTitle
+            : THREADS_UI.deleteManyTitle(targets.length)
+        }
+        onKeyDown={(event) => {
+          if (event.key === "Escape") cancel()
+        }}
+      >
+        <p>
+          {single
+            ? THREADS_UI.deleteBody(threadTitle(targets[0]))
+            : THREADS_UI.deleteManyBody(targets.length)}
+        </p>
+        <Button autoFocus size="small" variant="text" onClick={cancel}>
+          Annuler
+        </Button>
+        <Button size="small" color="error" onClick={confirm}>
+          {THREADS_UI.delete}
+        </Button>
+      </fieldset>
+    </ClickAwayListener>
+  )
+}
+
 const ThreadsPanel = memo(function ThreadsPanel({
   sessions,
   sessionId,
@@ -1218,6 +1271,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
   actionBusy,
   selectMode,
   selectedIds,
+  deleteConfirmation,
   dirs,
   threadDirMap,
   openMenuThreadId,
@@ -1248,6 +1302,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
   actionBusy: boolean
   selectMode: boolean
   selectedIds: ReadonlySet<string>
+  deleteConfirmation: ReactNode
   dirs: ThreadDirInfo[]
   threadDirMap: Record<string, string>
   openMenuThreadId?: string | null
@@ -1280,21 +1335,29 @@ const ThreadsPanel = memo(function ThreadsPanel({
   // recomputes at a lower priority so a big list can never block typing.
   const deferredThreadQuery = useDeferredValue(threadQuery)
   const query = deferredThreadQuery.trim().toLowerCase()
-  const matchesQuery = (item: SessionInfo) =>
-    !query ||
-    threadTitle(item).toLowerCase().includes(query) ||
-    personaLabel(item.id).toLowerCase().includes(query)
-  const dirNameById = useMemo(
-    () => new Map(dirs.map((dir) => [dir.id, dir.name])),
-    [dirs],
+  const groups = useMemo(
+    () => groupThreads(sessions, dirs, threadDirMap, THREADS_UI.listTitle),
+    [sessions, dirs, threadDirMap],
   )
+  const visibleGroups = useMemo(() => {
+    const all = Array.from(groups.values())
+    if (!query) return all
+    return all.flatMap((group) => {
+      const items = group.items.filter(
+        (item) =>
+          threadTitle(item).toLowerCase().includes(query) ||
+          personaLabel(item.id).toLowerCase().includes(query),
+      )
+      return items.length ? [{ ...group, items }] : []
+    })
+  }, [groups, query, personaLabel])
   const visibleDrafts = useMemo(() => {
     if (!query) return drafts
     return drafts.filter((item) => {
       const title = (threadDraftTitle(item) || THREAD.untitled).toLowerCase()
       const persona = personaName(item.personaId).toLowerCase()
       const dirName = item.dirId
-        ? (dirNameById.get(item.dirId) ?? "").toLowerCase()
+        ? (groups.get(item.dirId)?.label ?? "").toLowerCase()
         : ""
       return (
         title.includes(query) ||
@@ -1302,36 +1365,15 @@ const ThreadsPanel = memo(function ThreadsPanel({
         dirName.includes(query)
       )
     })
-  }, [drafts, query, personaName, dirNameById])
-  const groups = useMemo(() => {
-    const sections: {
-      key: string
-      label: string
-      dir?: ThreadDirInfo
-      items: SessionInfo[]
-    }[] = [{ key: "", label: THREADS_UI.listTitle, items: [] }]
-    for (const dir of dirs)
-      sections.push({ key: dir.id, label: dir.name, dir, items: [] })
-    for (const item of sessions) {
-      const dirId = threadDirMap[item.id]
-      const group =
-        dirId && dirs.some((dir) => dir.id === dirId)
-          ? sections.find((section) => section.key === dirId)
-          : sections[0]
-      ;(group ?? sections[0]).items.push(item)
-    }
-    return sections
-  }, [sessions, dirs, threadDirMap])
+  }, [drafts, query, personaName, groups])
+  // Folder activity includes threads hidden by the current search.
   const groupActivity = useMemo(() => {
-    const counts: Record<
-      string,
-      { unread: number; busy: number; busySince?: number }
-    > = {}
-    for (const group of groups) counts[group.key] = { unread: 0, busy: 0 }
-    for (const group of groups) {
+    type Activity = { unread: number; busy: number; busySince?: number }
+    const counts = new Map<string, Activity>()
+    for (const group of groups.values()) {
+      const entry: Activity = { unread: 0, busy: 0 }
+      counts.set(group.key, entry)
       for (const item of group.items) {
-        const entry = counts[group.key]
-        if (!entry) continue
         if (unread.has(item.id) && !(item.id === sessionId && !document.hidden))
           entry.unread += 1
         if (busySince.has(item.id)) {
@@ -1507,7 +1549,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
         alignItems="center"
         sx={{ px: 1.5, py: 0.75 }}
       >
-        {selectMode ? (
+        {deleteConfirmation ?? (selectMode ? (
           <>
             <CheckBox
               checked={allSelected}
@@ -1569,7 +1611,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
               </IconButton>
             </Tip>
           </>
-        )}
+        ))}
       </Stack>
       {/* Search + new thread live under the header so they are identifiable
           controls, not small icon-only affordances. The filter is a compact
@@ -1577,7 +1619,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
           label geometry broke below the input edge at this height. It
           filters the threads already loaded on this device; it is not a
           server search. */}
-      {selectMode ? null : (
+      {selectMode || deleteConfirmation ? null : (
         <Box sx={{ px: 1, pt: 0.75, pb: 0.5 }}>
           <Stack spacing={0.75}>
             <label className="ob-filter-field">
@@ -1627,7 +1669,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
               </div>
               {visibleDrafts.map((item) => {
                 const title = threadDraftTitle(item) || THREAD.untitled
-                const dirLabel = item.dirId ? dirNameById.get(item.dirId) : ""
+                const dirLabel = item.dirId ? groups.get(item.dirId)?.label : ""
                 const pending = isDraftPendingSync(item.id)
                 const draftContext = [
                   personaName(item.personaId),
@@ -1733,15 +1775,10 @@ const ThreadsPanel = memo(function ThreadsPanel({
         ) : (
           <List dense disablePadding>
             {sessions.length > 0 &&
-              groups.map((group) => {
+              visibleGroups.map((group) => {
               const isCollapsed = collapsed.has(group.key)
               const dir = group.dir
-              const activity = groupActivity[group.key] ?? {
-                unread: 0,
-                busy: 0,
-              }
-              const visibleItems = group.items.filter(matchesQuery)
-              if (query && visibleItems.length === 0) return null
+              const activity = groupActivity.get(group.key)
               const project = dir?.project ?? null
               const projectIsLocal = Boolean(
                 project &&
@@ -1776,13 +1813,11 @@ const ThreadsPanel = memo(function ThreadsPanel({
                     ? `Projet d’équipe : ${project.name} (archivé · lecture seule)`
                     : `Projet d’équipe (mémoire partagée) : ${project.name}`
                 : ""
-              const countLabel = `${visibleItems.length} conversation${visibleItems.length > 1 ? "s" : ""}`
+              const countLabel = `${group.items.length} conversation${group.items.length > 1 ? "s" : ""}`
               const toggleAriaLabel = `${isCollapsed ? "Déplier" : "Replier"} ${group.label} (${countLabel}${projectTooltip ? ` · ${projectTooltip}` : ""})`
               const renderedItems = isCollapsed
                 ? null
-                : (query ? visibleItems : group.items).map((item) =>
-                    renderRow(item),
-                  )
+                : group.items.map(renderRow)
               return (
                 <Box
                   key={group.key || "unfiled"}
@@ -1833,7 +1868,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
                           {group.label}
                         </span>
                         <span className="ob-folder-count" aria-hidden>
-                          {visibleItems.length}
+                          {group.items.length}
                         </span>
                       </span>
                       {project ? (
@@ -1863,6 +1898,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
                       ) : null}
                     </button>
                     {isCollapsed &&
+                    activity &&
                     (activity.unread > 0 || activity.busy > 0) ? (
                       <div className="ob-folder-status">
                         {activity.unread > 0 ? (
@@ -1935,9 +1971,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
             })}
             {query &&
             visibleDrafts.length === 0 &&
-            groups.every(
-              (group) => group.items.filter(matchesQuery).length === 0,
-            ) ? (
+            visibleGroups.length === 0 ? (
               <Typography variant="body2" color="textSecondary" sx={{ p: 1.5 }}>
                 Aucune conversation chargée ne correspond à « {threadQuery.trim()} ».
               </Typography>
@@ -2002,6 +2036,10 @@ const READ_ALOUD_KEY = "ob-read-aloud"
 // stay well under the upload cap.
 const MIN_RECORD_MS = 250
 const MAX_RECORD_MS = 180_000
+// The recorder should acknowledge locally. Give batch uploads and provider
+// processing their own budget beyond the built-in providers' 60s timeout.
+const RECORDER_STOP_MS = 5_000
+const BATCH_TRANSCRIPTION_MS = 120_000
 
 // Sent as a normal user turn when a reply died with a provider connection
 // error (internet blip). One auto-retry per dead turn; further retries are
@@ -2026,6 +2064,8 @@ function scrollRowIntoView(list: HTMLElement | null, index: number) {
 // Owns the composer draft and mention/slash popup state so every keystroke
 // re-renders only this subtree, not the whole workspace.
 function Composer({
+  dashboardChat,
+  dashboardComposer,
   quickAction,
   starterRef,
   sessionId,
@@ -2086,6 +2126,8 @@ function Composer({
   onDraftTextFlush,
 }: {
   sessionId: string
+  dashboardChat: DashboardChat | null
+  dashboardComposer: { current: DashboardComposer | null }
   draftId?: string
   initialDraftText?: string
   externalDraftText?: string
@@ -2205,6 +2247,24 @@ function Composer({
   const [joinOpen, setJoinOpen] = useState(false)
   useBackLayer(joinOpen, () => setJoinOpen(false), { name: "menu" })
   const draftRef = useRef(draft)
+  const draftVersion = useRef(0)
+  const sendVersion = useRef(0)
+  const [appendReview, setAppendReview] = useState<{
+    text: string; answer: (allow: boolean) => void
+  } | null>(null)
+  type ReviewedTake = {
+    token: string
+    version: number
+    sent: number
+    finish: () => void
+  }
+  const reviewedTake = useRef<ReviewedTake | null>(null)
+  const canEdit = useRef(false)
+  useLayoutEffect(() => {
+    canEdit.current = !!dashboardChat && running && !sending && !stopping
+    if (sending) sendVersion.current++
+    return () => { canEdit.current = false }
+  }, [dashboardChat, running, sending, stopping])
   const writeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const joinAnchor = useRef<HTMLElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -2214,30 +2274,24 @@ function Composer({
   const [recording, setRecording] = useState(false)
   const [recordMs, setRecordMs] = useState(0)
   const [transcribing, setTranscribing] = useState(false)
-  const recorderRef = useRef<MediaRecorder | null>(null)
-  const recordStreamRef = useRef<MediaStream | null>(null)
-  const takeRef = useRef<AbortController | null>(null)
+  const takeRef = useRef<{ abort(): void; stop(): void } | null>(null)
   const [partial, setPartial] = useState("")
   const spoken = partial ? `${draft && !/\s$/.test(draft) ? " " : ""}${partial}` : ""
   useLayoutEffect(() => {
     const input = messageInputRef.current
     if (input && partial) input.scrollTop = input.scrollHeight
   }, [partial])
-  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const recordStartRef = useRef(0)
-  const heldMs = useRef(0)
   const clearSpaceKeyUpRef = useRef<(() => void) | null>(null)
 
   // release the microphone if the composer goes away mid-recording
   useLayoutEffect(() => {
+    const cancel = () => takeRef.current?.abort()
+    window.addEventListener("pagehide", cancel)
     return () => {
+      window.removeEventListener("pagehide", cancel)
       clearSpaceKeyUpRef.current?.()
       clearSpaceKeyUpRef.current = null
-      takeRef.current?.abort()
-      if (recordTimerRef.current) clearInterval(recordTimerRef.current)
-      recorderRef.current?.state !== "inactive" && recorderRef.current?.stop()
-      for (const track of recordStreamRef.current?.getTracks() ?? [])
-        track.stop()
+      cancel()
     }
   }, [])
 
@@ -2250,44 +2304,19 @@ function Composer({
     return () => window.clearTimeout(timer)
   }, [sessionId, mobile, running])
 
-  function stopRecording() {
-    const take = takeRef.current
-    if (!take) return
-    if (!recorderRef.current) {
-      take.abort()
-      takeRef.current = null
-      setRecording(false)
-      return
-    }
-    if (!recordStreamRef.current) return
-    heldMs.current = performance.now() - recordStartRef.current
-    if (heldMs.current < MIN_RECORD_MS) take.abort()
-    if (recordTimerRef.current) {
-      clearInterval(recordTimerRef.current)
-      recordTimerRef.current = null
-    }
-    setRecording(false)
-    setTranscribing(true)
-    const recorder = recorderRef.current
-    if (recorder && recorder.state !== "inactive") recorder.stop()
-    for (const track of recordStreamRef.current?.getTracks() ?? []) track.stop()
-    recordStreamRef.current = null
-    if (take.signal.aborted) {
-      recorderRef.current = null
-      takeRef.current = null
-      setPartial("")
-      setTranscribing(false)
-    }
-  }
-
-  async function batchTranscript(chunks: Blob[], signal: AbortSignal) {
+  async function batchTranscript(chunks: Blob[], signal: AbortSignal, token?: string) {
     if (!chunks.length) return ""
     const mime = chunks[0]?.type || "audio/webm"
     const blob = new Blob(chunks, { type: mime })
     const form = new FormData()
     form.append("audio", blob, mime.includes("mp4") ? "speech.mp4" : "speech.webm")
-    const response = await fetch("/api/stt", { method: "POST", body: form, signal })
+    const upload = AbortSignal.any([signal, AbortSignal.timeout(BATCH_TRANSCRIPTION_MS)])
+    const response = await fetch("/api/stt", {
+      method: "POST", body: form, signal: upload,
+      headers: token ? { "x-ob-speech-approval": token } : undefined,
+    })
     const body = await response.json().catch(() => null)
+    upload.throwIfAborted()
     if (!response.ok) {
       throw new Error(body?.error || `transcription failed (HTTP ${response.status})`)
     }
@@ -2296,12 +2325,12 @@ function Composer({
 
   async function finishRecording(take: AbortController, chunks: Blob[], live: ReturnType<typeof startVoiceStream>) {
     if (take.signal.aborted) return
-    stopRecording()
-    if (take.signal.aborted) return
+    const review = reviewedTake.current
     try {
       const final = await live.finish()
       if (take.signal.aborted) return
-      const transcript = final?.trim() ?? await batchTranscript(chunks, take.signal)
+      if (final === null && review && (!await verifyDashboardSpeech(review.token, take.signal) || take.signal.aborted)) return
+      const transcript = final?.trim() ?? await batchTranscript(chunks, take.signal, review?.token)
       if (take.signal.aborted) return
       if (!transcript) {
         onError(
@@ -2311,10 +2340,27 @@ function Composer({
         )
         return
       }
-      const base = draftRef.current
-      const next = base + (base && !/\s$/.test(base) ? " " : "") + transcript
-      updateDraft(next)
-      messageInputRef.current?.focus()
+      if (review) {
+        const current = () => !take.signal.aborted && reviewedTake.current === review &&
+          canEdit.current && review.sent === sendVersion.current
+        if (!current()) return
+        const version = draftVersion.current
+        if (version !== review.version) {
+          const allowed = await new Promise<boolean>((resolve) => {
+            function discard() { answer(false) }
+            function answer(allow: boolean) {
+              take.signal.removeEventListener("abort", discard)
+              setAppendReview(null)
+              resolve(allow)
+            }
+            take.signal.addEventListener("abort", discard, { once: true })
+            setAppendReview({ text: transcript, answer })
+          })
+          if (!allowed || !current()) return
+        }
+        if (!await verifyDashboardSpeech(review.token, take.signal) || !current() || version !== draftVersion.current) return
+      }
+      appendText(transcript)
     } catch (caught) {
       if (take.signal.aborted) return
       onError(
@@ -2327,15 +2373,62 @@ function Composer({
     } finally {
       if (!take.signal.aborted) {
         live.cancel()
+        review?.finish()
+        reviewedTake.current = null
         takeRef.current = null
-        recorderRef.current = null
         setPartial("")
         setTranscribing(false)
       }
     }
   }
 
-  async function startRecording() {
+  function appendText(text: string) {
+    const base = draftRef.current
+    updateDraft(base + (base && !/\s$/.test(base) ? " " : "") + text)
+    messageInputRef.current?.focus()
+  }
+
+  useLayoutEffect(() => {
+    if (!dashboardChat) return
+    const adapter: DashboardComposer = {
+      prepare(request) {
+        const version = draftVersion.current
+        const sent = sendVersion.current
+        const valid = () => dashboardComposer.current === adapter && canEdit.current &&
+          version === draftVersion.current && sent === sendVersion.current && !takeRef.current
+        if (!valid()) throw Error("busy")
+        return {
+          valid,
+          start: (signal, token) => {
+            if (!valid() || signal.aborted) throw Error("stale_context")
+            if (request.action === "chat.insertDraft" && request.text) {
+              appendText(request.text)
+              return { done: Promise.resolve(), stop() {} }
+            }
+            if (request.action !== "chat.dictate" || !token) throw Error("unavailable")
+            if (!microphoneAvailable(true)) throw Error("busy")
+            const op = cancellable(signal, () => {
+              if (reviewedTake.current === review) takeRef.current?.abort()
+            })
+            const review = { token, version, sent, finish: op.finish }
+            reviewedTake.current = review
+            void startRecording(review)
+            return {
+              done: op.done,
+              stop() { if (reviewedTake.current === review) takeRef.current?.stop() },
+            }
+          },
+        }
+      },
+    }
+    dashboardComposer.current = adapter
+    return () => {
+      if (reviewedTake.current) takeRef.current?.abort()
+      dashboardComposer.current = null
+    }
+  }, [dashboardChat, dashboardComposer])
+
+  async function startRecording(review?: ReviewedTake) {
     if (takeRef.current) return
     if (
       document.activeElement instanceof HTMLElement &&
@@ -2344,72 +2437,122 @@ function Composer({
       document.activeElement.blur()
     }
     const take = new AbortController()
-    takeRef.current = take
+    const abort = () => take.abort()
+    // Stop during permission or provider verification discards the take.
+    // Each take owns its resources so a late event can't stop its successor.
+    const active = { abort, stop: abort }
+    takeRef.current = active
+    let stream: MediaStream | undefined
+    let recorder: MediaRecorder | undefined
+    let timer: ReturnType<typeof setInterval> | undefined
+    let stopTimer: ReturnType<typeof setTimeout> | undefined
+    function releaseCapture() {
+      clearInterval(timer)
+      const current = recorder
+      const input = stream
+      recorder = undefined
+      stream = undefined
+      try {
+        if (current && current.state !== "inactive") current.stop()
+      } catch {
+        abort()
+      } finally {
+        for (const track of input?.getTracks() ?? []) {
+          track.onended = null
+          track.stop()
+        }
+      }
+    }
+    take.signal.addEventListener("abort", () => {
+      if (takeRef.current !== active) return
+      clearTimeout(stopTimer)
+      reviewedTake.current = null
+      review?.finish()
+      takeRef.current = null
+      releaseCapture()
+      setRecording(false)
+      setTranscribing(false)
+      setPartial("")
+    }, { once: true })
     setRecording(true)
     setRecordMs(0)
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await coordinatedCapture({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
         },
-      })
-      if (take.signal.aborted) {
-        for (const track of stream.getTracks()) track.stop()
-        return
+      }, !!review, take.signal)
+      if (take.signal.aborted) return releaseCapture()
+      for (const track of stream.getTracks()) {
+        if (track.readyState === "ended") return abort()
+        track.onended = abort
       }
-      recordStreamRef.current = stream
+      if (review) {
+        const valid = await verifyDashboardSpeech(review.token, take.signal)
+        if (!valid || take.signal.aborted || !canEdit.current || review.sent !== sendVersion.current) {
+          take.abort()
+          return
+        }
+      }
       const chunks: Blob[] = []
       const mimeType = [
         "audio/webm;codecs=opus",
         "audio/webm",
         "audio/mp4",
       ].find((type) => MediaRecorder.isTypeSupported(type))
-      const recorder = new MediaRecorder(
+      recorder = new MediaRecorder(
         stream,
         mimeType ? { mimeType, audioBitsPerSecond: 64000 } : undefined,
       )
-      recorderRef.current = recorder
       recorder.addEventListener("dataavailable", (event) => {
-        if (event.data.size > 0) chunks.push(event.data)
+        if (!take.signal.aborted && event.data.size > 0) chunks.push(event.data)
       })
       const live = startVoiceStream(stream, (text) => {
         if (!take.signal.aborted) setPartial(text.trim())
-      })
+      }, review?.token)
       take.signal.addEventListener("abort", live.cancel, { once: true })
+      let requested = false
+      recorder.addEventListener("error", abort, { once: true })
       recorder.addEventListener("stop", () => {
+        clearTimeout(stopTimer)
+        // The browser can stop the recorder on device or permission loss
+        // before the track's ended event. Never upload that recording.
+        if (!requested) return abort()
         void finishRecording(take, chunks, live)
-      })
+      }, { once: true })
       recorder.start()
-      recordStartRef.current = performance.now()
-      recordTimerRef.current = setInterval(() => {
-        const ms = performance.now() - recordStartRef.current
+      const started = performance.now()
+      active.stop = () => {
+        if (requested || take.signal.aborted) return
+        if (
+          recorder?.state !== "recording" ||
+          stream?.getTracks().some(track => track.readyState === "ended") ||
+          performance.now() - started < MIN_RECORD_MS
+        ) return abort()
+        requested = true
+        setRecording(false)
+        setTranscribing(true)
+        stopTimer = setTimeout(abort, RECORDER_STOP_MS)
+        releaseCapture()
+      }
+      timer = setInterval(() => {
+        const ms = performance.now() - started
         setRecordMs(ms)
-        if (ms >= MAX_RECORD_MS) stopRecording()
+        if (ms >= MAX_RECORD_MS) active.stop()
       }, 200)
     } catch {
       if (take.signal.aborted) return
       take.abort()
-      takeRef.current = null
-      recorderRef.current = null
-      for (const track of recordStreamRef.current?.getTracks() ?? []) track.stop()
-      recordStreamRef.current = null
-      setRecording(false)
       onError("microphone unavailable — allow mic access for this page")
     }
   }
 
   function toggleRecording() {
-    const active =
-      Boolean(takeRef.current) &&
-      (Boolean(recordStreamRef.current) || !recorderRef.current)
-    if (active) stopRecording()
+    if (takeRef.current) takeRef.current.stop()
     else void startRecording()
   }
-
-  const stopRecordingRef = useRef(stopRecording)
-  stopRecordingRef.current = stopRecording
 
   // While dictating, pressing Space (outside editable fields and overlays)
   // stops recording. Suppress the matching keyup so a focused mic button does
@@ -2437,7 +2580,7 @@ function Composer({
       clearSpaceKeyUpRef.current = clearKeyUp
       window.addEventListener("keyup", onKeyUp, true)
       window.addEventListener("blur", clearKeyUp)
-      stopRecordingRef.current()
+      takeRef.current?.stop()
     }
     window.addEventListener("keydown", onKeyDown, true)
     return () => window.removeEventListener("keydown", onKeyDown, true)
@@ -2470,6 +2613,7 @@ function Composer({
   }
 
   function updateDraft(text: string) {
+    draftVersion.current++
     draftRef.current = text
     sharedDraftRef.current = text
     setDraft(text)
@@ -2807,6 +2951,7 @@ function Composer({
 
   useImperativeHandle(clearAcceptedRef, () => (expected: string) => {
     if (draftRef.current !== expected) return
+    sendVersion.current++
     rememberDraft("")
     persistDraftNow("")
   })
@@ -2949,6 +3094,7 @@ function Composer({
       <Stack
         spacing={1}
         aria-busy={sendingActive || undefined}
+        data-ob-recording={recording || undefined}
         className={[
           "ob-input-row",
           "ob-composer",
@@ -2959,6 +3105,17 @@ function Composer({
           .join(" ")}
         sx={{ p: slim ? 0.5 : mobile ? 0.75 : 1 }}
       >
+        {appendReview && (
+          <AccessibleDialog open uiProtected aria-label={fr ? "Brouillon modifié" : "Draft changed"}
+            onClose={() => appendReview.answer(false)}>
+            <DialogTitle>{fr ? "Ajouter la transcription au brouillon modifié ?" : "Append to the changed draft?"}</DialogTitle>
+            <DialogContent><p style={{ whiteSpace: "pre-wrap" }}>{appendReview.text}</p></DialogContent>
+            <DialogActions>
+              <Button onClick={() => appendReview.answer(false)}>{fr ? "Ignorer" : "Discard"}</Button>
+              <Button onClick={event => { if (event.nativeEvent.isTrusted && soleReview(event.currentTarget)) appendReview.answer(true) }}>{fr ? "Ajouter" : "Append"}</Button>
+            </DialogActions>
+          </AccessibleDialog>
+        )}
         {connectAccount ||
           (modelsError ? (
             <Stack
@@ -3056,7 +3213,7 @@ function Composer({
         >
           {inlineOrb ? (
             <>
-              <AgentOrb
+              <ThinkingIndicator
                 state={inlineOrb}
                 size={orbSizePx(mobile, true)}
                 className="ob-composer-inline-orb"
@@ -3111,11 +3268,6 @@ function Composer({
                   // Editing recognized words takes ownership of the displayed
                   // text. Stop dictation so a late correction can't undo it.
                   takeRef.current?.abort()
-                  stopRecording()
-                  takeRef.current = null
-                  recorderRef.current = null
-                  setPartial("")
-                  setTranscribing(false)
                 }
                 setMentionHidden(false)
                 setSlashHidden(false)
@@ -3332,6 +3484,7 @@ function Composer({
                 <AttachFileIcon />
               </IconButton>
               {quickAction}
+              {dashboardChat && <DashboardButtons slot="chat.composer.actions" chat={dashboardChat} />}
               <Tip title={voiceMicLabel({ recording, mobile, fr })}>
                 <IconButton
                   size="medium"
@@ -3603,8 +3756,6 @@ export function Workspace({
   const dialogIdBase = useId()
   const dialogIds = {
     renameThread: `${dialogIdBase}-rename-thread`,
-    deleteThread: `${dialogIdBase}-delete-thread`,
-    batchDelete: `${dialogIdBase}-batch-delete`,
     folder: `${dialogIdBase}-folder`,
     folderDelete: `${dialogIdBase}-folder-delete`,
     threadProject: `${dialogIdBase}-thread-project`,
@@ -3672,10 +3823,8 @@ export function Workspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   )
-  // Threads deleted in this tab: Back can still land on their old
-  // ?thread= entries (and a delete dialog's own layer pop can, too) —
-  // those entries resolve to the blank composer, never a resurrection.
-  const deadThreadsRef = useRef(new Set<string>())
+  // Shared across panes and remounts so Back cannot resurrect a deleted chat.
+  const { job, deleted: deadThreadsRef, enqueue } = useThreadDeletions()
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [lesson, setLesson] = useState<
     (Demonstration & { sessionId: string }) | null
@@ -3791,7 +3940,15 @@ export function Workspace({
   const [queueItems, setQueueItems] = useState<ThreadQueueItemView[]>([])
   const [queueBusyId, setQueueBusyId] = useState("")
   const [queueDeferredId, setQueueDeferredId] = useState("")
-  const [sessions, setSessions] = useState<SessionInfo[]>([])
+  const [loadedSessions, setSessions] = useState<SessionInfo[]>([])
+  // Hide queued rows immediately, including during an older history refresh.
+  // Failed rows reappear when the queue drains.
+  const sessions = useMemo(() => {
+    const queued = new Set(job.ids)
+    return loadedSessions.filter(
+      (item) => !queued.has(item.id) && !deadThreadsRef.current.has(item.id),
+    )
+  }, [loadedSessions, job.ids, deadThreadsRef])
   const [sessionsLoading, setSessionsLoading] = useState(false)
   const [threadsError, setThreadsError] = useState("")
   const [sessionStatus, setSessionStatus] = useState<
@@ -3812,6 +3969,21 @@ export function Workspace({
   const [personas, setPersonas] = useState<PersonaInfo[]>([])
   const [personasLoaded, setPersonasLoaded] = useState(false)
   const [threadPersona, setThreadPersona] = useState<Record<string, string>>({})
+  const personaName = useMemo(() => {
+    const names = new Map<string, string>()
+    // The first entry wins, as in the persona picker (built-ins come first).
+    for (const { id, name } of personas) {
+      if (!names.has(id)) names.set(id, name)
+    }
+    return (id: string | undefined) =>
+      !id || id === "assistant"
+        ? "Assistant"
+        : names.get(id) ?? BUILTIN_PERSONA_NAMES[id] ?? id
+  }, [personas])
+  const personaLabel = useCallback(
+    (id: string) => personaName(threadPersona[id]),
+    [threadPersona, personaName],
+  )
   const [newPersonaId, setNewPersonaId] = useState(
     () => initialDraft?.personaId || "assistant",
   )
@@ -3895,22 +4067,15 @@ export function Workspace({
   const [newSandboxProfile, setNewSandboxProfile] = useState(
     () => initialDraft?.sandboxProfile ?? "",
   )
-  const [sandboxNotice, setSandboxNotice] = useState("")
   const [renameTarget, setRenameTarget] = useState<SessionInfo | null>(null)
   const [relayTarget, setRelayTarget] = useState<SessionInfo | null>(null)
   const [renameTitle, setRenameTitle] = useState("")
-  const [deleteTarget, setDeleteTarget] = useState<SessionInfo | null>(null)
+  const [deleteTargets, setDeleteTargets] = useState<SessionInfo[]>([])
   const [actionBusy, setActionBusy] = useState(false)
   const [threadSelectMode, setThreadSelectMode] = useState(false)
   const [selectedThreads, setSelectedThreads] = useState<ReadonlySet<string>>(
     () => new Set(),
   )
-  const [batchTarget, setBatchTarget] = useState<string[] | null>(null)
-  const [batchBusy, setBatchBusy] = useState(false)
-  const [batchProgress, setBatchProgress] = useState({ done: 0, total: 0 })
-  const [models, setModels] = useState<Model[]>([])
-  const [modelsLoading, setModelsLoading] = useState(false)
-  const [modelsError, setModelsError] = useState("")
   const [setupOpen, setSetupOpen] = useState(false)
   const setupLabel =
     me.language === "fr" ? "Connecter un compte IA" : "Connect an AI account"
@@ -3930,7 +4095,7 @@ export function Workspace({
   // to one thread — modelForRef names it ("" = the blank composer). A pick
   // made here is stored on that thread only (PUT with sessionId); the
   // desktop default on /api/me is just the fallback for threads without a
-  // pick, and the Config page stays its only editor.
+  // pick. Config and owner-approved CLI changes update that default.
   const activeSessionRef = useRef(sessionId)
   activeSessionRef.current = sessionId
   const modelForRef = useRef("")
@@ -4166,7 +4331,6 @@ export function Workspace({
   // let a slow fetch for the previous council paint over the new one.
   const councilLoadGuard = useRef(createLatestGuard())
   const [controlBusy, setControlBusy] = useState(false)
-  const [cronJobs, setCronJobs] = useState<CronJobInfo[]>([])
   const viewportMobile = useMobile()
   // Small-screen layout is space-driven: in the global split screen this
   // workspace may sit in a phone-narrow pane while the window stays wide,
@@ -4343,6 +4507,7 @@ export function Workspace({
   // Batch-select is a mode screen on phones: Back leaves it (and drops
   // the selection) before it can leave the thread.
   const exitSelectMode = useCallback(() => {
+    setDeleteTargets([])
     setThreadSelectMode(false)
     setSelectedThreads(new Set())
   }, [])
@@ -4435,7 +4600,6 @@ export function Workspace({
   // What a plugin page opened beside this chat is told about the open
   // conversation: its title, persona, folder, active team project (own
   // binding or inherited from its folder) and whether a turn runs.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: threadTitle and personaName read the state listed here; binding them would republish every render
   useEffect(() => {
     const dirById = new Map(dirs.map((d) => [d.id, d] as const))
     publishThreadInfos(
@@ -4472,11 +4636,10 @@ export function Workspace({
     sessions,
     threadPersona,
     sessionStatus,
-    personas,
+    personaName,
     dirs,
     threadDirMap,
     threadProjectMap,
-    vikingShared,
     sandboxBySession,
   ])
   const pluginRenderers = useMemo(() => {
@@ -4601,6 +4764,8 @@ export function Workspace({
 
   const running = phase === "running"
   const { live, reconnects, subscribe } = useEventStream(running)
+  const { models, modelsError, loadModels, cronJobs, loadCron } =
+    useComposerCatalogs(running ? me.id : null, messagesLoading, { subscribe, reconnects })
   const [overrides, setOverrides] = useState(new Map<string, {text:string | null; sources:string[]}>())
   useEffect(() => {
     setOverrides(new Map())
@@ -4978,68 +5143,15 @@ export function Workspace({
   )
   const [speakingKey, setSpeakingKey] = useState<string | null>(null)
   const [speechLoadingKey, setSpeechLoadingKey] = useState<string | null>(null)
-  const speechInFlightRef = useRef<AbortController | null>(null)
-  const audioRef = useRef<HTMLAudioElement | null>(null)
-  const stopSpeaking = useCallback(() => {
-    speechInFlightRef.current?.abort()
-    speechInFlightRef.current = null
-    setSpeechLoadingKey(null)
-    const audio = audioRef.current
-    if (audio) {
-      audio.pause()
-      if (audio.src) URL.revokeObjectURL(audio.src)
-      audioRef.current = null
-    }
-    setSpeakingKey(null)
-  }, [])
-  useEffect(() => stopSpeaking, [stopSpeaking, sessionId])
-  const speakText = useCallback(
-    async (key: string, rawText: string) => {
-      if (speechInFlightRef.current) return
-      const text = speakableText(rawText)
-      if (!text) return
-      stopSpeaking()
-      const request = new AbortController()
-      speechInFlightRef.current = request
-      setSpeakingKey(key)
-      setSpeechLoadingKey(key)
-      try {
-        const response = await fetch("/api/tts", {
-          signal: request.signal,
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text }),
-        })
-        if (!response.ok) {
-          const body = (await response.json().catch(() => ({}))) as {
-            error?: string
-          }
-          throw new Error(body.error ?? "read-aloud failed")
-        }
-        const blob = await response.blob()
-        if (request.signal.aborted) return
-        const audio = new Audio(URL.createObjectURL(blob))
-        audioRef.current = audio
-        audio.addEventListener("ended", () => {
-          if (audioRef.current !== audio) return
-          URL.revokeObjectURL(audio.src)
-          audioRef.current = null
-          setSpeakingKey(null)
-        })
-        await audio.play()
-      } catch (caught) {
-        if (request.signal.aborted) return
-        stopSpeaking()
-        setError(caught instanceof Error ? caught.message : "read-aloud failed")
-      } finally {
-        if (speechInFlightRef.current === request) {
-          speechInFlightRef.current = null
-          setSpeechLoadingKey(null)
-        }
-      }
-    },
-    [stopSpeaking],
-  )
+  const dashboardComposer = useRef<DashboardComposer | null>(null)
+  const [leaseUntil, setLeaseUntil] = useState(0)
+  const speaker = useMemo(() => new ChatSpeech((key, loading) => {
+    setSpeakingKey(key)
+    setSpeechLoadingKey(loading ? key : null)
+  }, setLeaseUntil, setError), [sessionId, me.id])
+  const stopSpeaking = speaker.stop
+  const speakText = speaker.native
+  useLayoutEffect(() => stopSpeaking, [stopSpeaking])
   const toggleReadAloud = useCallback(() => {
     setReadAloud((current) => {
       const next = !current
@@ -5069,7 +5181,7 @@ export function Workspace({
     lastSpokenRef.current = found.id
     // opening an old thread must not replay history
     if (Date.now() - found.completed > 30_000) return
-    void speakText(found.id, found.text)
+    speakText(found.id, found.text, true)
   }, [messages, readAloud, speakText])
 
   const threadBusy = useCallback(
@@ -5222,18 +5334,6 @@ export function Workspace({
     [sessions, sessionStatus, delegations],
   )
   const busyIds = useMemo(() => new Set(busySince.keys()), [busySince])
-  const personaLabel = useCallback(
-    (id: string) => {
-      const pid = threadPersona[id]
-      if (!pid || pid === "assistant") return "Assistant"
-      return (
-        personas.find((item) => item.id === pid)?.name ??
-        BUILTIN_PERSONA_NAMES[pid] ??
-        pid
-      )
-    },
-    [threadPersona, personas],
-  )
   const bubbleKeys = useMemo(
     () =>
       shown.map(
@@ -5439,6 +5539,7 @@ export function Workspace({
       setSelectedThreads(new Set())
     },
     toggleSelect: (id) => {
+      setDeleteTargets([])
       setSelectedThreads((current) => {
         const next = new Set(current)
         if (next.has(id)) next.delete(id)
@@ -5454,10 +5555,7 @@ export function Workspace({
       )
     },
     requestBatchDelete: () => {
-      const live = new Set(sessions.map((item) => item.id))
-      const ids = [...selectedThreads].filter((id) => live.has(id))
-      if (ids.length === 0) return
-      setBatchTarget(ids)
+      setDeleteTargets(sessions.filter((item) => selectedThreads.has(item.id)))
     },
   }
 
@@ -5706,64 +5804,6 @@ export function Workspace({
       clearInterval(timer)
     }
   }, [phase])
-
-  const loadModels = useCallback(async () => {
-    if (!running) return
-    setModelsLoading(true)
-    try {
-      const body = await api<{
-        models?: Model[]
-        connected?: string[]
-      }>("/api/models?passive=1")
-      const next = (body.models ?? []).filter(
-        (item) => item.providerID && item.modelID,
-      )
-      setModels(next)
-      // Keyless subscription adapters can be listed even before sign-in.
-      setModelsError(next.length ? "" : "no-accounts")
-    } catch (caught) {
-      if (caught instanceof ApiHttpError && caught.body.error === "desktop_asleep") return
-      setModels([])
-      setModelsError(
-        caught instanceof Error ? caught.message : "failed to load models",
-      )
-    } finally {
-      setModelsLoading(false)
-    }
-  }, [running])
-
-  // The catalog probes every provider and takes seconds: the composer
-  // shows the current model meanwhile, so the list is asked for once the
-  // open thread has painted instead of sharing its first load.
-  const [modelsWanted, setModelsWanted] = useState(false)
-  const modelsSettled = running && !messagesLoading
-  useSettledTask(() => {
-    setModelsWanted(true)
-    void loadModels()
-  }, modelsSettled)
-  useEffect(() => {
-    if (running) return
-    setModels([])
-    setModelsError("")
-    setModelsWanted(false)
-  }, [running])
-
-  // retry while the list is empty: opencode restarts after a provider login,
-  // so the first fetch can land mid-restart
-  useEffect(() => {
-    if (!running || !modelsWanted) return
-    if (models.length > 0 || modelsLoading) return
-    const timer = setInterval(() => void loadModels(), 5000)
-    return () => clearInterval(timer)
-  }, [running, modelsWanted, models.length, modelsLoading, loadModels])
-
-  // the control plane restarts OpenCode when its model catalog goes stale
-  // (new model releases); refetch so they appear without a dashboard reload
-  useEffect(() => {
-    return subscribe((event) => {
-      if (event.type === "models.changed") void loadModels()
-    })
-  }, [subscribe, loadModels])
 
   // event-driven refresh: the socket announces changes, we refetch lazily.
   // Keep the cached window for live deltas and receipt baselines, but don't
@@ -6071,6 +6111,47 @@ export function Workspace({
     return () => observer.disconnect()
   }, [loadOlder, pageMetaState.hasMore, olderError, messages.length, messagesLoading, tab])
 
+  const clearDeletedThread = useCallback((id: string) => {
+    joinedStore.current.delete(id)
+    setReceipts((prev) =>
+      prev.some((item) => item.sessionId === id)
+        ? prev.filter((item) => item.sessionId !== id)
+        : prev,
+    )
+    if (sessionIdRef.current !== id) return
+    sessionIdRef.current = ""
+    setQueueItems([])
+    const freshDraftId = createThreadDraftId()
+    activeDraftIdRef.current = freshDraftId
+    setActiveDraftId(freshDraftId)
+    setSessionId("")
+    setMessages([])
+    setMessagesLoading(false)
+    const last = readLastChatTarget()
+    if (last?.kind === "thread" && last.id === id) writeLastChatTarget(null)
+    paneNavRef.current.pushSearch(
+      {
+        [PARAM_THREAD]: null,
+        [PARAM_DRAFT]: null,
+        [PARAM_PREVIEW]: null,
+        [PARAM_SCREEN]: null,
+        [PARAM_COUNCIL]: null,
+        [PARAM_MEMBER]: null,
+        [PARAM_FILEVIEW]: null,
+      },
+      { replace: true },
+    )
+  }, [])
+
+  useEffect(() => {
+    for (const id of job.removed) clearDeletedThread(id)
+  }, [job.removed, clearDeletedThread])
+
+  useEffect(() => {
+    if (sessionId && deadThreadsRef.current.has(sessionId))
+      clearDeletedThread(sessionId)
+  }, [sessionId, deadThreadsRef, clearDeletedThread])
+
   useEffect(() => {
     if (!running) return
     return subscribe((event) => {
@@ -6113,26 +6194,7 @@ export function Workspace({
         removeScreenOutcome(sessionId)
         void conversations.remove(sessionId)
         forgetManifest(sessionId)
-        setReceipts((prev) => prev.filter((item) => item.sessionId !== sessionId))
-        setQueueItems([])
-        const freshDraftId = createThreadDraftId()
-        activeDraftIdRef.current = freshDraftId
-        setActiveDraftId(freshDraftId)
-        setSessionId("")
-        setMessages([])
-        localStorage.removeItem(THREAD_KEY)
-        pushSearch(
-          {
-            [PARAM_THREAD]: null,
-            [PARAM_DRAFT]: null,
-            [PARAM_PREVIEW]: null,
-            [PARAM_SCREEN]: null,
-            [PARAM_COUNCIL]: null,
-            [PARAM_MEMBER]: null,
-            [PARAM_FILEVIEW]: null,
-          },
-          { replace: true },
-        )
+        clearDeletedThread(sessionId)
         return
       }
       // Live deltas replace the per-event full refetch: message/part events
@@ -6196,7 +6258,8 @@ export function Workspace({
     sessionId,
     scheduleTick,
     scheduleMediaLoad,
-    pushSearch,
+    clearDeletedThread,
+    deadThreadsRef,
     conversations,
   ])
 
@@ -6214,6 +6277,11 @@ export function Workspace({
   }, [running, loadThreads, reconnects])
 
   const scheduleThreads = useDebounced(() => void loadThreads(), 300)
+  const wasDeleting = useRef(false)
+  useEffect(() => {
+    if (running && wasDeleting.current && !job.ids.length) scheduleThreads()
+    wasDeleting.current = job.ids.length > 0
+  }, [job.ids, running, scheduleThreads])
 
   useEffect(() => {
     if (!running) return
@@ -6585,7 +6653,7 @@ export function Workspace({
       activeDraftIdRef.current = freshId
       setActiveDraftId(freshId)
     }
-  }, [threadParam, draftParam, sessionId, blankChatRef, draftClient, pushSearch])
+  }, [threadParam, draftParam, sessionId, blankChatRef, draftClient, pushSearch, deadThreadsRef])
 
   // The intent arrives while this Workspace instance stays mounted (the
   // Home detour is a tab switch, not an unmount): landing on the chat tab
@@ -6695,7 +6763,8 @@ export function Workspace({
     if (joinedSessionRef.current === joinedBucketKey) return
     const previous = joinedSessionRef.current
     joinedSessionRef.current = joinedBucketKey
-    joinedStore.current.set(previous, joinedRef.current)
+    if (!deadThreadsRef.current.has(previous))
+      joinedStore.current.set(previous, joinedRef.current)
     if (
       previous.startsWith("draft:") &&
       sessionId &&
@@ -6714,7 +6783,7 @@ export function Workspace({
     const next = joinedStore.current.get(joinedBucketKey) ?? []
     joinedRef.current = next
     setJoined(next)
-  }, [sessionId, joinedBucketKey])
+  }, [sessionId, joinedBucketKey, deadThreadsRef])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: desktopKey reloads the screen
   useEffect(() => {
@@ -7684,6 +7753,18 @@ export function Workspace({
       )
   }, [serverModelKey, serverEffort, settingsSaver, sessionId])
 
+  // An approved CLI switch also changes the next prompt in an open tab.
+  // Omit stale composer values until the authoritative thread pick arrives.
+  const [chatPickRevision, refreshChatPick] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => subscribe((event) => {
+    if (event.type !== "chat.model.changed" || !sessionId) return
+    const target = (event.properties as { sessionId?: string })?.sessionId
+    if (target && sessionId !== target) return
+    if (!target && pickExplicitRef.current.model) return
+    modelForRef.current = ""
+    refreshChatPick()
+  }), [subscribe, sessionId])
+
   // On thread switch the picker reloads that thread's effective pick.
   // Until it lands, modelForRef still names the previous thread, so a
   // prompt sent in that window omits the model and the server stamps the
@@ -7729,16 +7810,7 @@ export function Workspace({
         // Leave modelForRef on the previous thread: prompts omit the
         // model and the server stamps this thread's stored pick.
       })
-  }, [sessionId])
-
-  function personaName(id: string | undefined): string {
-    if (!id || id === "assistant") return "Assistant"
-    return (
-      personas.find((item) => item.id === id)?.name ??
-      BUILTIN_PERSONA_NAMES[id] ??
-      id
-    )
-  }
+  }, [sessionId, chatPickRevision, reconnects])
 
   /**
    * The blank composer's secondary picks (Assistant / Dossier), applied when
@@ -7905,107 +7977,12 @@ export function Workspace({
     }
   }
 
-  async function deleteThread() {
-    const target = deleteTarget
-    if (!target || actionBusy) return
-    setActionBusy(true)
-    try {
-      await api(`/api/opencode/session/${target.id}`, { method: "DELETE" })
-      deadThreadsRef.current.add(target.id)
-      setDeleteTarget(null)
-      writeDraft(localStorage, target.id, "")
-      removeScreenOutcome(target.id)
-      void conversations.remove(target.id)
-      joinedStore.current.delete(target.id)
-      seenThread(target.id)
-      if (target.id === sessionId) {
-        const freshDraftId = createThreadDraftId()
-        activeDraftIdRef.current = freshDraftId
-        setActiveDraftId(freshDraftId)
-        setSessionId("")
-        setMessages([])
-        setMessagesLoading(false)
-        localStorage.removeItem(THREAD_KEY)
-        pushSearch(
-          {
-            [PARAM_THREAD]: null,
-            [PARAM_DRAFT]: null,
-            [PARAM_PREVIEW]: null,
-            [PARAM_SCREEN]: null,
-            [PARAM_COUNCIL]: null,
-            [PARAM_MEMBER]: null,
-            [PARAM_FILEVIEW]: null,
-          },
-          { replace: true },
-        )
-      }
-      await loadThreads()
-    } catch (caught) {
-      setError(
-        caught instanceof Error ? caught.message : "Échec de la suppression",
-      )
-    } finally {
-      setActionBusy(false)
-    }
-  }
-
-  async function deleteThreadsBatch() {
-    const ids = batchTarget
-    if (!ids || ids.length === 0 || batchBusy) return
-    setError("")
-    setBatchBusy(true)
-    setBatchProgress({ done: 0, total: ids.length })
-    const failed: string[] = []
-    for (const [index, id] of ids.entries()) {
-      try {
-        await api(`/api/opencode/session/${id}`, { method: "DELETE" })
-        deadThreadsRef.current.add(id)
-        writeDraft(localStorage, id, "")
-        removeScreenOutcome(id)
-        void conversations.remove(id)
-        joinedStore.current.delete(id)
-        setReceipts((prev) => prev.filter((item) => item.sessionId !== id))
-        seenThread(id)
-        if (id === sessionIdRef.current) {
-          const freshDraftId = createThreadDraftId()
-          activeDraftIdRef.current = freshDraftId
-          setActiveDraftId(freshDraftId)
-          setSessionId("")
-          setMessages([])
-          setMessagesLoading(false)
-          localStorage.removeItem(THREAD_KEY)
-          pushSearch(
-            {
-              [PARAM_THREAD]: null,
-              [PARAM_DRAFT]: null,
-              [PARAM_PREVIEW]: null,
-              [PARAM_SCREEN]: null,
-              [PARAM_COUNCIL]: null,
-              [PARAM_MEMBER]: null,
-              [PARAM_FILEVIEW]: null,
-            },
-            { replace: true },
-          )
-        }
-      } catch {
-        failed.push(id)
-      }
-      setBatchProgress({ done: index + 1, total: ids.length })
-    }
-    setBatchBusy(false)
-    setBatchTarget(null)
-    if (failed.length === 0) {
-      setSelectedThreads(new Set())
-      setThreadSelectMode(false)
-    } else {
-      setSelectedThreads(new Set(failed))
-      if (failed.length === ids.length) setError("delete failed")
-      else
-        setError(
-          `${ids.length - failed.length} sur ${ids.length} conversations supprimées — les autres ont échoué`,
-        )
-    }
-    await loadThreads()
+  function confirmDelete() {
+    const ids = deleteTargets.map((item) => item.id)
+    enqueue(ids)
+    if (ids.includes(sessionId)) startBlankThread()
+    exitSelectMode()
+    closeThreadsPanel()
   }
 
   async function stopThread() {
@@ -8280,40 +8257,13 @@ export function Workspace({
     }
   }
 
-  const loadCron = useCallback(async () => {
-    try {
-      const body = await api<CronJobInfo[]>("/api/cron")
-      setCronJobs(Array.isArray(body) ? body : [])
-    } catch {
-      // transient — the next poll retries
-    }
-  }, [])
-
-  const scheduleCron = useDebounced(() => void loadCron(), 300)
-
-  // The cron list feeds the composer's @automatisation references; it is not on the
-  // first screen, so it is asked for once the open thread has painted.
-  const cronSettled = running && !messagesLoading
-  useSettledTask(() => void loadCron(), cronSettled)
-  useEffect(() => {
-    if (reconnects) void loadCron()
-  }, [loadCron, reconnects])
-
-  // @automatisation composer references stay fresh without the cron view
-  useEffect(() => {
-    return subscribe((event) => {
-      if (event.type === "cron.changed" || event.type === "team.changed")
-        scheduleCron()
-    })
-  }, [subscribe, scheduleCron])
-
   // slow safety net while the event stream is down
   useEffect(() => {
     if (!running || live) return
     const timer = setInterval(() => {
       void tick()
       void loadThreads()
-      void loadCron()
+      loadCron()
       void loadQueue(sessionId)
     }, 30_000)
     return () => clearInterval(timer)
@@ -8556,6 +8506,39 @@ export function Workspace({
   // an accepted send waiting for events reads as "thinking"; live turn
   // activity reads as "working". The label stays the factual activity name.
   const orb = orbState(activeActivity, sending)
+  const dashboardThread = running && !stopping && !messagesLoading && !messagesError &&
+    !pendingQuestions.some(q => q.source !== "display" && q.threadId === shareThread)
+    ? shareThread : ""
+  const hasSpeechCommands = installedPlugins.some(plugin => plugin.enabled &&
+    plugin.manifest.permissions?.dashboardActions?.some(action => action === "chat.readMessage" || action === "chat.autoRead"))
+  const eligibleReplies = useMemo(() => {
+    if (!dashboardThread || !hasSpeechCommands) return []
+    return shown.flatMap((entry, i) => {
+      if (activeThreadBusy && i === shown.length - 1) return []
+      const reply = eligibleReply(entry, overrides)
+      return reply ? [reply] : []
+    })
+  }, [shown, activeThreadBusy, overrides, dashboardThread, hasSpeechCommands])
+  const readable = useMemo(() => new Set(eligibleReplies.map(r => r.id)), [eligibleReplies])
+  useLayoutEffect(() => {
+    speaker.update(eligibleReplies, !!dashboardThread, !sending && !stopping, readAloud)
+  }, [speaker, eligibleReplies, dashboardThread, sending, stopping, readAloud])
+  const dashboardChat = useMemo<DashboardChat | null>(() => {
+    if (!dashboardThread) return null
+    return {
+      thread: dashboardThread,
+      element: () => workspaceRef.current,
+      messages: () => speaker.messages(),
+      prepare(request, message) {
+        if (request.action === "chat.dictate" || request.action === "chat.insertDraft") {
+          if (!dashboardComposer.current) throw Error("unavailable")
+          return dashboardComposer.current.prepare(request)
+        }
+        return speaker.prepare(request, message)
+      },
+    }
+  }, [speaker, dashboardThread, workspaceRef])
+  useDashboardChat(dashboardChat)
   const actionRow =
     tab === "chat" && onOpenPluginPanel && pluginActions.length > 0 ? (
       <PluginActionRow
@@ -8754,6 +8737,8 @@ export function Workspace({
           sx={{ height: "100%", minHeight: 0, p: mobile ? 0.5 : 1 }}
           spacing={mobile ? 0.5 : 0.75}
         >
+          {tab === "chat" && running && !messagesLoading && !messagesError &&
+            <SelectedDestination page="chat" id={dashboardThread} />}
           {error ? (
             <Alert severity="error" onClose={() => setError("")}>
               {error}
@@ -8824,6 +8809,15 @@ export function Workspace({
                         : "Chat"
                 : ""}
             </Typography>
+            {tab === "chat" && <DashboardButtons slot="chat.header.actions" chat={dashboardChat} />}
+            {tab === "chat" && onOpenPluginPanel && <PlacementButtons slot="chat.header.actions"
+              plugins={installedPlugins} commands={shellCommands} fr={fr} ordinaryOnly
+              open={onOpenPluginPanel} thread={sessionId} />}
+            {leaseUntil > 0 && (
+              <Button size="small" onClick={stopSpeaking} aria-live="polite">
+                {fr ? "Arrêter la lecture" : "Stop auto-read"} · {new Date(leaseUntil).toLocaleTimeString(fr ? "fr" : "en", { hour: "2-digit", minute: "2-digit" })}
+              </Button>
+            )}
             {mobile || (tab === "chat" && !running) ? null : running ? (
               <Button
                 size="small"
@@ -8884,7 +8878,10 @@ export function Workspace({
             </span>
           </Stack>
           {tab === "chat" && sessionId ? (
-            <ThreadQuestions threadId={sessionId} />
+            <>
+              <ThreadQuestions threadId={sessionId} />
+              <WebsiteAccess key={sessionId} thread={sessionId} en={!fr} />
+            </>
           ) : null}
 
           {/* Chat */}
@@ -8980,7 +8977,7 @@ export function Workspace({
                   sessionId={sessionId}
                   loading={sessionsLoading}
                   loadError={threadsError}
-                  onRetryLoad={() => void loadThreads()}
+                  onRetryLoad={loadThreads}
                   mobile={mobile}
                   mid={(midWidth || chatNarrow) && !mobile}
                   open={threadsOpen}
@@ -8995,6 +8992,15 @@ export function Workspace({
                   actionBusy={actionBusy}
                   selectMode={threadSelectMode}
                   selectedIds={selectedThreads}
+                  deleteConfirmation={
+                    deleteTargets.length ? (
+                      <ThreadDeleteConfirmation
+                        targets={deleteTargets}
+                        cancel={() => setDeleteTargets([])}
+                        confirm={confirmDelete}
+                      />
+                    ) : null
+                  }
                   dirs={dirs}
                   threadDirMap={threadDirMap}
                   openMenuThreadId={menuThread?.id ?? null}
@@ -9476,6 +9482,7 @@ export function Workspace({
                     still land — no status row above the log. */}
                   <Box
                     className="ob-chat-log"
+                    data-ob-speaking={!!speakingKey || undefined}
                     ref={outputRef}
                     onScroll={() => {
                       const el = outputRef.current
@@ -9643,7 +9650,7 @@ export function Workspace({
                       </div>
                     ) : centerOrb && orb ? (
                       <div className="ob-welcome ob-welcome-sending">
-                        <AgentOrb
+                        <ThinkingIndicator
                           state={orb}
                           size={orbSizePx(chatMobile, false)}
                         />
@@ -9699,6 +9706,7 @@ export function Workspace({
                                 />
                               ) : (
                                 <MessageBubble
+                                  dashboardChat={readable.has(row.entry.message.lastMessageId) ? dashboardChat : null}
                                   streaming={activeThreadBusy && row.index === shown.length - 1}
                                   displayOverride={overrides.get(row.entry.message.lastMessageId)}
                                   tourThread={sessionId}
@@ -9969,7 +9977,7 @@ export function Workspace({
                           shrinks instead of one orb popping out and another
                           popping in. While leaving, the pill's own status
                           owns the live announcement. */}
-                      <AgentOrb
+                      <ThinkingIndicator
                         state={orb}
                         size={orbSizePx(chatMobile, readingMode)}
                       />
@@ -9991,7 +9999,12 @@ export function Workspace({
                     />
                   )}
                   <Composer
-                    quickAction={actionRow}
+                    dashboardChat={dashboardChat}
+                    dashboardComposer={dashboardComposer}
+                    quickAction={<>
+                      <DashboardButtons slot="chat.toolbar" chat={dashboardChat} />
+                      {actionRow}
+                    </>}
                     key={composerKey}
                     sessionId={sessionId}
                     draftId={sessionId ? undefined : activeDraftId}
@@ -10067,7 +10080,7 @@ export function Workspace({
                       ) : null
                     }
                     onManageProviders={() => setSetupOpen(true)}
-                    onReloadModels={() => void loadModels()}
+                    onReloadModels={() => loadModels()}
                     deadThreadsRef={deadThreadsRef}
                   />
                 </Paper>
@@ -10476,6 +10489,9 @@ export function Workspace({
                       )
                     })()
                   : null}
+                <PlacementButtons slot="thread.contextMenu" plugins={installedPlugins} fr={fr}
+                  menuThread={{id: menuThread.id, title: threadTitle(menuThread)}}
+                  onClose={() => setMenuThread(null)} />
                 {onOpenPluginPanel && threadCommands.length > 0 ? (
                   <Box sx={{ maxHeight: "32vh", overflowY: "auto" }}>
                     {threadCommands.map((cmd) => (
@@ -10509,7 +10525,7 @@ export function Workspace({
                 ) : null}
                 <ListItemButton
                   onClick={() => {
-                    setDeleteTarget(menuThread)
+                    setDeleteTargets([menuThread])
                     setMenuThread(null)
                   }}
                 >
@@ -10717,7 +10733,7 @@ export function Workspace({
                   onPick={(key) => {
                     selectModel(key)
                     setSetupOpen(false)
-                    void loadModels()
+                    loadModels()
                   }}
                 />
               </DialogContent>
@@ -10770,84 +10786,6 @@ export function Workspace({
             </AccessibleDialog>
           ) : null}
 
-          {deleteTarget ? (
-            <AccessibleDialog
-              open
-              onClose={() => setDeleteTarget(null)}
-              aria-labelledby={dialogIds.deleteThread}
-            >
-              <DialogTitle id={dialogIds.deleteThread}>
-                {THREADS_UI.deleteTitle}
-              </DialogTitle>
-              <DialogContent>
-                <Typography variant="body2">
-                  {THREADS_UI.deleteBody(
-                    deleteTarget ? threadTitle(deleteTarget) : "",
-                  )}
-                </Typography>
-              </DialogContent>
-              <DialogActions>
-                <Button variant="text" onClick={() => setDeleteTarget(null)}>
-                  Cancel
-                </Button>
-                <Button
-                  color="error"
-                  variant="contained"
-                  disabled={actionBusy}
-                  startIcon={<DeleteIcon />}
-                  onClick={() => void deleteThread()}
-                >
-                  Delete
-                </Button>
-              </DialogActions>
-            </AccessibleDialog>
-          ) : null}
-
-          {batchTarget ? (
-            <AccessibleDialog
-              open
-              onClose={() => {
-                if (!batchBusy) setBatchTarget(null)
-              }}
-              aria-labelledby={dialogIds.batchDelete}
-            >
-              <DialogTitle id={dialogIds.batchDelete}>
-                {batchTarget.length === 1
-                  ? THREADS_UI.deleteTitle
-                  : THREADS_UI.deleteManyTitle(batchTarget.length)}
-              </DialogTitle>
-              <DialogContent>
-                <Typography variant="body2">
-                  {batchBusy
-                    ? THREADS_UI.deletingProgress(
-                        batchProgress.done,
-                        batchProgress.total,
-                      )
-                    : batchTarget.length === 1
-                      ? THREADS_UI.deleteBody("")
-                      : THREADS_UI.deleteManyBody(batchTarget.length)}
-                </Typography>
-              </DialogContent>
-              <DialogActions>
-                <Button
-                  variant="text"
-                  disabled={batchBusy}
-                  onClick={() => setBatchTarget(null)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  color="error"
-                  variant="contained"
-                  disabled={batchBusy}
-                  startIcon={<DeleteIcon />}
-                  onClick={() => void deleteThreadsBatch()}
-                >
-                  Delete
-                </Button>
-              </DialogActions>
-            </AccessibleDialog>
-          ) : null}
           {folderDialog ? (
             <AccessibleDialog
               open

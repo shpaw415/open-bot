@@ -10,6 +10,7 @@ import {
   ConversationStore,
   deactivateConversations,
 } from "./conversation-store"
+import { ThreadDeletionProvider } from "./thread-deletions"
 
 const Context = createContext<ConversationStore | null>(null)
 
@@ -28,7 +29,13 @@ export function ConversationsProvider({
       store.dispose()
     }
   }, [store])
-  return <Context.Provider value={store}>{children}</Context.Provider>
+  return (
+    <Context.Provider value={store}>
+      <ThreadDeletionProvider key={identity} store={store}>
+        {children}
+      </ThreadDeletionProvider>
+    </Context.Provider>
+  )
 }
 
 export function useConversations() {

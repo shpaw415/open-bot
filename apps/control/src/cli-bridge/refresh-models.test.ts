@@ -42,6 +42,9 @@ test("only successful managed discoveries replace models, preserving concurrent 
     expect(
       updated.provider.codex.models.new.variants.high.reasoningEffort,
     ).toBe("high")
+    expect(
+      updated.provider.codex.models["ob-review-v1-codex-new"].tool_call,
+    ).toBe(true)
     expect(updated.provider.antigravity).toEqual(managed)
     expect(updated.other).toBe(true)
     await Bun.write(path, JSON.stringify(config))

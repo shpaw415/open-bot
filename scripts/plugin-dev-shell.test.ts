@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import stock from "../examples/stock-dashboard/open-bot.plugin.json"
+import { resolveTheme } from "../packages/plugin-kit/src/theme"
 import { devShell } from "./plugin-dev-shell"
 
 function simulate(html: string) {
@@ -245,6 +247,7 @@ test("frameUrlForCurrent merges query+hash cleanly and control-update syncs sele
     },
   }
   const document = {
+    body: { dataset: { stage: "" } },
     getElementById: el,
     querySelector: () => frame,
     createElement: el,
@@ -252,6 +255,7 @@ test("frameUrlForCurrent merges query+hash cleanly and control-update syncs sele
   }
   let receive!: (event: object) => Promise<void>
   const window = {
+    location: { search: "?stage=1" },
     addEventListener(_: string, listener: typeof receive) {
       receive = listener
     },
@@ -318,6 +322,16 @@ test("frameUrlForCurrent merges query+hash cleanly and control-update syncs sele
   })
   expect(replies.at(-1)).toMatchObject({ id: "p-deny", ok: false, error: { code: "permission_denied" } })
 
+  // Live mode/palette updates keep an explicit stage preview full size.
+  sseHandler!({
+    data: JSON.stringify({
+      type: "control-update",
+      state: { ...baseState, theme: "dark", viewport: "390px" },
+    }),
+  })
+  expect(document.body.dataset.stage).toBe("1")
+  expect(reloads).toBe(1)
+
   // Language select change triggers local reload once; echoed SSE control-update with matching clientEventId must NOT double-reload.
   const before = reloads
   el("language").value = "fr"
@@ -372,4 +386,55 @@ test("frameUrlForCurrent merges query+hash cleanly and control-update syncs sele
     }),
   })
   expect(reloads).toBe(beforeExternal + 1)
+})
+
+test("changing the simulated palette sends the same live colors as the dashboard", async () => {
+  const themes = stock.dashboard.themes
+  const { replies, send, frame, el } = simulate(devShell({ ...options, themes }))
+  const initial = frame.src
+  await send({ type: "ob-ready" })
+  const last = () => replies.findLast(r => (r as { type?: string }).type === "ob-theme")
+  expect(last()).toMatchObject({ mode: "light", tokens: resolveTheme("light").tokens })
+  el("theme").value = "dark"
+  el("theme").onchange()
+  expect(last()).toMatchObject({ mode: "dark", tokens: resolveTheme("dark").tokens })
+  el("palette").value = "forest"
+  el("palette").onchange()
+  expect(last()).toMatchObject({ mode: "dark", tokens: resolveTheme("dark", themes[0]!.dark).tokens })
+  el("palette").value = ""
+  el("palette").onchange()
+  expect(last()).toMatchObject({ mode: "dark", tokens: resolveTheme("dark").tokens })
+  expect(frame.src).toBe(initial)
+})
+
+test("simulated dashboard grants support denial, handles and cancellation without microphone or network", async () => {
+  const {send, replies, el, requests} = simulate(devShell({...options, dashboardActions:["chat.dictate", "open.chat", "chat.autoRead"]}))
+  await send({type:"ob-ready"})
+  expect(replies.at(-1)).toMatchObject({capabilities:expect.arrayContaining(["chat.stt.start","navigation.open"])})
+  const run = (action: string, options = {}) => send({type:"dashboard-action",id:"id",request:{action,...options}})
+  el("dashboardMode").value = "deny"
+  await run("chat.dictate")
+  expect(replies.at(-1)).toMatchObject({ok:false,error:{code:"denied"}})
+  el("dashboardMode").value = "allow"
+  await run("open.media")
+  expect(replies.at(-1)).toMatchObject({ok:false,error:{code:"unsupported"}})
+  await run("open.chat", {path:"/admin"})
+  expect(replies.at(-1)).toMatchObject({ok:false,error:{code:"invalid_request"}})
+  await run("chat.dictate")
+  expect(replies.at(-1)).toMatchObject({ok:true,value:{status:"accepted",handle:"mock-1"}})
+  await run("chat.dictate",{op:"stop",handle:"mock-1"})
+  expect(replies.at(-1)).toMatchObject({ok:true,value:{status:"accepted"}})
+  await run("chat.dictate")
+  el("thread").onchange()
+  await run("chat.dictate",{op:"cancel",handle:"mock-2"})
+  expect(replies.at(-1)).toMatchObject({ok:false,error:{code:"stale_context"}})
+  await run("chat.autoRead",{enabled:true})
+  expect(replies.at(-1)).toMatchObject({ok:true,value:{status:"accepted",handle:"mock-3"}})
+  await run("chat.autoRead",{enabled:true})
+  expect(replies.at(-1)).toMatchObject({ok:false,error:{code:"busy"}})
+  await run("chat.autoRead",{enabled:false})
+  expect(replies.at(-1)).toMatchObject({ok:true,value:{status:"completed"}})
+  await run("chat.autoRead",{enabled:false})
+  expect(replies.at(-1)).toMatchObject({ok:false,error:{code:"stale_context"}})
+  expect(requests).toEqual([])
 })

@@ -1096,7 +1096,8 @@ describe("CouncilPane — UI/UX enhancements", () => {
 
   test("MemberTranscript recovers from load failure via Retry and renders stalled state cleanly", async () => {
     let attempts = 0
-    const restoreFetch = stubNet(() => {
+    const restoreFetch = stubNet((path) => {
+      if (path === "/api/thread-deletions") return Response.json({ job: null })
       attempts += 1
       if (attempts === 1) {
         return new Response("upstream down", { status: 502 })

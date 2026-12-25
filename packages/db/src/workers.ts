@@ -318,6 +318,16 @@ export function pauseWorkerSnapshot(path: string) {
             throw Error("Corrupt Worker snapshot")
         quarantine(sql)
         pauseSiteSnapshot(sql)
+        // A backup is a new restore point. Never replay an old destructive
+        // request against the restored desktop. Ordinary boots keep the queue.
+        if (
+          sql
+            .query(
+              "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_deletions'",
+            )
+            .get()
+        )
+          sql.exec("DELETE FROM thread_deletions")
       })
       .immediate()
   } finally {

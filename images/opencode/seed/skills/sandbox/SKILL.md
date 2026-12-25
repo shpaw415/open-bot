@@ -30,6 +30,8 @@ Plugin backends: use `/usr/bin/ob-sandbox` directly for both `check` and `run`. 
 
    The working directory is mounted read-only at `$OB_SANDBOX_SRC`; `$OB_SANDBOX_WORK` (also `$HOME` and `$TMPDIR`) is a size-capped scratch tree (`--mem MB`, default 1024). Nothing is pre-installed in it and there is no network, so use `--copy` when the build must modify existing files: it seeds the scratch tree with a writable copy of the directory.
 
+   Each run has a private `/tmp` with an empty, writable `/tmp/opencode`. Both share the work tree’s size limit. For a checkout staged under desktop `/tmp`, use `$OB_SANDBOX_SRC` or relative paths with `--copy`. The original desktop paths are hidden.
+
 3. Read the exit code:
 
    | exit | meaning |

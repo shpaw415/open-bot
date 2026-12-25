@@ -1,7 +1,8 @@
 import { Database } from "bun:sqlite"
-import { mkdirSync } from "node:fs"
+import { lstatSync, mkdirSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { isDeepStrictEqual } from "node:util"
 import {
   and,
   asc,
@@ -20,13 +21,18 @@ import {
   sum,
 } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
+import { assertLocalBackup } from "./fleet-inventory"
+import { hostingStore } from "./hosting"
 import { applyMigrations } from "./migrate"
+import { placementStore } from "./placement"
+import { scalingJournal } from "./scaling"
 import {
   agentQuestions,
   appSettings,
   builtinPersonaScopes,
   catalogDirItems,
   catalogDirs,
+  chatRendererFiles,
   councilMembers,
   councils,
   cronJobs,
@@ -35,7 +41,6 @@ import {
   delegationWatches,
   desktops,
   improvements,
-  chatRendererFiles,
   installedPlugins,
   invites,
   mediaAlbums,
@@ -48,6 +53,7 @@ import {
   sandboxThreads,
   sessions,
   teamKeys,
+  threadDeletions,
   threadDirAssignments,
   threadDirs,
   threadDrafts,
@@ -73,23 +79,30 @@ import {
   watchdogFindings,
   workspaceMedia,
 } from "./schema"
-
-import { hostingStore } from "./hosting"
 import { siteStore } from "./sites"
 import { objectStore } from "./worker-objects"
 import { workerStore } from "./workers"
 
+export { openDesktopInspection } from "./desktop-inspection"
+export { assertLocalBackupFile } from "./fleet-inventory"
 export type { DomainClaim, DomainStatus } from "./hosting"
+export {
+  type DesktopMove,
+  type DesktopMoveReceipt,
+  PlacementError,
+  type PlacementRequest,
+} from "./placement"
+export type { TeamDesktopStorage } from "./schema"
 export { SiteEventConflict, type SiteRoomScope } from "./site-live"
 export type { SiteBuild, SiteRecord } from "./sites"
 export { siteDigest, siteLimits } from "./sites"
+export { WorkerStorageCapacity } from "./worker-capacity"
 export type {
   ObjectDelivery,
   ObjectReceipt,
   ObjectScope,
   ObjectSnapshot,
 } from "./worker-objects"
-export { WorkerStorageCapacity } from "./worker-capacity"
 export { RoomEventConflict, RoomLogCapacity } from "./worker-objects"
 export { pauseWorkerSnapshot } from "./workers"
 
@@ -121,6 +134,7 @@ export type UsageEvent = {
 
 export type UsageGroup = {
   userId: string
+  email: string | null
   kind: string
   day: number
   promptTokens: number
@@ -215,7 +229,9 @@ export type VoiceConfig = {
   ttsApiKey: string
   ttsModel: string
   ttsVoice: string
+  // Playback language and the legacy default for transcription.
   language: string
+  sttLanguage?: string
 }
 
 export type WatchdogConfig = {
@@ -1174,10 +1190,19 @@ function mapUser(row: typeof users.$inferSelect | undefined): User | null {
   }
 }
 
-function mapCronJob(
-  row: typeof cronJobs.$inferSelect | undefined,
-): CronJob | null {
-  if (!row) return null
+export const interruptedDispatch =
+  "Scheduled dispatch interrupted. Check the destination before running again."
+
+// Enabling an old one-shot or restoring its original schedule must not
+// resurrect a consumed occurrence or erase an already scheduled retry.
+function unclaimedTime(next: number | null) {
+  if (next === null) return null
+  return sql<
+    number | null
+  >`CASE WHEN ${cronJobs.claimedDueAt} >= ${next} THEN ${cronJobs.nextRunAt} ELSE ${next} END`
+}
+
+function mapCronJob(row: typeof cronJobs.$inferSelect): CronJob {
   const kind =
     row.kind === "cron" || row.kind === "every" || row.kind === "at"
       ? row.kind
@@ -1290,14 +1315,86 @@ function asMediaItem(row: {
   return { ...row, kind }
 }
 
+// Account deletion and desktop reset must clear the same per-user preferences.
+function desktopSettingKeys(userId: string) {
+  return [
+    `sub_usage_state:${userId}`,
+    `sub_usage_latches:${userId}`,
+    `message_middleware:${userId}`,
+    `plugin_interactions:${userId}`,
+    `plugin_names:${userId}`,
+    `plugin_appearance:${userId}`,
+    `plugin_stacks:${userId}`,
+    `plugin_stack_installs:${userId}`,
+    `plugin_stack_receipts:${userId}`,
+    `plugin_dependencies:${userId}`,
+    `plugin_services:${userId}`,
+    `plugin_install_receipts:${userId}`,
+    `tour:${userId}`,
+    `tour_custom:${userId}`,
+    `tour_laya:${userId}`,
+    `setup_state:${userId}`,
+    `setup_laya:${userId}`,
+    `companion_tasks:${userId}`,
+    `guard-active:${userId}`,
+    `notify_policy:${userId}`,
+    `question_history:${userId}`,
+    `ai_grants:${userId}`,
+  ]
+}
+
+export type ThreadDeletion = typeof threadDeletions.$inferSelect
+
 export function openDatabase(path: string) {
   mkdirSync(dirname(path), { recursive: true })
   const sqlite = new Database(path)
+  const currentFile = databaseFile(path)
   sqlite.exec("PRAGMA journal_mode = WAL")
   // Concurrent control-plane processes (thread screens, cron, the server)
   // write at once; without a busy timeout they die instantly on SQLITE_BUSY.
   sqlite.exec("PRAGMA busy_timeout = 10000")
   applyMigrations(sqlite, migrationsFolder)
+  return databaseClient(sqlite, path, currentFile)
+}
+
+// Pilot readers use the dashboard's existing queries against a live file.
+// Never initialize the schema, enable WAL or fall back to a writable handle.
+export function openDatabaseReader(path: string) {
+  const sqlite = new Database(path, { readonly: true })
+  try {
+    return databaseClient(sqlite, path)
+  } catch (error) {
+    sqlite.close()
+    throw error
+  }
+}
+
+// Retain the original identity at open. A long-lived SQLite handle can
+// still read an unlinked database after its pathname has been replaced.
+function databaseFile(path: string) {
+  if (path === ":memory:") return () => null
+  const original = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  return () => {
+    const file = lstatSync(path, { bigint: true })
+    if (
+      !original?.isFile() ||
+      original.nlink !== 1n ||
+      !file.isFile() ||
+      file.nlink !== 1n ||
+      file.dev !== original.dev ||
+      file.ino !== original.ino ||
+      realpathSync.native(path) !== path
+    )
+      throw Error("Controller file changed")
+    return path
+  }
+}
+
+function databaseClient(
+  sqlite: Database,
+  path: string,
+  currentFile = databaseFile(path),
+) {
   const orm = drizzle(sqlite, {
     schema: {
       users,
@@ -1326,7 +1423,13 @@ export function openDatabase(path: string) {
 
   const workers = workerStore(sqlite)
   return {
+    currentFile,
     workers,
+    placement: placementStore(sqlite),
+    assertLocalBackup: () => assertLocalBackup(sqlite),
+    get scaling() {
+      return scalingJournal(sqlite)
+    },
     sites: siteStore(sqlite),
     hosting: hostingStore(sqlite),
     objects: objectStore(sqlite, path),
@@ -1348,6 +1451,13 @@ export function openDatabase(path: string) {
         .where(eq(users.id, userId))
         .run()
     },
+    setPendingPasswordHash(userId: string, passwordHash: string) {
+      orm
+        .update(users)
+        .set({ passwordHash })
+        .where(and(eq(users.id, userId), eq(users.mustChangePassword, true)))
+        .run()
+    },
     setCredentials(userId: string, email: string, passwordHash: string) {
       orm
         .update(users)
@@ -1362,6 +1472,18 @@ export function openDatabase(path: string) {
     createSession(session: Session) {
       orm.insert(sessions).values(session).run()
     },
+    // Check each dashboard socket without reading the user's full profile.
+    dashboardSessionActive(userId: string, sessionHash: string, now: number) {
+      return Boolean(
+        sqlite
+          .query(`
+            SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = ? AND s.expires_at > ? AND u.id = ?
+              AND u.disabled = 0 AND u.must_change_password = 0
+          `)
+          .get(sessionHash, now, userId),
+      )
+    },
     sessionByHash(tokenHash: string) {
       return (
         orm
@@ -1370,6 +1492,57 @@ export function openDatabase(path: string) {
           .where(eq(sessions.tokenHash, tokenHash))
           .get() ?? null
       )
+    },
+    // Terminal traffic can be frequent. Validate the session and personal
+    // working directory in one indexed read, without loading provider data.
+    projectTerminalAuthorized(
+      userId: string,
+      sessionHash: string,
+      desktopToken: string,
+      personalProjectId: string | null,
+      path: string,
+      now: number,
+    ) {
+      return Boolean(
+        sqlite
+          .query(`
+            SELECT 1 FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            JOIN desktops d ON d.user_id = u.id
+            WHERE s.token_hash = ? AND s.expires_at > ? AND u.id = ?
+              AND u.disabled = 0 AND u.must_change_password = 0
+              AND d.llm_token = ?
+              AND (? IS NULL OR EXISTS (
+                SELECT 1 FROM projects p
+                WHERE p.id = ? AND p.user_id = u.id AND p.path = ?
+              ))
+          `)
+          .get(
+            sessionHash, now, userId, desktopToken,
+            personalProjectId, personalProjectId, path,
+          ),
+      )
+    },
+    // Use one indexed read for a live desktop and, for dashboard requests,
+    // its original login. Provider changes also depend on the current role.
+    desktopAccessRole(
+      userId: string,
+      sessionHash: string | null,
+      desktopToken: string,
+      now: number,
+    ): Role | null {
+      const row = sqlite
+        .query(`
+          SELECT u.role FROM users u JOIN desktops d ON d.user_id = u.id
+          WHERE u.id = ? AND u.disabled = 0 AND u.must_change_password = 0
+            AND d.llm_token = ?
+            AND (? IS NULL OR EXISTS (
+              SELECT 1 FROM sessions s
+              WHERE s.token_hash = ? AND s.user_id = u.id AND s.expires_at > ?
+            ))
+        `)
+        .get(userId, desktopToken, sessionHash, sessionHash, now) as { role: Role } | null
+      return row?.role ?? null
     },
     deleteSession(id: string) {
       orm.delete(sessions).where(eq(sessions.id, id)).run()
@@ -1517,6 +1690,10 @@ export function openDatabase(path: string) {
     },
     createInvite(code: string, email: string | null) {
       orm.insert(invites).values({ code, email, createdAt: Date.now() }).run()
+    },
+    inviteAvailable(code: string) {
+      return !!orm.select({ code: invites.code }).from(invites)
+        .where(and(eq(invites.code, code), isNull(invites.usedAt))).get()
     },
     takeInvite(code: string) {
       const row =
@@ -1939,6 +2116,7 @@ export function openDatabase(path: string) {
           ttsModel: desktops.ttsModel,
           ttsVoice: desktops.ttsVoice,
           language: desktops.voiceLanguage,
+          sttLanguage: desktops.sttLanguage,
         })
         .from(desktops)
         .where(eq(desktops.userId, userId))
@@ -1954,7 +2132,25 @@ export function openDatabase(path: string) {
         ttsModel: row?.ttsModel ?? "",
         ttsVoice: row?.ttsVoice ?? "",
         language: row?.language ?? "",
+        ...(row?.sttLanguage != null && { sttLanguage: row.sttLanguage }),
       }
+    },
+    setVoiceLanguages(
+      userId: string,
+      { language, sttLanguage }: Pick<VoiceConfig, "language" | "sttLanguage">,
+    ) {
+      orm
+        .update(desktops)
+        .set({ voiceLanguage: language, sttLanguage: sttLanguage ?? null })
+        .where(eq(desktops.userId, userId))
+        .run()
+    },
+    setTtsVoice(userId: string, ttsVoice: string) {
+      orm
+        .update(desktops)
+        .set({ ttsVoice })
+        .where(eq(desktops.userId, userId))
+        .run()
     },
     setVoiceConfig(userId: string, value: VoiceConfig) {
       orm
@@ -1970,6 +2166,7 @@ export function openDatabase(path: string) {
           ttsModel: value.ttsModel,
           ttsVoice: value.ttsVoice,
           voiceLanguage: value.language,
+          sttLanguage: value.sttLanguage ?? null,
         })
         .where(eq(desktops.userId, userId))
         .run()
@@ -1988,6 +2185,7 @@ export function openDatabase(path: string) {
           ttsModel: null,
           ttsVoice: null,
           voiceLanguage: null,
+          sttLanguage: null,
         })
         .where(eq(desktops.userId, userId))
         .run()
@@ -2241,8 +2439,28 @@ export function openDatabase(path: string) {
         .get()
       return row ?? null
     },
-    getUserQuotas(): UserQuota[] {
-      return orm.select().from(userQuotas).orderBy(asc(userQuotas.userId)).all()
+    teamQuotaRows(since: number) {
+      // A range scan on usage_user_time per account keeps historical rows
+      // out of this report. Preserve accounts with no usage or desktop.
+      return orm
+        .select({
+          userId: users.id,
+          email: users.email,
+          weeklyTokens: userQuotas.weeklyTokens,
+          used: sql<number>`coalesce((
+            select sum(${usageEvents.totalTokens}) from ${usageEvents}
+            where ${usageEvents.userId} = ${users.id}
+              and ${usageEvents.createdAt} >= ${since}
+          ), 0)`,
+          memoryMb: desktops.memoryMb,
+          diskGb: desktops.diskGb,
+          cpuCores: desktops.cpuCores,
+        })
+        .from(users)
+        .leftJoin(userQuotas, eq(userQuotas.userId, users.id))
+        .leftJoin(desktops, eq(desktops.userId, users.id))
+        .orderBy(users.email)
+        .all()
     },
     setUserQuota(userId: string, weeklyTokens: number | null) {
       const updatedAt = Date.now()
@@ -3142,6 +3360,12 @@ export function openDatabase(path: string) {
         )
         .get() ?? null) as SandboxThreadRow | null
     },
+    // One indexed lookup across the snapshot, including stopped sandboxes.
+    containsSandboxSession(ids: string[]) {
+      return !!sqlite.query(
+        "SELECT 1 FROM sandbox_threads WHERE session_id IN (SELECT value FROM json_each(?)) LIMIT 1",
+      ).get(JSON.stringify(ids))
+    },
     sandboxBySession(sessionId: string) {
       return (orm
         .select()
@@ -3157,15 +3381,24 @@ export function openDatabase(path: string) {
         .get() ?? null) as SandboxThreadRow | null
     },
     liveSandboxes(userId?: string): SandboxThreadRow[] {
-      const query = orm.select().from(sandboxThreads)
-      const rows = (
-        userId
-          ? query.where(eq(sandboxThreads.userId, userId))
-          : query.where(sql`1 = 1`)
-      ).all() as SandboxThreadRow[]
-      return rows.filter(
-        (row) => row.state === "starting" || row.state === "running",
-      )
+      const live = inArray(sandboxThreads.state, ["starting", "running"])
+      // The instance sweep can scan the narrow (user_id, state) index
+      // and only read profile snapshots for matching rowids.
+      const filter =
+        userId === undefined
+          ? inArray(
+              sql`rowid`,
+              orm
+                .select({ rowid: sql<number>`rowid` })
+                .from(sandboxThreads)
+                .where(live),
+            )
+          : and(eq(sandboxThreads.userId, userId), live)
+      return orm
+        .select()
+        .from(sandboxThreads)
+        .where(filter)
+        .all() as SandboxThreadRow[]
     },
     updateSandboxThread(
       id: string,
@@ -3204,7 +3437,111 @@ export function openDatabase(path: string) {
       orm.insert(threadQueue).values(stored).run()
       return stored
     },
-    threadQueue(userId: string, sessionId: string) {
+    threadDeletion(userId: string) {
+      return orm
+        .select()
+        .from(threadDeletions)
+        .where(eq(threadDeletions.userId, userId))
+        .get()
+    },
+    saveThreadDeletion(job: ThreadDeletion) {
+      orm
+        .insert(threadDeletions)
+        .values(job)
+        .onConflictDoUpdate({ target: threadDeletions.userId, set: job })
+        .run()
+    },
+    // Compare the cursor as well as the job ID. Appending while the daemon
+    // is busy must not lose the tail or advance a replacement job.
+    updateThreadDeletion(
+      job: ThreadDeletion,
+      patch: Partial<
+        Pick<ThreadDeletion, "phase" | "done" | "failed" | "expiresAt">
+      >,
+    ) {
+      return (
+        orm
+          .update(threadDeletions)
+          .set(patch)
+          .where(
+            and(
+              eq(threadDeletions.userId, job.userId),
+              eq(threadDeletions.id, job.id),
+              eq(threadDeletions.done, job.done),
+              eq(threadDeletions.phase, job.phase),
+            ),
+          )
+          .returning({ id: threadDeletions.id })
+          .get() !== undefined
+      )
+    },
+    pendingThreadDeletions() {
+      return orm
+        .select({ userId: threadDeletions.userId })
+        .from(threadDeletions)
+        .where(isNull(threadDeletions.expiresAt))
+        .all()
+    },
+    expireThreadDeletions(now: number) {
+      orm
+        .delete(threadDeletions)
+        .where(lte(threadDeletions.expiresAt, now))
+        .run()
+    },
+    clearThreadDeletion(userId: string) {
+      orm
+        .delete(threadDeletions)
+        .where(eq(threadDeletions.userId, userId))
+        .run()
+    },
+    // Busy checks and sleeping desktops need no attachment data.
+    threadQueueHeadId(userId: string, sessionId: string) {
+      return (
+        orm
+          .select({ id: threadQueue.id })
+          .from(threadQueue)
+          .where(
+            and(
+              eq(threadQueue.userId, userId),
+              eq(threadQueue.sessionId, sessionId),
+            ),
+          )
+          .orderBy(asc(threadQueue.seq))
+          .limit(1)
+          .get()?.id ?? null
+      )
+    },
+    threadQueueAdmission(userId: string, sessionId: string) {
+      const messages = and(
+        eq(threadQueue.userId, userId),
+        eq(threadQueue.sessionId, sessionId),
+        isNull(threadQueue.meta),
+      )
+      const size =
+        orm.select({ n: count() }).from(threadQueue).where(messages).get()?.n ??
+        0
+      const tail = size
+        ? orm
+            .select({
+              id: threadQueue.id,
+              text: threadQueue.text,
+              createdAt: threadQueue.createdAt,
+              // Queue writes always serialize the empty file list as [].
+              emptyFiles: sql<number>`${threadQueue.files} = '[]'`,
+            })
+            .from(threadQueue)
+            .where(messages)
+            .orderBy(desc(threadQueue.seq))
+            .limit(1)
+            .get()
+        : undefined
+      return { size, tail }
+    },
+    threadQueue(
+      userId: string,
+      sessionId: string,
+      opts?: { internalOnly: true },
+    ) {
       return orm
         .select()
         .from(threadQueue)
@@ -3212,10 +3549,24 @@ export function openDatabase(path: string) {
           and(
             eq(threadQueue.userId, userId),
             eq(threadQueue.sessionId, sessionId),
+            opts?.internalOnly ? isNotNull(threadQueue.meta) : undefined,
           ),
         )
         .orderBy(asc(threadQueue.seq))
         .all()
+    },
+    threadQueueItemInfo(userId: string, id: string) {
+      return (
+        orm
+          .select({
+            sessionId: threadQueue.sessionId,
+            seq: threadQueue.seq,
+            meta: threadQueue.meta,
+          })
+          .from(threadQueue)
+          .where(and(eq(threadQueue.userId, userId), eq(threadQueue.id, id)))
+          .get() ?? null
+      )
     },
     threadQueueItem(userId: string, id: string) {
       return (
@@ -3238,6 +3589,22 @@ export function openDatabase(path: string) {
         .run()
       return this.threadQueueItem(userId, id)
     },
+    // An HTTP response acknowledges the submitted contents, even if
+    // another item was promoted while the request was in flight.
+    acknowledgeThreadQueueItem(row: ThreadQueueItem) {
+      orm
+        .delete(threadQueue)
+        .where(
+          and(
+            eq(threadQueue.userId, row.userId),
+            eq(threadQueue.sessionId, row.sessionId),
+            eq(threadQueue.id, row.id),
+            eq(threadQueue.text, row.text),
+            eq(threadQueue.files, row.files),
+          ),
+        )
+        .run()
+    },
     deleteThreadQueueItem(userId: string, id: string) {
       orm
         .delete(threadQueue)
@@ -3245,7 +3612,7 @@ export function openDatabase(path: string) {
         .run()
     },
     promoteThreadQueueItem(userId: string, id: string) {
-      const item = this.threadQueueItem(userId, id)
+      const item = this.threadQueueItemInfo(userId, id)
       if (!item) return
       const head = orm
         .select({ seq: threadQueue.seq })
@@ -4107,6 +4474,13 @@ export function openDatabase(path: string) {
         )
         .all()
     },
+    // The completion backstop must also consider watches on sleeping desktops.
+    delegationRecoveryUsers() {
+      return orm.selectDistinct({ userId: delegationWatches.userId })
+        .from(delegationWatches)
+        .where(and(isNull(delegationWatches.wokenAt), eq(delegationWatches.pending, false)))
+        .all()
+    },
     delegationWatchesAll(userId: string) {
       return orm
         .select()
@@ -4422,16 +4796,14 @@ export function openDatabase(path: string) {
         .orderBy(cronJobs.createdAt)
         .all()
         .map(mapCronJob)
-        .filter((job): job is CronJob => job !== null)
     },
     cronJobById(id: string, userId: string) {
-      return mapCronJob(
-        orm
-          .select()
-          .from(cronJobs)
-          .where(and(eq(cronJobs.id, id), eq(cronJobs.userId, userId)))
-          .get(),
-      )
+      const row = orm
+        .select()
+        .from(cronJobs)
+        .where(and(eq(cronJobs.id, id), eq(cronJobs.userId, userId)))
+        .get()
+      return row ? mapCronJob(row) : null
     },
     dueCronJobs(now: number) {
       return orm
@@ -4440,14 +4812,18 @@ export function openDatabase(path: string) {
         .where(
           and(
             eq(cronJobs.enabled, true),
+            isNull(cronJobs.dispatchId),
             isNotNull(cronJobs.nextRunAt),
+            or(
+              isNull(cronJobs.claimedDueAt),
+              gt(cronJobs.nextRunAt, cronJobs.claimedDueAt),
+            ),
             lte(cronJobs.nextRunAt, now),
           ),
         )
         .orderBy(cronJobs.nextRunAt)
         .all()
         .map(mapCronJob)
-        .filter((job): job is CronJob => job !== null)
     },
     userIdByLlmToken(token: string) {
       const row = orm
@@ -4457,13 +4833,128 @@ export function openDatabase(path: string) {
         .get()
       return row?.userId ?? null
     },
-    setCronNextRun(id: string, nextRunAt: number | null) {
-      orm.update(cronJobs).set({ nextRunAt }).where(eq(cronJobs.id, id)).run()
+    // Compare the complete sweep snapshot inside the same immediate write
+    // transaction that advances the schedule. No external work holds the lock.
+    claimCronOccurrence(job: CronJob, now: number, nextRunAt: number | null) {
+      const due = job.nextRunAt
+      if (
+        !job.enabled ||
+        due === null ||
+        !Number.isSafeInteger(due) ||
+        !Number.isSafeInteger(now) ||
+        due > now ||
+        (nextRunAt !== null &&
+          (!Number.isSafeInteger(nextRunAt) || nextRunAt <= now))
+      )
+        return null
+      return this.atomic(() => {
+        const current = this.cronJobById(job.id, job.userId)
+        if (
+          !current ||
+          !isDeepStrictEqual(current, {
+            ...job,
+            targetSessionId: job.targetSessionId ?? null,
+          })
+        )
+          return null
+        const dispatchId = crypto.randomUUID()
+        const result = orm
+          .update(cronJobs)
+          .set({ claimedDueAt: due, dispatchId, nextRunAt })
+          .where(
+            and(
+              eq(cronJobs.id, job.id),
+              eq(cronJobs.userId, job.userId),
+              isNull(cronJobs.dispatchId),
+              or(isNull(cronJobs.claimedDueAt), lt(cronJobs.claimedDueAt, due)),
+            ),
+          )
+          .returning({ id: cronJobs.id })
+          .get()
+        return result ? dispatchId : null
+      })
     },
-    recordCronRun(id: string, error: string | null) {
+    hasCronDeliverySession(userId: string, sessionId: string) {
+      return Boolean(
+        orm
+          .select({ id: cronJobs.id })
+          .from(cronJobs)
+          .where(
+            and(eq(cronJobs.userId, userId), eq(cronJobs.sessionId, sessionId)),
+          )
+          .get(),
+      )
+    },
+    // A scheduled claim advances the next occurrence before waking the
+    // desktop. A manual run has no claim and keeps the original schedule.
+    ownsCronDispatch(
+      job: CronJob,
+      dispatchId: string | null,
+      nextRunAt: number | null,
+    ) {
+      const row = orm
+        .select()
+        .from(cronJobs)
+        .where(eq(cronJobs.id, job.id))
+        .get()
+      return (
+        !!row &&
+        row.dispatchId === dispatchId &&
+        (dispatchId === null || row.claimedDueAt === job.nextRunAt) &&
+        isDeepStrictEqual(mapCronJob(row), {
+          ...job,
+          targetSessionId: job.targetSessionId ?? null,
+          nextRunAt,
+        })
+      )
+    },
+    ownsDeferredPost(job: CronJob, dispatchId: string) {
+      return (
+        !!dispatchId &&
+        job.runKind === "post" &&
+        job.kind === "at" &&
+        this.ownsCronDispatch(job, dispatchId, null)
+      )
+    },
+    finishCronDispatch(job: CronJob, dispatchId: string, interrupted = false) {
+      // A spent or replaced one-shot may already have removed its own row.
       orm
         .update(cronJobs)
         .set({
+          dispatchId: null,
+          ...(interrupted ? { lastError: interruptedDispatch } : {}),
+        })
+        .where(
+          and(
+            eq(cronJobs.id, job.id),
+            eq(cronJobs.userId, job.userId),
+            eq(cronJobs.dispatchId, dispatchId),
+          ),
+        )
+        .run()
+    },
+    // Only the exclusive scheduler calls this at startup, never DB readers.
+    recoverCronDispatches() {
+      return orm
+        .update(cronJobs)
+        .set({ dispatchId: null, lastError: interruptedDispatch })
+        .where(isNotNull(cronJobs.dispatchId))
+        .returning({ id: cronJobs.id })
+        .all().length
+    },
+    setCronNextRun(id: string, nextRunAt: number | null) {
+      orm
+        .update(cronJobs)
+        .set({ nextRunAt: unclaimedTime(nextRunAt) })
+        .where(eq(cronJobs.id, id))
+        .run()
+    },
+    recordCronRun(id: string, error: string | null, retryAt?: number) {
+      orm
+        .update(cronJobs)
+        .set({
+          // Persist a deferred retry and its attempt count in one write.
+          nextRunAt: retryAt === undefined ? undefined : unclaimedTime(retryAt),
           lastRunAt: Date.now(),
           runCount: sql`${cronJobs.runCount} + 1`,
           lastError: error,
@@ -4503,7 +4994,9 @@ export function openDatabase(path: string) {
           message: changes.message ?? job.message,
           enabled: changes.enabled ?? job.enabled,
           nextRunAt:
-            changes.nextRunAt !== undefined ? changes.nextRunAt : job.nextRunAt,
+            changes.nextRunAt === undefined
+              ? undefined
+              : unclaimedTime(changes.nextRunAt),
           providerId:
             changes.providerId !== undefined
               ? changes.providerId
@@ -4537,10 +5030,19 @@ export function openDatabase(path: string) {
      * carry `targetSessionId`; a hand-built row without one targets nothing.
      */
     postJobsForTarget(userId: string, targetSessionId: string) {
-      return this.cronJobs(userId).filter(
-        (job) =>
-          job.runKind === "post" && job.targetSessionId === targetSessionId,
-      )
+      return orm
+        .select()
+        .from(cronJobs)
+        .where(
+          and(
+            eq(cronJobs.userId, userId),
+            eq(cronJobs.targetSessionId, targetSessionId),
+            eq(cronJobs.runKind, "post"),
+          ),
+        )
+        .orderBy(cronJobs.createdAt)
+        .all()
+        .map(mapCronJob)
     },
     /** Removes every deferred post targeting one session (the member was
      * deleted, or a newer `--at` replaces it). Returns how many went. */
@@ -5186,6 +5688,31 @@ export function openDatabase(path: string) {
           .get(sessionHash, now, userId, pluginId, revision),
       )
     },
+    // After a public route and its secret have been approved, keep that
+    // decision bound to the same install. The revision rotates on every
+    // manifest replacement and enablement change. Avoid materializing the
+    // manifest or desktop credentials on each WebSocket frame.
+    publicWebhookActive(
+      userId: string,
+      pluginId: string,
+      installId: string,
+      revision: string | undefined,
+      approvedToken: string | null,
+    ) {
+      if (!revision) return false
+      return Boolean(
+        sqlite
+          .query(`
+        SELECT 1 FROM installed_plugins p
+        JOIN users u ON u.id = p.user_id
+        JOIN desktops d ON d.user_id = u.id
+        WHERE p.user_id = ? AND p.plugin_id = ? AND p.id = ?
+          AND p.enabled = 1 AND p.frame_revision = ? AND p.webhook_token IS ?
+          AND u.disabled = 0
+      `)
+          .get(userId, pluginId, installId, revision, approvedToken),
+      )
+    },
     saveChatRendererFiles(installId: string, files: Map<string, string>) {
       for (const [source, content] of files)
         orm.insert(chatRendererFiles).values({ installId, source, content }).run()
@@ -5194,6 +5721,66 @@ export function openDatabase(path: string) {
       return orm.select({ content: chatRendererFiles.content }).from(chatRendererFiles)
         .where(and(eq(chatRendererFiles.installId, installId), eq(chatRendererFiles.source, source)))
         .get()?.content
+    },
+    enabledPluginUsers() {
+      return orm.selectDistinct({ userId: installedPlugins.userId })
+        .from(installedPlugins)
+        .where(eq(installedPlugins.enabled, true))
+        .all()
+    },
+    // Avoid copying entire manifests, READMEs and setup logs for unrelated
+    // plugins on every thread event. Legacy malformed manifests match nothing.
+    pluginHookCandidates(userId: string, event: string, target?: string) {
+      return orm
+        .select()
+        .from(installedPlugins)
+        .where(
+          and(
+            eq(installedPlugins.userId, userId),
+            eq(installedPlugins.enabled, true),
+            target ? eq(installedPlugins.pluginId, target) : undefined,
+            sql`EXISTS (
+              SELECT 1 FROM json_each(
+                CASE WHEN json_valid(${installedPlugins.manifest})
+                  THEN ${installedPlugins.manifest} END, '$.hooks'
+              ) h
+              WHERE CASE WHEN h.type = 'object'
+                THEN json_extract(h.value, '$.event') END = ${event}
+            )`,
+          ),
+        )
+        .orderBy(installedPlugins.createdAt)
+        .all()
+        .map(mapInstalledPlugin)
+        .filter((row): row is InstalledPlugin => row !== null)
+    },
+    // A replacement or disable/enable cycle rotates frame_revision even
+    // when the plugin ID, version and hooks JSON all stay the same.
+    pluginHookActive(
+      row: Pick<InstalledPlugin, "id" | "userId" | "pluginId" | "frameRevision">,
+      desktop: Pick<Desktop, "llmToken" | "opencodePassword">,
+    ) {
+      if (!row.frameRevision) return false
+      return Boolean(
+        sqlite
+          .query(`
+            SELECT 1 FROM installed_plugins p
+            JOIN users u ON u.id = p.user_id
+            JOIN desktops d ON d.user_id = u.id
+            WHERE p.id = ? AND p.user_id = ? AND p.plugin_id = ?
+              AND p.enabled = 1 AND p.frame_revision = ?
+              AND u.disabled = 0 AND u.must_change_password = 0
+              AND d.llm_token = ? AND d.opencode_password = ?
+          `)
+          .get(
+            row.id,
+            row.userId,
+            row.pluginId,
+            row.frameRevision,
+            desktop.llmToken,
+            desktop.opencodePassword,
+          ),
+      )
     },
     installedPlugins(userId: string) {
       return orm
@@ -5724,11 +6311,6 @@ export function openDatabase(path: string) {
         .all()
         .map(asMediaItem)
     },
-    cronJobsByPlugin(userId: string, pluginId: string) {
-      return this.cronJobs(userId).filter((job) =>
-        job.name.startsWith(`plugin:${pluginId}:`),
-      )
-    },
     listUsers() {
       return orm
         .select({
@@ -5756,6 +6338,14 @@ export function openDatabase(path: string) {
               lastActiveAt: row.lastActiveAt,
             }) satisfies PublicUserRow,
         )
+    },
+    enabledUserIds() {
+      return orm
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.disabled, false))
+        .all()
+        .map((row) => row.id)
     },
     enabledAdminCount() {
       const row = orm
@@ -5794,9 +6384,10 @@ export function openDatabase(path: string) {
     resetDesktopState(userId: string) {
       orm.transaction((tx) => {
         workers.pause(userId)
+        tx.delete(appSettings).where(eq(appSettings.key, `web_search:${userId}`)).run()
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
-          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`plugin_dependencies:${userId}`,`plugin_services:${userId}`,`plugin_install_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))
+          .where(inArray(appSettings.key, desktopSettingKeys(userId)))
           .run()
         tx.delete(councils).where(eq(councils.userId, userId)).run()
         tx.delete(councilMembers).where(eq(councilMembers.userId, userId)).run()
@@ -5821,6 +6412,7 @@ export function openDatabase(path: string) {
           .where(eq(threadRelayGrants.userId, userId))
           .run()
         tx.delete(threadForks).where(eq(threadForks.userId, userId)).run()
+        tx.delete(threadDeletions).where(eq(threadDeletions.userId, userId)).run()
         tx.delete(threadQueue).where(eq(threadQueue.userId, userId)).run()
         tx.delete(threadScreenOutcomes)
           .where(eq(threadScreenOutcomes.userId, userId))
@@ -5861,9 +6453,10 @@ export function openDatabase(path: string) {
     },
     deleteUser(userId: string) {
       orm.transaction((tx) => {
+        tx.delete(appSettings).where(eq(appSettings.key, `web_search:${userId}`)).run()
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
-          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_interactions:${userId}`,`plugin_names:${userId}`,`plugin_stacks:${userId}`,`plugin_stack_installs:${userId}`,`plugin_stack_receipts:${userId}`,`plugin_dependencies:${userId}`,`plugin_services:${userId}`,`plugin_install_receipts:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`,`companion_tasks:${userId}`,`guard-active:${userId}`,`notify_policy:${userId}`,`question_history:${userId}`,`ai_grants:${userId}`]))
+          .where(inArray(appSettings.key, desktopSettingKeys(userId)))
           .run()
         tx.delete(councils).where(eq(councils.userId, userId)).run()
         tx.delete(councilMembers).where(eq(councilMembers.userId, userId)).run()
@@ -5906,6 +6499,7 @@ export function openDatabase(path: string) {
           .where(eq(threadRelayGrants.userId, userId))
           .run()
         tx.delete(threadForks).where(eq(threadForks.userId, userId)).run()
+        tx.delete(threadDeletions).where(eq(threadDeletions.userId, userId)).run()
         tx.delete(threadQueue).where(eq(threadQueue.userId, userId)).run()
         tx.delete(threadScreenOutcomes)
           .where(eq(threadScreenOutcomes.userId, userId))
@@ -5943,6 +6537,8 @@ export function openDatabase(path: string) {
       const rows = orm
         .select({
           userId: usageEvents.userId,
+          // Resolve the label once per group, after the time and account filters.
+          email: sql<string | null>`(select email from users where id = ${usageEvents.userId})`,
           kind: usageEvents.kind,
           day,
           promptTokens: sum(usageEvents.promptTokens),
@@ -5963,6 +6559,7 @@ export function openDatabase(path: string) {
         .all()
       return rows.map((row) => ({
         userId: String(row.userId),
+        email: row.email,
         kind: String(row.kind),
         day: Number(row.day),
         promptTokens: Number(row.promptTokens),
@@ -6114,7 +6711,8 @@ export function openDatabase(path: string) {
       return this.improvementById(id)
     },
     close() {
-      sqlite.close()
+      // Finalize Drizzle statements before snapshot recovery switches journal mode.
+      sqlite.close(true)
     },
   }
 }

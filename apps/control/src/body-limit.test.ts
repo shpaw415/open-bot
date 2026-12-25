@@ -98,6 +98,29 @@ describe("OpenViking route body limits", () => {
   })
 })
 
+test("declared and streamed overflows cancel upstream without waiting for teardown", async () => {
+  for (const declared of [true, false]) {
+    let cancelled = false
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          if (!declared) controller.enqueue(new Uint8Array(1025))
+        },
+        cancel() {
+          cancelled = true
+          return new Promise<void>(() => {})
+        },
+      }),
+      declared ? { headers: { "content-length": "1025" } } : {},
+    )
+    await expect(readBoundedBytes(response, 1024)).rejects.toMatchObject({
+      status: 413,
+    })
+    expect(cancelled).toBe(true)
+    expect(response.body?.locked).toBe(false)
+  }
+})
+
 test("an aborted body read cancels a stalled stream instead of accepting a prefix", async () => {
   const stop = new AbortController()
   let cancelled = false
@@ -121,5 +144,23 @@ test("an aborted body read cancels a stalled stream instead of accepting a prefi
   await Promise.resolve()
   stop.abort()
   await expect(read).rejects.toThrow()
+  expect(cancelled).toBe(true)
+})
+
+test("an upstream response is released even if its owner stopped before the read", async () => {
+  const stop = AbortSignal.abort(new Error("already stopped"))
+  let cancelled = false
+  const response = new Response(
+    new ReadableStream({
+      cancel() {
+        cancelled = true
+        return new Promise<void>(() => {})
+      },
+    }),
+  )
+  await expect(
+    readBoundedBytes(response, 1024, undefined, undefined, stop),
+  ).rejects.toThrow("already stopped")
+  expect(response.body?.locked).toBe(false)
   expect(cancelled).toBe(true)
 })

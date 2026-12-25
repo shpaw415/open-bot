@@ -482,7 +482,7 @@ export function defaultVoiceFor(
 // The voice a run actually uses: the saved pick when the selected model
 // offers it (or the provider accepts custom ids), else the model default.
 // Hide the field for models without selectable voices.
-function resolveVoice(
+export function resolveVoice(
   spec: VoiceProviderSpec,
   modelId: string,
   voice: string,

@@ -3,9 +3,8 @@ import {
   newestMessageTime,
   newestTool,
   STUCK_TOOL_MS,
+  stalledToolStart,
   toolLimit,
-  toolStale,
-  toolStuck,
 } from "./stuck"
 
 const running = (start: number, command = "") => ({
@@ -21,7 +20,7 @@ describe("stuck tools", () => {
   test("ignores a finished tool and a young running tool", () => {
     const now = 1_000_000
     expect(
-      toolStuck(
+      stalledToolStart(
         [
           {
             parts: [
@@ -34,8 +33,8 @@ describe("stuck tools", () => {
         ],
         now,
       ),
-    ).toBe(false)
-    expect(toolStuck([running(now - 1_000)], now)).toBe(false)
+    ).toBeNull()
+    expect(stalledToolStart([running(now - 1_000)], now)).toBeNull()
     expect(newestTool([running(50)])).toEqual({
       status: "running",
       start: 50,
@@ -43,8 +42,8 @@ describe("stuck tools", () => {
     })
   })
 
-  test("the newest running tool past 90s is stuck", () => {
-    const now = 200_000
+  test("only the newest running tool at the time limit is stuck", () => {
+    const now = 2_000_000
     const messages = [
       running(now - STUCK_TOOL_MS - 1),
       {
@@ -56,43 +55,39 @@ describe("stuck tools", () => {
         ],
       },
     ]
-    expect(toolStuck(messages, now)).toBe(false)
-    expect(toolStuck([running(now - STUCK_TOOL_MS)], now)).toBe(true)
-    expect(toolStuck("nope", now)).toBe(false)
+    expect(stalledToolStart(messages, now)).toBeNull()
+    expect(stalledToolStart([running(now - STUCK_TOOL_MS)], now)).toBe(
+      now - STUCK_TOOL_MS,
+    )
+    expect(stalledToolStart("nope", now)).toBeNull()
   })
 
   test("desktop nav commands get a shorter budget than the default", () => {
-    const now = 10_000_000
-    expect(toolLimit([running(now - 1, "ob-nav --session s --goal g")])).toBe(
-      0.75 * STUCK_TOOL_MS,
-    )
-    expect(toolLimit([running(now - 1, "sleep 500")])).toBe(STUCK_TOOL_MS)
+    expect(toolLimit("ob-nav --session s --goal g")).toBe(0.75 * STUCK_TOOL_MS)
+    expect(toolLimit("sleep 500")).toBe(STUCK_TOOL_MS)
   })
 
   test("blender pipelines get long budgets", () => {
-    const now = 10_000_000
     expect(
-      toolLimit([
-        running(
-          now - 1,
-          'blender-team "an owl" -o /home/agent/workspace/o.glb',
-        ),
-      ]),
+      toolLimit('blender-team "an owl" -o /home/agent/workspace/o.glb'),
     ).toBe(6 * STUCK_TOOL_MS)
-    expect(
-      toolLimit([
-        running(now - 1, "blender --background --python-expr 'import bpy'"),
-      ]),
-    ).toBe(3 * STUCK_TOOL_MS)
+    expect(toolLimit("blender --background --python-expr 'import bpy'")).toBe(
+      3 * STUCK_TOOL_MS,
+    )
   })
 
   test("a documented ob-thread wait gets the long teammate budget", () => {
+    expect(toolLimit("ob-thread wait ses_abc --timeout 90")).toBe(
+      6 * STUCK_TOOL_MS,
+    )
+    expect(toolLimit("ob-thread list")).toBe(STUCK_TOOL_MS)
     const now = 10_000_000
     expect(
-      toolLimit([running(now - 1, "ob-thread wait ses_abc --timeout 90")]),
-    ).toBe(6 * STUCK_TOOL_MS)
-    // other ob-thread commands keep the default budget
-    expect(toolLimit([running(now - 1, "ob-thread list")])).toBe(STUCK_TOOL_MS)
+      stalledToolStart(
+        [running(now - STUCK_TOOL_MS, "  ob-thread wait ses_abc  ")],
+        now,
+      ),
+    ).toBeNull()
   })
 
   test("a tool frozen by a killed turn is stale once the session is re-prompted", () => {
@@ -111,7 +106,7 @@ describe("stuck tools", () => {
       ],
     }
     expect(newestMessageTime([corpse])).toBe(now - STUCK_TOOL_MS - 60_000)
-    expect(toolStuck([corpse], now)).toBe(true)
+    expect(stalledToolStart([corpse], now)).toBe(now - STUCK_TOOL_MS - 30_000)
     // the corpse stops mattering once a fresh turn created newer messages
     const reprompted = [
       corpse,
@@ -122,8 +117,7 @@ describe("stuck tools", () => {
       start: now - STUCK_TOOL_MS - 30_000,
       command: "sleep 500",
     })
-    expect(toolStale(reprompted)).toBe(true)
-    expect(toolStuck(reprompted, now)).toBe(true)
+    expect(stalledToolStart(reprompted, now)).toBeNull()
   })
 
   test("a live tool running inside the newest message is not stale", () => {
@@ -141,15 +135,13 @@ describe("stuck tools", () => {
         },
       ],
     }
-    expect(toolStuck([live], now)).toBe(true)
-    expect(toolStale([live])).toBe(false)
+    expect(stalledToolStart([live], now)).toBe(now - STUCK_TOOL_MS)
   })
 
   test("messages without timestamps never count as stale", () => {
     const now = 10_000_000
-    expect(toolStale([running(now - STUCK_TOOL_MS - 1, "sleep 500")])).toBe(
-      false,
-    )
+    const start = now - STUCK_TOOL_MS - 1
+    expect(stalledToolStart([running(start, "sleep 500")], now)).toBe(start)
     expect(newestMessageTime(["nope"])).toBe(0)
     expect(newestMessageTime(null)).toBe(0)
   })

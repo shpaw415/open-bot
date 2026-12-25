@@ -1,6 +1,7 @@
 import { api } from "./api"
 import type { NoticeItem } from "./notices"
 import { nativeNoticeTag, readNativePermission } from "./notify"
+import { nativeAllowed } from "./notify-policy"
 import { chatThreadPath } from "./routes"
 
 const PUSH_TAG_TTL_MS = 2 * 60 * 1000
@@ -9,6 +10,7 @@ const SW_READY_TIMEOUT_MS = 3_000
 const UNSUBSCRIBE_TIMEOUT_MS = 1_500
 const recentlyPushedTags = new Map<string, number>()
 
+let login = new AbortController()
 let swPromise: Promise<ServiceWorkerRegistration | null> | null = null
 let inflightSync: Promise<PushSyncResult> | null = null
 let lastPushSyncAt = 0
@@ -169,8 +171,10 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   })
 }
 
-/** Test-only reset for memoized SW/sync state. */
+/** Invalidate late callbacks, including browser operations that ignore abort. */
 export function resetPushClientState() {
+  login.abort()
+  login = new AbortController()
   swPromise = null
   inflightSync = null
   lastPushSyncAt = 0
@@ -191,6 +195,7 @@ export function ensureServiceWorker(
   }
   attachServiceWorkerListener()
   if (!swPromise) {
+    const { signal } = login
     swPromise = navigator.serviceWorker
       .register("/sw.js", { scope: "/" })
       .then(async (reg) => {
@@ -201,11 +206,11 @@ export function ensureServiceWorker(
         )
         if (ready) return ready
         if (reg.active) return reg
-        swPromise = null
+        if (!signal.aborted) swPromise = null
         return null
       })
       .catch(() => {
-        swPromise = null
+        if (!signal.aborted) swPromise = null
         return null
       })
   }
@@ -235,8 +240,11 @@ export function syncPushSubscription(opts?: {
     return Promise.resolve(lastPushSyncResult)
   }
   if (inflightSync) return inflightSync
+  const { signal } = login
+  const cancelled = { ok: false, subscribed: false, reason: "cancelled" }
   inflightSync = (async (): Promise<PushSyncResult> => {
     const reg = await ensureServiceWorker()
+    if (signal.aborted) return cancelled
     if (!reg) {
       return { ok: false, subscribed: false, reason: "no_service_worker" }
     }
@@ -244,13 +252,15 @@ export function syncPushSubscription(opts?: {
       return { ok: true, subscribed: false, reason: "no_push_manager" }
     }
     try {
-      const cfg = await api<{ publicKey?: string }>("/api/push/config")
+      const cfg = await api<{ publicKey?: string }>("/api/push/config", { signal })
+      if (signal.aborted) return cancelled
       const publicKey = cfg?.publicKey?.trim()
       if (!publicKey) {
         return { ok: false, subscribed: false, reason: "no_vapid_key" }
       }
       const appServerKey = urlBase64ToUint8Array(publicKey)
       let sub = await reg.pushManager.getSubscription()
+      if (signal.aborted) return cancelled
       if (sub) {
         const existingKey = sub.options?.applicationServerKey
         if (
@@ -258,6 +268,7 @@ export function syncPushSubscription(opts?: {
           !bytesEqual(new Uint8Array(existingKey), appServerKey)
         ) {
           await sub.unsubscribe().catch(() => {})
+          if (signal.aborted) return cancelled
           sub = null
         }
       }
@@ -266,6 +277,7 @@ export function syncPushSubscription(opts?: {
           userVisibleOnly: true,
           applicationServerKey: appServerKey,
         })
+        if (signal.aborted) return cancelled
       }
       const p256dh = encodeKey(sub.getKey("p256dh"))
       const auth = encodeKey(sub.getKey("auth"))
@@ -274,11 +286,13 @@ export function syncPushSubscription(opts?: {
       }
       await api("/api/push/subscribe", {
         method: "POST",
+        signal,
         body: JSON.stringify({
           endpoint: sub.endpoint,
           keys: { p256dh, auth },
         }),
       })
+      if (signal.aborted) return cancelled
       const result: PushSyncResult = {
         ok: true,
         subscribed: true,
@@ -295,7 +309,7 @@ export function syncPushSubscription(opts?: {
       }
     }
   })().finally(() => {
-    inflightSync = null
+    if (!signal.aborted) inflightSync = null
   })
   return inflightSync
 }
@@ -308,8 +322,8 @@ export async function unsubscribePush(opts?: {
   notifyServer?: boolean
   timeoutMs?: number
 }): Promise<void> {
-  lastPushSyncAt = 0
-  lastPushSyncResult = null
+  resetPushClientState()
+  const { signal } = login
   if (
     typeof window === "undefined" ||
     !window.isSecureContext ||
@@ -324,14 +338,16 @@ export async function unsubscribePush(opts?: {
     (async () => {
       try {
         const reg = await navigator.serviceWorker.getRegistration("/")
+        if (signal.aborted) return
         const sub = await reg?.pushManager?.getSubscription()
-        if (!sub) return
+        if (!sub || signal.aborted) return
         const endpoint = sub.endpoint
         const tasks: Promise<unknown>[] = [sub.unsubscribe().catch(() => {})]
         if (notifyServer && endpoint) {
           tasks.push(
             api("/api/push/unsubscribe", {
               method: "POST",
+              signal,
               body: JSON.stringify({ endpoint }),
             }).catch(() => {}),
           )
@@ -360,6 +376,7 @@ export async function showBrowserNotification(
     NoticeItem,
     | "id"
     | "kind"
+    | "channel"
     | "title"
     | "body"
     | "sessionId"
@@ -371,9 +388,16 @@ export async function showBrowserNotification(
   onOpenNotice?: (notice: NoticeItem) => void,
   opts?: { force?: boolean; fullNotice?: NoticeItem; readyTimeoutMs?: number },
 ): Promise<boolean> {
-  if (readNativePermission() !== "granted") return false
+  const { signal } = login
   const tag = nativeNoticeTag(notice)
-  if (!opts?.force && wasRecentlyPushed(tag)) return false
+  // Service Worker readiness and duplicate detection both yield to other
+  // events, including logout, a policy update or a matching Web Push.
+  const allowed = () =>
+    !signal.aborted &&
+    readNativePermission() === "granted" &&
+    (!notice.channel || nativeAllowed(notice.channel, notice.sessionId)) &&
+    (opts?.force || !wasRecentlyPushed(tag))
+  if (!allowed()) return false
   const url = noticeUrl(notice)
 
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
@@ -384,6 +408,7 @@ export async function showBrowserNotification(
           const existing = await reg.getNotifications({ tag }).catch(() => [])
           if (existing.length > 0) return false
         }
+        if (!allowed()) return false
         await reg.showNotification(notice.title, {
           body: notice.body,
           icon: "/icons/icon-192.png",
@@ -407,12 +432,14 @@ export async function showBrowserNotification(
   }
 
   try {
+    if (!allowed()) return false
     const note = new Notification(notice.title, {
       body: notice.body,
       icon: "/icons/icon-192.png",
       tag,
     })
     note.onclick = () => {
+      if (signal.aborted) return note.close()
       window.focus()
       if (onOpenNotice && opts?.fullNotice) onOpenNotice(opts.fullNotice)
       note.close()
@@ -423,15 +450,26 @@ export async function showBrowserNotification(
   }
 }
 
+/** A browser prompt can outlive the dashboard that requested it. */
+export async function requestNativePermission() {
+  const { signal } = login
+  const permission = await Notification.requestPermission()
+  signal.throwIfAborted()
+  return permission
+}
+
 export async function sendTestBrowserNotification(
   fr = true,
 ): Promise<{ ok: boolean; via: "push" | "local" | "none" }> {
   if (readNativePermission() !== "granted") return { ok: false, via: "none" }
+  const { signal } = login
   const synced = await syncPushSubscription({ force: true })
+  if (signal.aborted) return { ok: false, via: "none" }
   if (synced.subscribed && synced.endpoint) {
     try {
       const res = await api<{ sent?: number }>("/api/push/test", {
         method: "POST",
+        signal,
         body: JSON.stringify({ endpoint: synced.endpoint }),
       })
       if ((res.sent ?? 0) > 0) return { ok: true, via: "push" }
@@ -439,6 +477,7 @@ export async function sendTestBrowserNotification(
       // Push service unreachable (e.g. offline/local dev) — fall back to local SW notification.
     }
   }
+  if (signal.aborted) return { ok: false, via: "none" }
   const shown = await showBrowserNotification(
     {
       id: `test-${Date.now()}`,

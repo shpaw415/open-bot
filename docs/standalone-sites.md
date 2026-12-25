@@ -4,6 +4,8 @@ Standalone hosting is an opt-in pilot for one trusted instance. Open Bot control
 
 See [hosting operations](#hosting-operations-and-release-checks) for the local release verifier, limits, metrics and recovery steps.
 
+The [Open Bot deployment plan for OVHcloud](ovhcloud-scaling-plan.md) covers desktops, OpenViking, shared storage, sandboxes and the [Workers API](ovhcloud-scaling-plan.md#4-scale-the-open-bot-workers-api-independently). A hosted app can serve visitors while its owner's desktop sleeps.
+
 ## Publish the example
 
 Ask the operator to configure the [dedicated listener](#operator-setup) first. From the repository root, package the [sample project](../examples/sites/field-notes/open-bot.app.json) with GNU tar.
@@ -148,6 +150,8 @@ The [end-to-end test](../apps/control/src/sites/hosting.test.ts) creates a dispo
 - The optional `DB` binding supplies a read-only array of strings encoded as JSON, up to 1,024 UTF-8 bytes. Only trusted harness code can call `db.sites.seed(owner, site, notes)`. **Every declared HTTP handler gets the entire site's notes when DB is enabled, including public handlers.** Unbound handlers and live commands receive an empty data string. Workers receive no cookies, owner identity, SQL handle, environment secrets, mail, AI, plugin or desktop authority.
 - Pair `ROOMS` with one member-only `/live` socket. Use the [room protocol](../packages/plugin-kit/src/worker-room.ts) with `openbot.rooms.v1` and the exact HTTPS site origin. Each site has one durable counter named `main` across revisions and aliases. The gateway handles resume, ping and fan-out. Only a fresh increment needs the Worker. The reserved handler `increment` receives a JSON body with `room`, `count` and `amount` and must return exactly the new count in `{count}`. The gateway validates the sum and commits it with the receipt. The latest 128 updates support replay and retry deduplication. A stale cursor yields a fresh projection.
 - The gateway limits connections to 32 overall, 16 per site and eight per member on a site. Send resume within ten seconds and a frame at least every 45 seconds. The host rechecks the session, domain, generation and approval during delivery, before committing updates and on a one-second sweep. Logout, revocation, promotion and domain loss close affected connections. Keep one gateway process for local fan-out. Server-rendered HTML and general Durable Object APIs remain outside the pilot.
+
+The [assigned HTTP exercise](node-supervision.md#assigned-site-http-handlers) uses a separate pilot runtime for a single HTTP-only revision. It requires independent approval for each remote transfer, including the complete notes snapshot. Keep the mixed live example on the local runtime.
 
 ## Hosting operations and release checks
 

@@ -1,3 +1,4 @@
+import type { AppearanceState, PluginAppearance } from "../../../packages/plugin-kit/src/appearance"
 import Box from "@shpaw415/mui-lite/Box"
 import Paper from "@shpaw415/mui-lite/Paper"
 import Typography from "@shpaw415/mui-lite/Typography"
@@ -157,6 +158,7 @@ export type InstalledPluginInfo = {
       secret?: boolean
     }[]
     permissions?: {
+      dashboardActions?: import("../../../packages/plugin-kit/src/dashboard-actions").DashboardActionName[]
       voice?: boolean
       uiControl?: false | "read" | "act"
       messages?: { read?: boolean }
@@ -166,9 +168,11 @@ export type InstalledPluginInfo = {
       vaultCreate?: string[]
     }
     dashboard?: PluginDashboardCommands & {
+      nativeCommands?: import("../../../packages/plugin-kit/src/dashboard-actions").NativeCommand[]
       fileHandlers?: FileHandler[]
       resources?: ("pickFile" | "pickFolder" | "share")[]
       themes?: ShellTheme[]
+      appearance?: PluginAppearance
       pages?: {
         entry: string
         public?: boolean
@@ -237,6 +241,7 @@ export type InstalledResponse = {
   }[]
   dock?: { name: string; undoId?: string; choices: string[] }
   layout?: { name: string; undoId?: string; choices: string[] }
+  appearance?: AppearanceState
   theme?: { name: string; undoId?: string }
   plugins: InstalledPluginInfo[]
   policy: "manual" | "auto"
@@ -276,6 +281,7 @@ export type InstalledPluginsState = {
   fileDefaults?: InstalledResponse["fileDefaults"]
   dock?: InstalledResponse["dock"]
   layout?: InstalledResponse["layout"]
+  appearance?: AppearanceState
   theme?: InstalledResponse["theme"]
   plugins: InstalledPluginInfo[]
   policy: "manual" | "auto"
@@ -332,6 +338,7 @@ export function parseInstalledBody(
   | "autoUpdate"
   | "publicOrigin"
   | "configured"
+  | "appearance"
   | "theme"
   | "dock"
   | "layout"
@@ -339,6 +346,7 @@ export function parseInstalledBody(
 > {
   return {
     plugins: Array.isArray(body.plugins) ? body.plugins : [],
+    appearance: body.appearance,
     theme: body.theme,
     dock: body.dock,
     layout: body.layout,

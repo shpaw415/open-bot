@@ -25,7 +25,7 @@ type Offer={tour:Tour;step?:string;thread?:string;highlight?:boolean;automatic?:
 type Run=Offer&{mode:Mode;origin:string;steps:Step[];instance:number;companion:boolean}
 const groups:Record<string,Text>={start:{en:'Getting started',fr:'Premiers pas'},agents:'Agents',work:{en:'Workflows',fr:'Flux de travail'},creative:{en:'Creative tools',fr:'Création'},plugins:{en:'Plugins',fr:'Extensions'},stack:{en:'Plugin stacks',fr:'Packs d’extensions'},advanced:{en:'Advanced',fr:'Avancé'},admin:'Administration',new:{en:'What’s new',fr:'Nouveautés'},org:'Organisation',personal:{en:'My tours',fr:'Mes visites'}}
 export const post=<T=unknown>(body:object,signal?:AbortSignal)=>api<T>('/api/tours',{method:'POST',body:JSON.stringify(body),signal})
-export function Tours({me,path,go,plugins,tabs}:{me:Me;path:string;go:(url:string)=>void;plugins:unknown;tabs?:PluginTab[]}){
+export function Tours({me,path,go,plugins,tabs,onActivity}:{onActivity?:(active:boolean)=>void;me:Me;path:string;go:(url:string)=>void;plugins:unknown;tabs?:PluginTab[]}){
   const assistant=me.setup?.assistant
   const fr=(assistant?.lang??me.language)!=='en',uiFr=me.language==='fr',admin=me.role==='admin',t=(en:string,frText:string)=>fr?frText:en,L=(s:Text)=>local(s,fr)
   const [data,set]=useState<Catalog>(),[offer,invite]=useState<Offer>(),[run,play]=useState<Run>(),[library,open]=useState(false),[inspect,pick]=useState(false),[query,search]=useState(''),[error,fail]=useState(''),[filter,show]=useState('all')
@@ -234,6 +234,7 @@ export function Tours({me,path,go,plugins,tabs}:{me:Me;path:string;go:(url:strin
     }
   },[inspect,data,fr,admin,close])
   const active=busy.current
+  useLayoutEffect(() => { onActivity?.(active) }, [active, onActivity])
   useEffect(()=>{
     if(!active)return
     focus.current=document.activeElement as HTMLElement

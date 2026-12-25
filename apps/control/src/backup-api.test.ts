@@ -1,11 +1,9 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Db, User } from "@open-bot/db"
 import { handleAdminViking } from "./admin-viking"
 import {
-  BACKUP_CONFIG_KEY,
   BACKUP_NEXT_RUN_KEY,
   BACKUP_STATUS_KEY,
   backupRoot,
@@ -48,6 +46,7 @@ function makeFakeDb(users: User[]) {
         settings.set(k, v)
       },
       userById: (id: string) => byId.get(id) ?? null,
+      assertLocalBackup() {},
       desktopUserIds: () => users.map((u) => u.id),
     } as unknown as Db,
   }
@@ -87,7 +86,7 @@ function req(
 
 const createdBackupIds: string[] = []
 
-function writeFixtureBackup(id: string, admin: User, alice: User, bob: User) {
+function writeFixtureBackup(id: string, alice: User, bob: User) {
   const dir = join(backupRoot(), id)
   mkdirSync(join(dir, "users", names(alice.id).key), { recursive: true })
   mkdirSync(join(dir, "users", names(bob.id).key), { recursive: true })
@@ -409,7 +408,7 @@ describe("backup-api HTTP routes, auth, CSRF, isolation & rate limits", () => {
 
   test("cross-user isolation hides control DB, shared data, global bytes, labels & errors from non-admins", async () => {
     const id = "20261218T010203Z-ab12"
-    writeFixtureBackup(id, admin, alice, bob)
+    writeFixtureBackup(id, alice, bob)
     const { db, settings } = makeFakeDb([admin, alice, bob])
     settings.set(
       BACKUP_STATUS_KEY,
@@ -489,7 +488,7 @@ describe("backup-api HTTP routes, auth, CSRF, isolation & rate limits", () => {
 
   test("control DB restore requires RESTORE confirmation + password and rate-limits failures", async () => {
     const id = "20261218T010204Z-cd34"
-    writeFixtureBackup(id, admin, alice, bob)
+    writeFixtureBackup(id, alice, bob)
     const { db } = makeFakeDb([admin, alice, bob])
     const { hub } = makeHub()
     const approvals = new ResetApprovals()

@@ -1,15 +1,20 @@
+import { isUtf8 } from "node:buffer"
 import {
   FILE_NOT_FOUND_MESSAGE,
   FILEPATH_MAX_LENGTH,
   FILEPATH_PREFIX,
   FILEPATH_REFS_MAX,
 } from "@open-bot/plugin-kit"
+import {
+  WORKSPACE_LIMITS,
+  workspaceBytes,
+  workspaceText,
+} from "./workspace-bytes"
 import { decodeWorkspaceImage } from "./workspace-image"
 import { decodeWorkspaceModel3d } from "./workspace-model3d"
+import { decodeDesktopPath, desktopPath } from "./workspace-path"
 import { decodeWorkspaceVideo } from "./workspace-video"
 
-const HOME = "/home/agent/"
-const MAX_FILE_BYTES = 25 * 1024 * 1024
 const TEXT_MIME = "text/plain; charset=utf-8"
 
 export const FILE_REPLY =
@@ -123,16 +128,6 @@ function extension(name: string): string {
   return base.slice(dot + 1).toLowerCase()
 }
 
-function sensitiveBase(base: string): boolean {
-  const name = base.toLowerCase()
-  if (name === ".env" || name.startsWith(".env.")) return true
-  if (name === "auth.json" || name.endsWith("-auth.json")) return true
-  if (name === ".npmrc" || name === ".netrc" || name === ".pypirc") return true
-  if (/^id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$/.test(name)) return true
-  if (/\.(pem|key|p12|pfx)$/.test(name)) return true
-  return false
-}
-
 function declaredKind(
   path: string,
 ): { mime: string; inline: boolean; textOnly: boolean } | null {
@@ -142,9 +137,15 @@ function declaredKind(
     return { mime: TEXT_MIME, inline: true, textOnly: false }
   if (ext === "svg")
     return { mime: "image/svg+xml", inline: true, textOnly: false }
-  const inline = INLINE_MIME[ext] ?? MAGIC_MIME[ext]
+  const inline = Object.hasOwn(INLINE_MIME, ext)
+    ? INLINE_MIME[ext]
+    : Object.hasOwn(MAGIC_MIME, ext)
+      ? MAGIC_MIME[ext]
+      : null
   if (inline) return { mime: inline, inline: true, textOnly: false }
-  const attachment = ATTACHMENT_MIME[ext]
+  const attachment = Object.hasOwn(ATTACHMENT_MIME, ext)
+    ? ATTACHMENT_MIME[ext]
+    : null
   if (attachment) return { mime: attachment, inline: false, textOnly: false }
   return null
 }
@@ -161,52 +162,12 @@ export function safeDesktopFilePath(raw: string): string | null {
   if (path.startsWith(FILEPATH_PREFIX)) {
     path = path.slice(FILEPATH_PREFIX.length)
   }
-  if (
-    !path ||
-    path.length > FILEPATH_MAX_LENGTH ||
-    path.includes("\0") ||
-    path.includes("\\") ||
-    path.includes("?") ||
-    path.includes("#") ||
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control chars is intentional
-    /[\u0000-\u001f\u007f]/.test(path)
-  ) {
-    return null
-  }
-  if (!path.startsWith(HOME)) return null
-  const rest = path.slice(HOME.length)
-  if (!rest) return null
-  const segments = rest.split("/")
-  if (segments.some((seg) => seg === "" || seg === "." || seg === ".."))
-    return null
-  if (segments.includes(".ssh") || segments.includes(".open-bot")) return null
-  if (segments.includes(".openviking")) return null
-  if (segments[0] === ".config" && segments[1] === "open-bot") return null
-  const base = segments[segments.length - 1] ?? ""
-  if (!base || sensitiveBase(base)) return null
-  return path
+  return path.length <= FILEPATH_MAX_LENGTH ? desktopPath(path) : null
 }
 
 export function agentFilePath(raw: string): string | null {
-  let path = raw.trim()
-  if (!path || path.includes("\0") || path.includes("\\")) return null
-  if (path.startsWith("file://")) {
-    try {
-      const url = new URL(path)
-      if (url.protocol !== "file:") return null
-      if (url.hostname && url.hostname !== "localhost") return null
-      path = decodeURIComponent(url.pathname)
-    } catch {
-      return null
-    }
-  } else {
-    if (path.includes("?") || path.includes("#")) return null
-    try {
-      path = decodeURIComponent(path)
-    } catch {
-      return null
-    }
-  }
+  const path = decodeDesktopPath(raw)
+  if (!path) return null
   const safe = safeDesktopFilePath(path)
   if (!safe || !declaredKind(safe)) return null
   return safe
@@ -240,11 +201,19 @@ export async function verifyDesktopFilesExist(
   const seen = new Set<string>()
   for (const item of rawPaths) {
     if (typeof item !== "string") {
-      return { ok: false, code: "file_not_found", error: FILE_NOT_FOUND_MESSAGE }
+      return {
+        ok: false,
+        code: "file_not_found",
+        error: FILE_NOT_FOUND_MESSAGE,
+      }
     }
     const safe = safeDesktopFilePath(item)
     if (!safe) {
-      return { ok: false, code: "file_not_found", error: FILE_NOT_FOUND_MESSAGE }
+      return {
+        ok: false,
+        code: "file_not_found",
+        error: FILE_NOT_FOUND_MESSAGE,
+      }
     }
     if (!seen.has(safe)) {
       seen.add(safe)
@@ -269,36 +238,14 @@ export async function verifyDesktopFilesExist(
   }
   for (const real of resolved) {
     if (!safeDesktopFilePath(real)) {
-      return { ok: false, code: "file_not_found", error: FILE_NOT_FOUND_MESSAGE }
+      return {
+        ok: false,
+        code: "file_not_found",
+        error: FILE_NOT_FOUND_MESSAGE,
+      }
     }
   }
   return { ok: true, paths: resolved }
-}
-
-function binaryPayload(payload: unknown): Uint8Array | null {
-  if (!payload || typeof payload !== "object") return null
-  const body = payload as {
-    type?: unknown
-    content?: unknown
-    encoding?: unknown
-  }
-  if (body.type !== "binary" || body.encoding !== "base64") return null
-  if (typeof body.content !== "string" || !body.content) return null
-  const content = body.content.replace(/\s/g, "")
-  if (content.length > Math.ceil((MAX_FILE_BYTES * 4) / 3) + 8) return null
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(content)) return null
-  const bytes = new Uint8Array(Buffer.from(content, "base64"))
-  if (bytes.length === 0 || bytes.length > MAX_FILE_BYTES) return null
-  return bytes
-}
-
-function textPayload(payload: unknown): Uint8Array | null {
-  if (!payload || typeof payload !== "object") return null
-  const body = payload as { type?: unknown; content?: unknown }
-  if (body.type !== "text" || typeof body.content !== "string") return null
-  const bytes = new TextEncoder().encode(body.content)
-  if (bytes.length === 0 || bytes.length > MAX_FILE_BYTES) return null
-  return bytes
 }
 
 function startsWith(bytes: Uint8Array, magic: number[]): boolean {
@@ -317,27 +264,30 @@ export function decodeWorkspaceFile(
   const ext = extension(safe)
   // Media the specialized decoders already magic-check; reuse them so a
   // renamed secret can never pose as an image, video, or model.
+  const binary = workspaceBytes(payload)
   const media =
-    decodeWorkspaceImage(payload) ??
-    decodeWorkspaceVideo(payload) ??
-    decodeWorkspaceModel3d(payload)
+    decodeWorkspaceImage(binary) ??
+    decodeWorkspaceVideo(binary) ??
+    decodeWorkspaceModel3d(binary)
   if (media) return { ...media, inline: true, name }
-  if (MAGIC_MIME[ext]) return null
-  const text = textPayload(payload)
+  if (Object.hasOwn(MAGIC_MIME, ext)) return null
+  if (binary && binary.byteLength > WORKSPACE_LIMITS.file) return null
+  const text =
+    payload instanceof Uint8Array && binary && (kind.textOnly || ext === "svg")
+      ? isUtf8(binary)
+        ? binary
+        : null
+      : workspaceText(payload)
   if (ext === "svg") {
     if (!text) return null
-    const head = new TextDecoder().decode(text.slice(0, 1024)).trimStart()
+    const head = new TextDecoder().decode(text.subarray(0, 1024)).trimStart()
     if (!/^<\?xml[\s\S]*?<svg|^<svg[\s>]/.test(head)) return null
     return { bytes: text, mime: kind.mime, inline: true, name }
   }
   if (kind.textOnly) {
     return text ? { bytes: text, mime: kind.mime, inline: true, name } : null
   }
-  if (TEXT_EXT.has(ext)) {
-    const bytes = text ?? binaryPayload(payload)
-    return bytes ? { bytes, mime: kind.mime, inline: true, name } : null
-  }
-  const bytes = binaryPayload(payload) ?? text
+  const bytes = binary ?? text
   if (!bytes) return null
   if (ext === "pdf" && !startsWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d]))
     return null

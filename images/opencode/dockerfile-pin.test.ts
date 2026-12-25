@@ -4,6 +4,15 @@ import { join } from "node:path"
 
 const dockerfile = readFileSync(join(import.meta.dir, "Dockerfile"), "utf8")
 
+const sandbox = readFileSync(
+  join(import.meta.dir, "../sandbox/Dockerfile"),
+  "utf8",
+)
+const installer = readFileSync(
+  join(import.meta.dir, "../install-opencode.sh"),
+  "utf8",
+)
+
 // As the shell reads it: line continuations joined.
 const joined = dockerfile.replace(/\\\n\s*/g, " ")
 
@@ -45,23 +54,44 @@ export function expectedSdkScope(version: string): string {
 
 describe("dockerfile opencode pin", () => {
   test("pins an exact version for both architectures", () => {
-    const pin = parseOpencodePin(joined)
+    const pin = parseOpencodePin(installer)
     expect(pin).not.toBeNull()
     expect(pin!.version).toMatch(/^\d+\.\d+\.\d+$/)
     expect(pin!.arches.amd64.sha).toMatch(/^[0-9a-f]{64}$/)
     expect(pin!.arches.arm64.sha).toMatch(/^[0-9a-f]{64}$/)
     expect(pin!.arches.amd64.sha).not.toBe(pin!.arches.arm64.sha)
-    expect(joined).toContain(`sha256sum -c -`)
-    expect(joined).not.toContain("OPEN_BOT_OPENCODE_ALLOW_UNPINNED")
+    expect(installer.indexOf("sha256sum -c -")).toBeGreaterThan(0)
+    expect(installer.indexOf("tar -xzf")).toBeGreaterThan(
+      installer.indexOf("sha256sum -c -"),
+    )
+    expect(installer).toContain(
+      `test "$(opencode --version)" = "${pin!.version}"`,
+    )
+    expect(installer).not.toContain("OPEN_BOT_OPENCODE_ALLOW_UNPINNED")
   })
 
-  test("no unpinned installer remains", () => {
-    expect(joined).not.toContain("https://opencode.ai/install | bash")
-    expect(joined).not.toContain("https://opencode.ai/v2/install | bash")
+  test("both images use the shared installer and the same immutable Bun index", () => {
+    const pin =
+      "FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun-runtime"
+    expect(dockerfile).toContain("FROM bun-runtime AS plugin-dev-build")
+    expect(dockerfile).toContain(
+      "FROM oven/bun@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS react-v1",
+    )
+    for (const image of [dockerfile, sandbox]) {
+      expect(image).toContain(pin)
+      expect(image).toContain(
+        "COPY --from=bun-runtime /usr/local/bin/bun /usr/local/bin/bun",
+      )
+      expect(image).toContain('test "$(bun --version)" = "1.5.0"')
+      expect(image).toContain(
+        "source=images/install-opencode.sh,target=/tmp/install-opencode.sh sh /tmp/install-opencode.sh",
+      )
+      expect(image).not.toMatch(/(?:opencode\.ai|bun\.sh)\/(?:v2\/)?install/)
+    }
   })
 
   test("the SDK package follows the pinned major", () => {
-    const pin = parseOpencodePin(joined)
+    const pin = parseOpencodePin(installer)
     expect(pin).not.toBeNull()
     const scope = sdkPluginScope(joined)
     expect(scope).toBe(expectedSdkScope(pin!.version))
@@ -99,7 +129,7 @@ RUN version="$(opencode --version)" && test -n "$version" \\
   })
 
   test("arm64 case arm carries the arm64 package", () => {
-    expect(joined).toContain("arm64) oc_pkg=opencode-linux-arm64;")
-    expect(joined).toContain("amd64) oc_pkg=opencode-linux-x64;")
+    expect(installer).toContain("arm64) oc_pkg=opencode-linux-arm64;")
+    expect(installer).toContain("amd64) oc_pkg=opencode-linux-x64;")
   })
 })

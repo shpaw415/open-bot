@@ -59,6 +59,8 @@ import {
   parsePersonaScope,
   personaScopeKey,
   routeCliModel,
+  REVIEW_PREFIX,
+  routeReviewModel,
   scopeMcpServers,
   skillRefusal,
   TITLE_SYSTEM_PREFIX,
@@ -66,6 +68,7 @@ import {
   threadUsage,
   usageChunk,
 } from "./providers"
+import { ReviewReplayError, reviewStep } from "./review"
 import {
   SessionAuthError,
   type SessionBlock,
@@ -1359,10 +1362,14 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       )
     }
     const modelId = typeof body.model === "string" ? body.model : ""
-    const route = routeCliModel(modelId, {
+    const discovered = {
       ...rememberedCliModels(home),
       ...rememberedHarnessModels(home),
-    })
+    }
+    const review = modelId.startsWith(REVIEW_PREFIX)
+    const route = review
+      ? routeReviewModel(modelId, discovered)
+      : routeCliModel(modelId, discovered)
     if (!route) {
       return Response.json(
         {
@@ -1398,7 +1405,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       })
 
     // A thread's title: answered here, no harness is started for it.
-    const title = titleFor(body)
+    const title = !review && titleFor(body)
     if (title) {
       finish(true, undefined, { title: true })
       if (!stream)
@@ -1420,6 +1427,11 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     }
 
     if (!stream) {
+      if (review)
+        return Response.json(
+          { error: { message: "Reviews require an OpenCode stream" } },
+          { status: 400 },
+        )
       const trace: Record<string, unknown> = {}
       let reasoning = ""
       try {
@@ -1502,6 +1514,40 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       let sentRole = false
       const trace: Record<string, unknown> = {}
       try {
+        if (review) {
+          trace.review = true
+          const delta = await reviewStep(
+            route,
+            body,
+            env,
+            AbortSignal.any([req.signal, AbortSignal.timeout(10 * 60_000)]),
+          ).catch((error) => {
+            if (error instanceof ReviewReplayError) throw error
+            // CLI errors can include the review prompt, source and credentials.
+            throw new Error(
+              `${route.provider.label} isolated review failed. Check sign-in and update the desktop image before resuming.`,
+            )
+          })
+          send(completionChunk(id, modelId, { role: "assistant" }))
+          send(completionChunk(id, modelId, delta))
+          send(
+            completionChunk(
+              id,
+              modelId,
+              {},
+              "tool_calls" in delta ? "tool_calls" : "stop",
+            ),
+          )
+          // Estimate the original OpenCode transcript for diagnostics.
+          // Sending that size as an optional usage frame triggers
+          // automatic compaction during reads or even after the verdict.
+          trace.reviewUsageEstimate = threadUsage(
+            body.messages,
+            JSON.stringify(delta),
+          )
+          finish(true, undefined, trace)
+          return
+        }
         const outcome = await runCli(
           route,
           body,

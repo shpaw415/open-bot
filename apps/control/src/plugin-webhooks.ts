@@ -5,7 +5,6 @@ import { readBoundedBytes } from "./body-limit"
 import { wakeDesktop } from "./desktop-wake"
 import { endpoint, pluginSetupDone, pluginSetupInFlight } from "./docker"
 import { HttpError, RetryableError } from "./http-error"
-import { THREAD_HEADERS } from "./plugin-frame-bridge"
 import {
   applyPublicHooksCachePolicy,
   stripDirectPageHeaders,
@@ -59,10 +58,6 @@ export type ParsedWebhookPath =
   | { kind: "user"; userId: string; pluginId: string; rest: string }
   | { kind: "legacy"; pluginId: string; rest: string }
 
-function sanitizeRest(raw: string | undefined): string | null {
-  return sanitizePluginRest(raw)
-}
-
 export function parseWebhookPath(pathname: string): ParsedWebhookPath | null {
   // User-scoped canonical form: /hooks/<userId>/<pluginId>/<path>. Claimed
   // only when the first segment looks like a user id; anything else falls
@@ -71,7 +66,7 @@ export function parseWebhookPath(pathname: string): ParsedWebhookPath | null {
   if (scoped?.[1] && scoped[2] && USER_ID_PATTERN.test(scoped[1])) {
     const pluginId = scoped[2]
     if (!PLUGIN_ID_PATTERN.test(pluginId)) return null
-    const rest = sanitizeRest(scoped[3])
+    const rest = sanitizePluginRest(scoped[3])
     if (rest === null) return null
     return { kind: "user", userId: scoped[1], pluginId, rest }
   }
@@ -80,7 +75,7 @@ export function parseWebhookPath(pathname: string): ParsedWebhookPath | null {
   if (!legacy?.[1]) return null
   const pluginId = legacy[1]
   if (!PLUGIN_ID_PATTERN.test(pluginId)) return null
-  const rest = sanitizeRest(legacy[2])
+  const rest = sanitizePluginRest(legacy[2])
   if (rest === null) return null
   return { kind: "legacy", pluginId, rest }
 }
@@ -183,6 +178,22 @@ export function resolveUserWebhookTarget(
 }
 
 const hits = new Map<string, number[]>()
+let sweep: ReturnType<typeof setTimeout> | undefined
+
+// One timer for all active installs. Also forget one-off callers that
+// never visit again, without a scan on the request path.
+function scheduleSweep() {
+  if (sweep || !hits.size) return
+  sweep = setTimeout(() => {
+    sweep = undefined
+    const cutoff = Date.now() - WEBHOOK_WINDOW_MS
+    for (const [key, timestamps] of hits) {
+      if ((timestamps.at(-1) ?? 0) <= cutoff) hits.delete(key)
+    }
+    scheduleSweep()
+  }, WEBHOOK_WINDOW_MS)
+  sweep.unref()
+}
 
 export function webhookRetryAfter(userId: string, pluginId: string) {
   const key = `${userId}\0${pluginId}`
@@ -199,10 +210,13 @@ export function webhookRetryAfter(userId: string, pluginId: string) {
   }
   recent.push(now)
   hits.set(key, recent)
+  scheduleSweep()
   return 0
 }
 
 export function clearWebhookState() {
+  clearTimeout(sweep)
+  sweep = undefined
   hits.clear()
 }
 
@@ -212,32 +226,50 @@ export function webhookHeaders(headers: Headers, token: string) {
   out.delete("accept-encoding")
   out.delete("cookie")
   out.delete("authorization")
-  out.delete(SECRET_HEADER)
-  out.delete("x-open-bot-middleware")
-  // The owner token, tab context, and dashboard language are proxy-owned:
-  // an external /hooks caller must never smuggle or forge any x-open-bot-*
-  // platform header.
-  out.delete("x-open-bot-owner-token")
-  out.delete("x-open-bot-context")
-  out.delete("x-open-bot-language")
-  // Which conversation a dashboard frame is for is the frame's statement
-  // alone: an external caller must never be able to pose as one.
-  for (const name of THREAD_HEADERS) out.delete(name)
+  // Only control supplies platform context, credentials and permissions.
+  // A caller cannot supply a newer platform header an older proxy overlooked.
+  for (const name of headers.keys()) {
+    if (name.startsWith("x-open-bot-")) out.delete(name)
+  }
   out.set("x-open-bot-page-token", token)
   return out
 }
 
+function checkCaller(req: Request) {
+  if (req.signal.aborted)
+    throw new HttpError(499, "webhook request cancelled", "webhook_cancelled")
+}
+
 async function readWebhookBody(req: Request) {
   if (req.method === "GET" || req.method === "HEAD") return undefined
-  const bytes = await readBoundedBytes(
-    req,
-    WEBHOOK_BODY_MAX_BYTES,
-    "webhook_body",
-    "webhook body too large",
-  )
-  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-    ? (bytes.buffer as ArrayBuffer)
-    : bytes.slice().buffer
+  try {
+    const bytes = await readBoundedBytes(
+      req,
+      WEBHOOK_BODY_MAX_BYTES,
+      "webhook_body",
+      "webhook body too large",
+      req.signal,
+    )
+    return bytes.buffer instanceof ArrayBuffer
+      ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      : new Uint8Array(bytes)
+  } catch (error) {
+    checkCaller(req)
+    throw error
+  }
+}
+
+function webhookQuery(url: URL, row: InstalledPlugin) {
+  const query = new URLSearchParams(url.searchParams)
+  query.delete(ASYNC_PARAM)
+  if (row.webhookToken) query.delete("secret")
+  return query.toString()
+}
+
+function discardReply(response: Response) {
+  // No consumer will read this response. Release even a long-lived SSE
+  // connection without waiting for a remote peer to finish its cleanup.
+  void response.body?.cancel().catch(() => {})
 }
 
 type PageServerState = NonNullable<ReturnType<typeof pageStateFor>>
@@ -250,14 +282,9 @@ export async function forwardToPlugin(
   state: Pick<PageServerState, "port" | "token">,
   body: BodyInit | undefined,
   base: string,
+  detached = false,
 ): Promise<Response> {
-  const query = new URLSearchParams(url.searchParams)
-  query.delete(ASYNC_PARAM)
-  // On secured installs the platform consumed ?secret= as the webhook
-  // credential — never forward it upstream, where it would land in the
-  // plugin's own logs.
-  if (row.webhookToken) query.delete("secret")
-  const dest = pluginUpstreamUrl(base, parsed.rest, query.toString())
+  const dest = pluginUpstreamUrl(base, parsed.rest, webhookQuery(url, row))
   // The deadline covers reaching the plugin (headers), not the body —
   // long-lived responses (SSE, downloads) keep streaming after that.
   const controller = new AbortController()
@@ -272,9 +299,12 @@ export async function forwardToPlugin(
       headers: webhookHeaders(req.headers, state.token),
       body,
       redirect: "manual",
-      signal: controller.signal,
+      signal: detached
+        ? controller.signal
+        : AbortSignal.any([controller.signal, req.signal]),
     })
   } catch (error) {
+    if (!detached) checkCaller(req)
     const name = error instanceof Error ? error.name : ""
     if (name === "TimeoutError" || name === "AbortError") {
       throw new HttpError(
@@ -339,6 +369,7 @@ export async function handlePluginWebhook(
   const parsed = parseWebhookPath(url.pathname)
   if (!parsed)
     return new Response("not found", { status: 404, headers: NEVER_STORED })
+  checkCaller(req)
   const secret = webhookSecret(req, url)
   const deprecate = (res: Response) =>
     secretCameFromQuery(req, url) ? withSecretDeprecation(res) : res
@@ -387,13 +418,18 @@ export async function handlePluginWebhook(
       },
     )
   }
+  if (Number(req.headers.get("content-length")) > WEBHOOK_BODY_MAX_BYTES)
+    throw new HttpError(413, "webhook body too large", "webhook_body")
   assertPageNotUpdating(userId, pluginId)
   if (!(await wakeDesktop(db, userId))) return missing()
+  checkCaller(req)
   await waitForSetup(userId)
+  checkCaller(req)
   const row = authorized(resolve())
   if (!row) return missing()
   assertPageNotUpdating(userId, pluginId)
   const port = await ensurePluginPageServer(userId, row)
+  checkCaller(req)
   const state = pageStateFor(userId, pluginId)
   if (!state || state.port !== port) throw starting()
 
@@ -401,52 +437,53 @@ export async function handlePluginWebhook(
   // and access again, then hand off exactly once for HTTP, async or WS.
   const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket"
   const body = upgrade ? undefined : await readWebhookBody(req)
+  checkCaller(req)
   const base = await endpoint(userId, "opencode", port)
+  checkCaller(req)
   const current = authorized(resolve())
   if (!current) return missing()
   assertPageNotUpdating(userId, pluginId)
   if (
     pluginSetupInFlight(userId) ||
     pageStateFor(userId, pluginId) !== state ||
+    state.revision !== row.frameRevision ||
+    current.frameRevision !== row.frameRevision ||
     current.version !== row.version
   )
     throw starting()
+  // The approved route belongs to a particular revision. Keep just its
+  // identity for the socket lifetime, not the parsed manifest or readme.
+  const { id, frameRevision, webhookToken } = current
+  const isAlive = () =>
+    pageStateFor(userId, pluginId) === state &&
+    db.publicWebhookActive(userId, pluginId, id, frameRevision, webhookToken)
   touchPluginPageActivity(userId, pluginId)
   if (upgrade) {
-    if (!canAcceptPluginPageSocket(row.userId, row.pluginId, "public")) {
+    if (!canAcceptPluginPageSocket(userId, pluginId, "public")) {
       return new Response("too many websockets", {
         status: 429,
         headers: NEVER_STORED,
       })
     }
-    const query = new URLSearchParams(url.searchParams)
-    query.delete(ASYNC_PARAM)
-    if (row.webhookToken) query.delete("secret")
-    const expectedToken = state.token
     let reg: RegisteredPluginPageSocket | null = null
-    const isAlive = () => {
-      const owner = db.userById(row.userId)
-      if (!owner || owner.disabled) return false
-      const current = pageStateFor(row.userId, row.pluginId)
-      return current === state
-    }
     const ok = server.upgrade(req, {
       data: {
         kind: "proxy",
         target: pluginUpstreamUrl(
           base.replace(/^http/, "ws"),
           parsed.rest,
-          query.toString(),
+          webhookQuery(url, row),
         ).toString(),
         // Public /hooks carries ONLY the page token — never the owner token,
         // thread headers, or webhook secret.
         upstreamHeaders: {
-          "x-open-bot-page-token": expectedToken,
+          "x-open-bot-page-token": state.token,
         },
         upstream: null,
         queue: [],
         onOpen: (close) => {
-          reg = registerPluginPageSocket(row.userId, row.pluginId, close, {
+          if (!isAlive()) return false
+          reg = registerPluginPageSocket(userId, pluginId, close, {
             surface: "public",
             isAlive,
           })
@@ -455,7 +492,7 @@ export async function handlePluginWebhook(
         onActivity: () => {
           if (!isAlive()) return false
           reg?.touch()
-          touchPluginPageActivity(row.userId, row.pluginId)
+          touchPluginPageActivity(userId, pluginId)
           return true
         },
         onClose: () => {
@@ -469,7 +506,9 @@ export async function handlePluginWebhook(
       : new Response("upgrade failed", { status: 400, headers: NEVER_STORED })
   }
   if (url.searchParams.get(ASYNC_PARAM) === "1") {
-    void forwardToPlugin(req, url, row, parsed, state, body, base).catch(
+    // Once accepted, the POST outlives its caller. Never replay it.
+    void forwardToPlugin(req, url, row, parsed, state, body, base, true).then(
+      discardReply,
       () => {},
     )
     return deprecate(
@@ -479,7 +518,20 @@ export async function handlePluginWebhook(
       ),
     )
   }
-  return deprecate(
-    await forwardToPlugin(req, url, row, parsed, state, body, base),
+  const response = await forwardToPlugin(
+    req,
+    url,
+    row,
+    parsed,
+    state,
+    body,
+    base,
   )
+  // A dispatched POST may have committed already. Never return a retry hint
+  // or expose the delayed response after a revocation.
+  if (req.signal.aborted || !isAlive()) {
+    discardReply(response)
+    return missing()
+  }
+  return deprecate(response)
 }

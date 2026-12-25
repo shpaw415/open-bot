@@ -387,3 +387,70 @@ test("help-mode sends only session, title and en|fr lang and rejects extra flags
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("website operations recover a lost receipt by ID without another submission", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-ask-"))
+  const base = ["website", "--session", "ses_a"]
+  try {
+    for (const reply of [
+      { exit: 28 },
+      { status: 502, body: "private gateway error" },
+      { status: 200, body: "partial reply" },
+    ]) {
+      fakeCurl(home, reply)
+      const lost = await run(home, [
+        ...base,
+        "--origin",
+        "https://shop.example.org",
+      ])
+      expect(lost.code).toBe(3)
+      expect(lost.stdout + lost.stderr).not.toMatch(
+        /gateway error|partial reply/,
+      )
+      const sent = await Bun.file(join(home, "curl.body")).json()
+      expect(sent).toMatchObject({ kind: "website", mode: "auto", version: 2 })
+      expect(JSON.parse(lost.stdout)).toMatchObject({
+        state: "unknown",
+        operation: sent.operation,
+      })
+      fakeCurl(home, { status: 200, body: '{"waiting":true,"question":"q1"}' })
+      const recovered = await run(home, [
+        ...base,
+        "--mode",
+        "status",
+        "--operation",
+        sent.operation,
+      ])
+      expect(JSON.parse(recovered.stdout).question).toBe("q1")
+      expect(await Bun.file(join(home, "curl.body")).json()).toEqual({
+        kind: "website",
+        version: 2,
+        session: "ses_a",
+        mode: "status",
+        operation: sent.operation,
+      })
+    }
+    const id = crypto.randomUUID()
+    expect(
+      (
+        await run(home, [
+          ...base,
+          "--mode",
+          "request",
+          "--discovery",
+          id,
+          "--revision",
+          id,
+          "--identifier",
+          id,
+          "--password",
+          "not-a-handle",
+          "--submit",
+          id,
+        ])
+      ).code,
+    ).toBe(2)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

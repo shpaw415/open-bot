@@ -151,6 +151,7 @@ type MarketDetailResponse = {
     setup?: { commands?: string[] }
     permissions?: {
       voice?: boolean
+      dashboardActions?: string[]
       uiControl?: false | "read" | "act"
       messages?: { read?: boolean }
       notifications?: boolean
@@ -166,6 +167,7 @@ type MarketDetailResponse = {
       themes?: unknown[]
       actions?: unknown[]
       commands?: unknown[]
+      nativeCommands?: unknown[]
     }
   }
   security?: {
@@ -1395,7 +1397,7 @@ export function CatalogPagination({
   )
 }
 
-function summarizeCapabilities(
+export function summarizeCapabilities(
   manifest: MarketDetailResponse["manifest"],
   fr: boolean,
 ): string[] {
@@ -1439,6 +1441,16 @@ function summarizeCapabilities(
     manifest.setup.commands.length > 0
   )
     caps.push(labels.setup)
+  const nativeCount = manifest.dashboard?.nativeCommands
+  if (Array.isArray(nativeCount) && nativeCount.length)
+    caps.push(fr ? `${nativeCount.length} commande(s) native(s)` : `${nativeCount.length} native command(s)`)
+  const actions = manifest.permissions?.dashboardActions
+  if (Array.isArray(actions) && actions.length) {
+    caps.push((fr ? "Actions à autoriser • " : "Reviewed actions • ") + actions.filter(a => typeof a === "string").join(", "))
+    if (actions.some(a => ["chat.dictate", "chat.readMessage", "chat.autoRead"].includes(a)))
+      caps.push(fr ? "Le fournisseur vocal reçoit les enregistrements ou les réponses. Des frais peuvent s’appliquer."
+        : "The speech provider receives recordings or reply text. Charges may apply.")
+  }
   if (manifest.permissions?.voice) caps.push(labels.voice)
   if (manifest.permissions?.uiControl) caps.push(labels.uiControl)
   if (manifest.permissions?.messages?.read) caps.push(labels.messages)

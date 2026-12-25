@@ -12,6 +12,7 @@ import { councilMembersHash, recordDelegation } from "./delegations"
 import * as desktopWake from "./desktop-wake"
 import * as docker from "./docker"
 import type { EventHub } from "./events"
+import * as middleware from "./message-middleware"
 import * as promptSend from "./prompt-send"
 import { resumeThread } from "./thread-questions"
 import {
@@ -19,7 +20,6 @@ import {
   flushThreadQueue,
   flushThreadQueuesForUser,
   handleThreadQueue,
-  isTailDuplicate,
   LATE_WAKE_MS,
   parseQueueSubmission,
   queuedPromptParts,
@@ -65,16 +65,6 @@ describe("parseQueueSubmission", () => {
       "error" in
         parseQueueSubmission({ text: "x", files: Array(6).fill(file) }),
     ).toBe(true)
-  })
-})
-
-describe("isTailDuplicate", () => {
-  test("matches the old client rule: same tail text with no files either side", () => {
-    const items = [{ text: "go", files: [] }]
-    expect(isTailDuplicate(items, { text: " go ", files: [] })).toBe(true)
-    expect(isTailDuplicate(items, { text: "go", files: [{}, {}] })).toBe(false)
-    expect(isTailDuplicate([], { text: "go", files: [] })).toBe(false)
-    expect(isTailDuplicate(items, { text: "other", files: [] })).toBe(false)
   })
 })
 
@@ -130,6 +120,49 @@ describe("queueFlushAllowed", () => {
 })
 
 describe("handleThreadQueue", () => {
+  test("admission checks the user tail without reading older attachments or counting wakes", async () => {
+    const db = openDatabase(":memory:")
+    const user = { id: "author" } as User
+    const hub = { emit() {} } as unknown as EventHub
+    const url = new URL("http://test/api/thread-queue/s")
+    const post = (text: string, files: unknown[] = []) =>
+      handleThreadQueue(
+        new Request(url, {
+          method: "POST",
+          body: JSON.stringify({ text, files }),
+        }),
+        url,
+        db,
+        user,
+        hub,
+      )
+    const all = spyOn(db, "threadQueue")
+    try {
+      const file = { name: "a.txt", mime: "text/plain", url: "data:,abc" }
+      expect((await post("go"))?.status).toBe(201)
+      expect((await post("go", [file]))?.status).toBe(201)
+      const single = spyOn(db, "threadQueueItem")
+      expect((await post("go"))?.status).toBe(201)
+      expect(single).not.toHaveBeenCalled()
+      for (let i = 3; i < 10; i++)
+        expect((await post(String(i)))?.status).toBe(201)
+      db.enqueueThreadMessage({
+        userId: user.id,
+        sessionId: "s",
+        id: "wake",
+        text: "notice",
+        meta: '{"kind":"notice"}',
+        files: "[]",
+        createdAt: 1,
+      })
+      expect((await post(" 9 "))?.status).toBe(200)
+      expect((await post("notice"))?.status).toBe(409)
+      expect(all).not.toHaveBeenCalled()
+    } finally {
+      db.close()
+    }
+  })
+
   test("persists, dedupes, edits, promotes and deletes against a real Db", async () => {
     const db = openDatabase(
       join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),
@@ -459,15 +492,18 @@ describe("Send Now", () => {
       for (const spy of [phase, endpoint, wake, send]) spy.mockRestore()
       db.close()
     }
-    const daemon = { busy: false, aborts: 0 }
+    const daemon = {
+      busy: false,
+      aborts: 0,
+      history: [{ info: { role: "assistant", finish: "stop" } }] as unknown,
+    }
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.endsWith("/status"))
         return Response.json(daemon.busy ? { s: { type: "busy" } } : {})
       if (url.endsWith("/abort")) daemon.aborts++
-      if (url.includes("/message"))
-        return Response.json([{ info: { role: "assistant", finish: "stop" } }])
-      return Response.json({ id: "s" })
+      if (url.includes("/message")) return Response.json(daemon.history)
+      return Response.json({ id: "s", title: "Chat" })
     }) as typeof fetch
     async function now() {
       const url = new URL("http://test/api/thread-queue/s/selected/send-now")
@@ -481,6 +517,248 @@ describe("Send Now", () => {
       return response?.json()
     }
     return { db, hub, wake, send, phase, daemon, now }
+  }
+
+  test("draining a busy session never loads a queued attachment", async () => {
+    const { db, hub, daemon, phase } = fixture()
+    phase.mockResolvedValue("running")
+    daemon.busy = true
+    const all = spyOn(db, "threadQueue")
+    const item = spyOn(db, "threadQueueItem")
+    const sessions = spyOn(db, "threadQueueSessions")
+    const results: Promise<boolean>[] = []
+    drainThreadQueues(db, hub, (...args) => {
+      const run = flushThreadQueue(...args)
+      results.push(run)
+      return run
+    })
+    expect(await Promise.all(results)).toEqual([false])
+    expect(sessions).not.toHaveBeenCalled()
+    expect(all).not.toHaveBeenCalled()
+    expect(item).not.toHaveBeenCalled()
+  })
+
+  test("promotion and removal need no extra copy of the selected files", async () => {
+    const { db, hub, now, wake } = fixture()
+    wake.mockResolvedValue(false)
+    const read = spyOn(db, "threadQueueItem")
+    expect(await now()).toMatchObject({ sent: false, deferred: true })
+    // The send captures the selected version once before trying to wake.
+    expect(read).toHaveBeenCalledTimes(1)
+    const url = new URL("http://test/api/thread-queue/s/selected")
+    const removed = await handleThreadQueue(
+      new Request(url, { method: "DELETE" }),
+      url,
+      db,
+      db.userById("wake") as User,
+      hub,
+    )
+    expect(removed?.status).toBe(200)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  for (const status of [204, 404, null]) {
+    test(`an edit during dispatch survives the old ${status ?? "lost"} response`, async () => {
+      const { db, hub, send, now, daemon } = fixture()
+      const url = new URL("http://test/api/thread-queue/s/selected")
+      const files = [
+        { id: "new", name: "test", mime: "text/plain", url: "data:,new" },
+      ]
+      send.mockImplementationOnce(async (...args) => {
+        expect(args[6]?.()).toBe(true)
+        // A PATCH lands after the POST leaves control, before its result.
+        const response = await handleThreadQueue(
+          new Request(url, {
+            method: "PATCH",
+            body: JSON.stringify({ text: "selected", files }),
+          }),
+          url,
+          db,
+          db.userById("wake") as User,
+          hub,
+        )
+        expect(response?.status).toBe(200)
+        args[7]?.onStatus?.(status)
+        return status === 204
+      })
+      await now()
+      expect(db.threadQueueItem("wake", "selected")?.files).toBe(
+        JSON.stringify(files),
+      )
+      // Seeing the previous version in history must not retire the edit.
+      daemon.history = [
+        { info: { role: "user" }, parts: [{ type: "text", text: "selected" }] },
+      ]
+      await flushThreadQueue(db, hub, "wake", "s")
+      expect(send).toHaveBeenCalledTimes(2)
+      expect(send.mock.calls[1]?.[5].parts).toEqual(
+        queuedPromptParts("selected", files),
+      )
+      expect(db.threadQueueHeadId("wake", "s")).toBe("other")
+    })
+  }
+
+  test("an unknown send waits for readable history before reconciliation", async () => {
+    const { db, hub, send, now, daemon } = fixture()
+    send.mockImplementationOnce(async (...args) => {
+      args[7]?.onStatus?.(null)
+      return false
+    })
+    await now()
+    for (const history of [
+      null,
+      [{}],
+      [{ info: { role: "user" } }],
+      [{ info: { role: "user" }, parts: [{}] }],
+      [
+        {
+          info: { id: "msg_new", role: "user" },
+          parts: [{ type: "text", text: "selected" }],
+        },
+      ],
+      ...[null, {}, "", " ".repeat(300)].map((id) => [
+        {
+          info: { id, role: "user", time: { created: Date.now() } },
+          parts: [{ type: "text", text: "selected" }],
+        },
+      ]),
+    ]) {
+      daemon.history = history
+      expect(await flushThreadQueue(db, hub, "wake", "s")).toBe(false)
+      expect(send).toHaveBeenCalledTimes(1)
+    }
+    daemon.history = [
+      {
+        info: { id: "msg_new", role: "user", time: { created: Date.now() } },
+        parts: [{ type: "text", text: "selected" }],
+      },
+    ]
+    expect(await flushThreadQueue(db, hub, "wake", "s")).toBe(true)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(db.threadQueueHeadId("wake", "s")).toBe("other")
+  })
+
+  test("an identical message in the pre-send history cannot acknowledge a retry", async () => {
+    const { db, hub, send, now, daemon } = fixture()
+    daemon.history = [
+      {
+        info: {
+          id: "msg_previous",
+          role: "user",
+          time: { created: Date.now() - 100 },
+        },
+        parts: [{ type: "text", text: "selected" }],
+      },
+    ]
+    send.mockImplementationOnce(async (...args) => {
+      args[7]?.onStatus?.(null)
+      return false
+    })
+    await now()
+    await flushThreadQueue(db, hub, "wake", "s")
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  for (const change of ["disable", "edit"]) {
+    test(`a late ${change} cancels the interrupt after releasing the send lock`, async () => {
+      const { db, hub, phase, daemon } = fixture()
+      phase.mockResolvedValue("running")
+      daemon.busy = true
+      db.promoteThreadQueueItem("wake", "selected")
+      const read = db.threadQueueItem.bind(db)
+      let reads = 0
+      db.threadQueueItem = (...args) => {
+        const item = read(...args)
+        // First capture the user's selection, then read the head in the lock.
+        if (++reads === 2)
+          queueMicrotask(() => {
+            if (change === "disable") db.setDisabled("wake", true)
+            else
+              db.updateThreadQueueItem("wake", "selected", {
+                text: "edited",
+                files: "[]",
+              })
+          })
+        return item
+      }
+      await flushThreadQueue(db, hub, "wake", "s", {
+        force: true,
+        sendNowId: "selected",
+      })
+      if (change === "disable") expect(db.userById("wake")?.disabled).toBe(true)
+      else expect(read("wake", "selected")?.text).toBe("edited")
+      expect(daemon.aborts).toBe(0)
+    })
+  }
+
+  for (const sameUpload of [true, false]) {
+    test(`a lost response checks the exact joined path (same upload: ${sameUpload})`, async () => {
+      const { db, hub, send, now, daemon } = fixture()
+      db.updateThreadQueueItem("wake", "selected", {
+        text: "caption",
+        files: JSON.stringify([
+          { name: "a.txt", mime: "text/plain", url: "data:,abc" },
+        ]),
+      })
+      const posted =
+        "caption\n\nJoined file: /home/agent/workspace/uploads/abcd1234-a.txt"
+      send.mockImplementationOnce(async (...args) => {
+        args[7]?.onStatus?.(null, posted)
+        return false
+      })
+      await now()
+      const text = sameUpload ? posted : posted.replace("abcd1234", "abcd5678")
+      daemon.history = [
+        {
+          info: { id: "msg_new", role: "user", time: { created: Date.now() } },
+          parts: [{ type: "text", text }],
+        },
+      ]
+      expect(await flushThreadQueue(db, hub, "wake", "s")).toBe(true)
+      expect(send).toHaveBeenCalledTimes(sameUpload ? 1 : 2)
+      expect(db.threadQueueHeadId("wake", "s")).toBe("other")
+    })
+  }
+
+  for (const change of ["disabled", "replaced", "unchanged"]) {
+    test(`the final permit and message observer respect a ${change} desktop`, async () => {
+      const { db, now, send } = fixture()
+      const enabled = spyOn(middleware, "middlewareEnabled").mockReturnValue(
+        true,
+      )
+      const observe = spyOn(middleware, "observeMessage").mockResolvedValue(
+        undefined,
+      )
+      try {
+        send.mockImplementationOnce(async (...args) => {
+          const permit = args[6]
+          if (!permit) throw new Error("missing dispatch permit")
+          expect(permit()).toBe(true)
+          if (change === "disabled") db.setDisabled("wake", true)
+          if (change === "replaced")
+            db.desktop = () =>
+              ({ opencodePassword: "new" }) as ReturnType<Db["desktop"]>
+          const allowed = permit()
+          if (allowed) args[7]?.onStatus?.(204)
+          return allowed
+        })
+        const sent = change === "unchanged"
+        expect(await now()).toMatchObject({ sent, deferred: !sent })
+        expect(send).toHaveBeenCalledTimes(1)
+        if (sent)
+          expect(observe).toHaveBeenCalledWith(
+            db,
+            "wake",
+            "s",
+            "message.afterSend",
+            "selected",
+          )
+        else expect(observe).not.toHaveBeenCalled()
+      } finally {
+        enabled.mockRestore()
+        observe.mockRestore()
+      }
+    })
   }
 
   test("only an explicit send wakes; the ready drain cannot double-send", async () => {

@@ -968,3 +968,13 @@ test("PluginTrustRequests recovers pending agent trust request and lets human co
     globalThis.fetch = originalFetch
   }
 })
+
+test("the catalog discloses native controls and speech costs in both languages", async () => {
+  const {summarizeCapabilities} = await import("./plugin-catalog")
+  for (const fr of [true,false]) {
+    const text = summarizeCapabilities({permissions:{dashboardActions:["open.chat","chat.readMessage"]},
+      dashboard:{nativeCommands:[{}]}},fr).join(" ")
+    for (const label of ["open.chat","chat.readMessage",fr?"1 commande":"1 native",fr?"frais":"Charges"])
+      expect(text).toContain(label)
+  }
+})

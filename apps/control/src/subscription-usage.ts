@@ -3,7 +3,9 @@
 // collection (never wakes a sleeping desktop).
 
 import type { Db } from "@open-bot/db"
+import { readBoundedJson } from "./body-limit"
 import {
+  buildWindow,
   parseCodexRateLimitHeaders,
   parseWhamUsagePayload,
   RATE_LIMIT_BACKOFF_BASE_MS,
@@ -15,9 +17,11 @@ import {
 } from "./cli-bridge/subscription-usage"
 import { desktopPhase, fetchDesktopSubscriptionUsage } from "./docker"
 import type { EventHub } from "./events"
+import { backgroundInventory, monitorInterval } from "./maintenance"
 import {
   getFreshOpenAiAccess,
   openaiOauthBrokerActive,
+  teamOpenAiGrant,
 } from "./openai-oauth-broker"
 
 export const LOW_REMAINING_THRESHOLD = 5
@@ -79,11 +83,83 @@ function writeJsonSetting(db: Db, key: string, value: unknown): void {
   db.setSetting(key, JSON.stringify(value))
 }
 
-function mergeWindow(
-  next: SubscriptionWindow | null,
-  prev: SubscriptionWindow | null,
-): SubscriptionWindow | null {
-  return next ?? prev ?? null
+function usageWindow(raw: unknown): SubscriptionWindow | null {
+  if (
+    !isObject(raw) ||
+    typeof raw.usedPercent !== "number" ||
+    !Number.isFinite(raw.usedPercent)
+  )
+    return null
+  const status = raw.status
+  return buildWindow({
+    usedPercent: raw.usedPercent,
+    resetsAt: typeof raw.resetsAt === "number" ? raw.resetsAt : null,
+    windowMinutes:
+      typeof raw.windowMinutes === "number" &&
+      Number.isFinite(raw.windowMinutes)
+        ? raw.windowMinutes
+        : null,
+    status:
+      status === "allowed" || status === "warning" || status === "rejected"
+        ? status
+        : null,
+  })
+}
+
+// Desktop cache data is supplied by a separate process. Project its counters
+// before storing, returning or broadcasting anything, including legacy rows.
+function usageSnapshot(
+  raw: unknown,
+  scope: SubscriptionUsageSnapshot["scope"],
+  now: number,
+): SubscriptionUsageSnapshot | null {
+  if (
+    !isObject(raw) ||
+    typeof raw.provider !== "string" ||
+    !Object.hasOwn(SUBSCRIPTION_PROVIDER_LABELS, raw.provider) ||
+    typeof raw.observedAt !== "number" ||
+    !Number.isSafeInteger(raw.observedAt) ||
+    raw.observedAt < 0 ||
+    raw.observedAt > now + STALE_AFTER_MS ||
+    (raw.source !== "poll" && raw.source !== "passive")
+  )
+    return null
+  const provider = raw.provider as SubscriptionProviderId
+  const fiveHour = usageWindow(raw.fiveHour)
+  const weekly = usageWindow(raw.weekly)
+  if (!fiveHour && !weekly) return null
+  return {
+    provider,
+    scope,
+    fiveHour,
+    weekly,
+    label: SUBSCRIPTION_PROVIDER_LABELS[provider],
+    observedAt: raw.observedAt,
+    source: raw.source,
+    planType:
+      typeof raw.planType === "string" && /^[\w .+-]{1,64}$/.test(raw.planType)
+        ? raw.planType
+        : null,
+  }
+}
+
+function readSnapshots(
+  db: Db,
+  key: string,
+  scope: SubscriptionUsageSnapshot["scope"],
+  now: number,
+) {
+  const raw = readJsonSetting<StoredSnapshots>(db, key, {})
+  const stored: StoredSnapshots = {}
+  for (const provider of Object.keys(
+    SUBSCRIPTION_PROVIDER_LABELS,
+  ) as SubscriptionProviderId[]) {
+    const item = raw[provider]
+    if (item?.provider !== provider || item.scope !== scope) continue
+    const snapshot = usageSnapshot(item, scope, now)
+    if (snapshot) stored[provider] = snapshot
+  }
+  return stored
 }
 
 function mergeSnapshot(
@@ -95,8 +171,8 @@ function mergeSnapshot(
   if (next.observedAt < prev.observedAt) return prev
   return {
     ...next,
-    fiveHour: mergeWindow(next.fiveHour, prev.fiveHour),
-    weekly: mergeWindow(next.weekly, prev.weekly),
+    fiveHour: next.fiveHour ?? prev.fiveHour,
+    weekly: next.weekly ?? prev.weekly,
     planType: next.planType ?? prev.planType ?? null,
   }
 }
@@ -124,7 +200,11 @@ export function evaluateWindowAlerts(
   latches: StoredLatches,
   now = Date.now(),
   threshold = LOW_REMAINING_THRESHOLD,
-): { notices: SubscriptionAlertNotice[]; nextLatches: StoredLatches; changed: boolean } {
+): {
+  notices: SubscriptionAlertNotice[]
+  nextLatches: StoredLatches
+  changed: boolean
+} {
   const nextLatches: StoredLatches = { ...latches }
   const notices: SubscriptionAlertNotice[] = []
   let changed = false
@@ -163,7 +243,10 @@ export function evaluateWindowAlerts(
           observedAt: snapshot.observedAt,
         })
       }
-    } else if (existing && win.remainingPercent > RECOVERY_REMAINING_THRESHOLD) {
+    } else if (
+      existing &&
+      win.remainingPercent > RECOVERY_REMAINING_THRESHOLD
+    ) {
       delete nextLatches[key]
       changed = true
     } else if (
@@ -193,21 +276,11 @@ function emitNoticeToUsers(
   }
 }
 
-function emitUsageChanged(
-  hub: EventHub | undefined,
-  userIds: string[],
-): void {
+function emitUsageChanged(hub: EventHub | undefined, userIds: string[]): void {
   if (!hub) return
   for (const userId of userIds) {
     hub.emit(userId, { type: "subscription.usage.changed" })
   }
-}
-
-function activeRecipientUserIds(db: Db): string[] {
-  return db
-    .listUsers()
-    .filter((u) => !u.disabled)
-    .map((u) => u.id)
 }
 
 /**
@@ -224,20 +297,18 @@ export function recordPersonalSubscriptionSnapshots(
   if (snapshots.length === 0) return []
   const stateKey = userStateKey(userId)
   const latchKey = userLatchKey(userId)
-  const stored = readJsonSetting<StoredSnapshots>(db, stateKey, {})
+  const stored = readSnapshots(db, stateKey, "personal", now)
   let latches = readJsonSetting<StoredLatches>(db, latchKey, {})
   let stateChanged = false
   let latchesChanged = false
   const fired: SubscriptionAlertNotice[] = []
 
   for (const raw of snapshots) {
-    const normalized: SubscriptionUsageSnapshot = {
-      ...raw,
-      scope: "personal",
-      label: raw.label || SUBSCRIPTION_PROVIDER_LABELS[raw.provider],
-    }
+    const normalized = usageSnapshot(raw, "personal", now)
+    if (!normalized) continue
     const prev = stored[normalized.provider]
     const merged = mergeSnapshot(prev, normalized)
+    if (merged === prev) continue
     if (
       !prev ||
       merged.observedAt !== prev.observedAt ||
@@ -273,14 +344,12 @@ export function recordTeamSubscriptionSnapshot(
   hub?: EventHub,
   now = Date.now(),
 ): SubscriptionAlertNotice[] {
-  const stored = readJsonSetting<StoredSnapshots>(db, TEAM_STATE_KEY, {})
-  const normalized: SubscriptionUsageSnapshot = {
-    ...snapshot,
-    scope: "team",
-    label: snapshot.label || SUBSCRIPTION_PROVIDER_LABELS[snapshot.provider],
-  }
+  const normalized = usageSnapshot(snapshot, "team", now)
+  if (!normalized) return []
+  const stored = readSnapshots(db, TEAM_STATE_KEY, "team", now)
   const prev = stored[normalized.provider]
   const merged = mergeSnapshot(prev, normalized)
+  if (merged === prev) return []
   const changed =
     !prev ||
     merged.observedAt !== prev.observedAt ||
@@ -294,7 +363,8 @@ export function recordTeamSubscriptionSnapshot(
   if (evaluated.changed) {
     writeJsonSetting(db, TEAM_LATCH_KEY, evaluated.nextLatches)
   }
-  const recipients = activeRecipientUserIds(db)
+  if (!hub || (!changed && !evaluated.notices.length)) return evaluated.notices
+  const recipients = db.enabledUserIds()
   if (changed) emitUsageChanged(hub, recipients)
   for (const notice of evaluated.notices) {
     emitNoticeToUsers(hub, recipients, notice)
@@ -321,16 +391,11 @@ export function captureTeamOpenAiRateLimitHeaders(
   return parsed
 }
 
-export function clearTeamSubscriptionUsage(db: Db): void {
-  db.setSetting(TEAM_STATE_KEY, "")
-  db.setSetting(TEAM_LATCH_KEY, "")
-}
-
 // ---- Throttled Team OpenAI OAuth Active Poll (`wham/usage`) ----------------
 
 const teamPollState = new WeakMap<
   Db,
-  { lastAttemptAt: number; backoffUntil: number }
+  { grant: AbortSignal; lastAttemptAt: number; backoffUntil: number }
 >()
 
 export async function refreshTeamOpenAiUsage(
@@ -346,20 +411,29 @@ export async function refreshTeamOpenAiUsage(
   if (!openaiOauthBrokerActive(db)) return null
   const nowFn = options.now ?? Date.now
   const now = nowFn()
-  const state = teamPollState.get(db) ?? { lastAttemptAt: 0, backoffUntil: 0 }
-  if (state.backoffUntil > now) return null
+  const grant = teamOpenAiGrant(db)
+  const prev = teamPollState.get(db)
   const cooldown = options.force
     ? TEAM_FORCE_COOLDOWN_MS
     : TEAM_POLL_COOLDOWN_MS
-  if (now - state.lastAttemptAt < cooldown) return null
-  state.lastAttemptAt = now
+  if (
+    prev?.grant === grant &&
+    (prev.backoffUntil > now || now - prev.lastAttemptAt < cooldown)
+  )
+    return null
+  const state = { grant, lastAttemptAt: now, backoffUntil: 0 }
   teamPollState.set(db, state)
+  const current = () =>
+    teamPollState.get(db) === state &&
+    !grant.aborted &&
+    openaiOauthBrokerActive(db)
 
   try {
     const token = await getFreshOpenAiAccess(db, {
       fetchImpl: options.fetchImpl,
       now: nowFn,
     })
+    if (!current()) return null
     const fetchImpl = options.fetchImpl ?? fetch
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token.access}`,
@@ -373,18 +447,18 @@ export async function refreshTeamOpenAiUsage(
       {
         method: "GET",
         headers,
-        signal: AbortSignal.timeout(10_000),
+        redirect: "error",
+        signal: AbortSignal.any([grant, AbortSignal.timeout(10_000)]),
       },
     )
-    if (res.status === 429) {
-      state.backoffUntil = now + RATE_LIMIT_BACKOFF_BASE_MS
-      teamPollState.set(db, state)
+    if (!res.ok || !current()) {
+      void res.body?.cancel().catch(() => {})
+      if (res.status === 429)
+        state.backoffUntil = now + RATE_LIMIT_BACKOFF_BASE_MS
       return null
     }
-    if (!res.ok) return null
-    state.backoffUntil = 0
-    teamPollState.set(db, state)
-    const body: unknown = await res.json().catch(() => null)
+    const body = await readBoundedJson(res, 256 * 1024)
+    if (!current()) return null
     const snapshot = parseWhamUsagePayload(body, now, {
       provider: "openai",
       scope: "team",
@@ -405,9 +479,27 @@ function applyStaleness(
   now: number,
 ): SubscriptionUsageSnapshot {
   const aged = now - snapshot.observedAt > STALE_AFTER_MS
-  const stale =
-    snapshot.scope === "personal" ? !desktopRunning || aged : aged
+  const stale = snapshot.scope === "personal" ? !desktopRunning || aged : aged
   return { ...snapshot, stale }
+}
+
+async function syncDesktopUsage(
+  db: Db,
+  userId: string,
+  hub: EventHub | undefined,
+  now: number,
+  refresh: boolean,
+  fetchFn = fetchDesktopSubscriptionUsage,
+) {
+  // Reset rotates desktop credentials and deletion removes them. A poll
+  // started on the old desktop must not repopulate the cleared settings.
+  const token = db.desktop(userId)?.llmToken
+  const live = await fetchFn(userId, refresh).catch(() => null)
+  if (!live?.length || db.desktop(userId)?.llmToken !== token) return
+  const user = db.userById(userId)
+  if (user && !user.disabled) {
+    recordPersonalSubscriptionSnapshots(db, userId, live, hub, now)
+  }
 }
 
 /**
@@ -430,12 +522,7 @@ export async function readSubscriptionUsage(
   const fetchFn = options.fetchDesktopFn ?? fetchDesktopSubscriptionUsage
   const running = (await phaseFn(userId).catch(() => "sleeping")) === "running"
 
-  if (running) {
-    const live = await fetchFn(userId, false).catch(() => null)
-    if (live?.length) {
-      recordPersonalSubscriptionSnapshots(db, userId, live, hub, now)
-    }
-  }
+  if (running) await syncDesktopUsage(db, userId, hub, now, false, fetchFn)
 
   return buildUsageResponse(db, userId, running, now)
 }
@@ -473,13 +560,7 @@ export async function refreshSubscriptionUsage(
   }
   if (running) {
     tasks.push(
-      fetchFn(userId, true)
-        .then((live) => {
-          if (live?.length) {
-            recordPersonalSubscriptionSnapshots(db, userId, live, hub, now)
-          }
-        })
-        .catch(() => {}),
+      syncDesktopUsage(db, userId, hub, now, true, fetchFn).catch(() => {}),
     )
   }
   await Promise.all(tasks)
@@ -492,7 +573,7 @@ export function readTeamSubscriptionUsage(
   now = Date.now(),
 ): SubscriptionUsageSnapshot[] {
   if (!openaiOauthBrokerActive(db)) return []
-  const stored = readJsonSetting<StoredSnapshots>(db, TEAM_STATE_KEY, {})
+  const stored = readSnapshots(db, TEAM_STATE_KEY, "team", now)
   return Object.values(stored)
     .filter((item): item is SubscriptionUsageSnapshot => Boolean(item))
     .map((item) => applyStaleness(item, true, now))
@@ -504,29 +585,19 @@ function buildUsageResponse(
   desktopRunning: boolean,
   now: number,
 ): SubscriptionUsageResponse {
-  const items: SubscriptionUsageSnapshot[] = []
-  const seen = new Set<string>()
-
-  if (openaiOauthBrokerActive(db)) {
-    const teamStored = readJsonSetting<StoredSnapshots>(db, TEAM_STATE_KEY, {})
-    for (const entry of Object.values(teamStored)) {
-      if (!entry) continue
-      const enriched = applyStaleness(entry, true, now)
-      items.push(enriched)
-      seen.add(`team:${entry.provider}`)
-    }
-  }
-
-  const personalStored = readJsonSetting<StoredSnapshots>(
+  const items = readTeamSubscriptionUsage(db, now)
+  const sharedOpenAi = items.some((item) => item.provider === "openai")
+  const personalStored = readSnapshots(
     db,
     userStateKey(userId),
-    {},
+    "personal",
+    now,
   )
   for (const entry of Object.values(personalStored)) {
     if (!entry) continue
     // In team broker mode, avoid duplicating team OpenAI OAuth with a stale
     // personal OpenAI OAuth entry.
-    if (entry.provider === "openai" && seen.has("team:openai")) continue
+    if (entry.provider === "openai" && sharedOpenAi) continue
     items.push(applyStaleness(entry, desktopRunning, now))
   }
 
@@ -553,46 +624,38 @@ function buildUsageResponse(
 
 // ---- Background Monitor ----------------------------------------------------
 
-const desktopLastActivePoll = new Map<string, number>()
-
 export function startSubscriptionUsageMonitor(
   db: Db,
   hub?: EventHub,
   intervalMs = MONITOR_INTERVAL_MS,
 ) {
-  return setInterval(() => {
-    void (async () => {
-      try {
-        const now = Date.now()
-        // 1. Poll shared Team OpenAI OAuth broker if active and stale.
-        if (openaiOauthBrokerActive(db)) {
-          const team = readTeamSubscriptionUsage(db, now)
-          const newest = team[0]?.observedAt ?? 0
-          if (now - newest >= DESKTOP_ACTIVE_POLL_TTL_MS) {
-            await refreshTeamOpenAiUsage(db, hub, { force: false })
-          }
-        }
-        // 2. Sync running desktops' passive cli-bridge cache (never wakes
-        // sleeping desktops). Trigger a throttled active poll only every 10m.
-        const active = db.activeDesktops(0)
-        for (const row of active) {
-          const userId = row.userId as string
-          if ((await desktopPhase(userId).catch(() => "sleeping")) !== "running")
-            continue
-          const lastPoll = desktopLastActivePoll.get(userId) ?? 0
-          const shouldPoll = now - lastPoll >= DESKTOP_ACTIVE_POLL_TTL_MS
-          if (shouldPoll) desktopLastActivePoll.set(userId, now)
-          const live = await fetchDesktopSubscriptionUsage(
-            userId,
-            shouldPoll,
-          ).catch(() => null)
-          if (live?.length) {
-            recordPersonalSubscriptionSnapshots(db, userId, live, hub, now)
-          }
-        }
-      } catch {
-        // monitoring is best-effort
+  const desktopLastActivePoll = new Map<string, number>()
+  return monitorInterval(async () => {
+    const now = Date.now()
+    // 1. Poll shared Team OpenAI OAuth broker if active and stale.
+    if (openaiOauthBrokerActive(db)) {
+      const team = readTeamSubscriptionUsage(db, now)
+      const newest = team[0]?.observedAt ?? 0
+      if (now - newest >= DESKTOP_ACTIVE_POLL_TTL_MS) {
+        await refreshTeamOpenAiUsage(db, hub, { force: false })
       }
-    })()
+    }
+    // 2. Sync running desktops' passive cli-bridge cache (never wakes
+    // sleeping desktops). Trigger a throttled active poll only every 10m.
+    const active = new Set(db.activeDesktops(0).map((row) => row.userId))
+    for (const id of desktopLastActivePoll.keys()) {
+      if (!active.has(id)) desktopLastActivePoll.delete(id)
+    }
+    if (!active.size) return
+    const state = await backgroundInventory()
+    for (const userId of active) {
+      if (state(userId) !== "running") continue
+      if ((await desktopPhase(userId).catch(() => "sleeping")) !== "running")
+        continue
+      const lastPoll = desktopLastActivePoll.get(userId) ?? 0
+      const shouldPoll = now - lastPoll >= DESKTOP_ACTIVE_POLL_TTL_MS
+      if (shouldPoll) desktopLastActivePoll.set(userId, now)
+      await syncDesktopUsage(db, userId, hub, now, shouldPoll)
+    }
   }, intervalMs)
 }

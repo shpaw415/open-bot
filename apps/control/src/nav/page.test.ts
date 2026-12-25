@@ -418,24 +418,11 @@ test("upload args take an element id plus at least one file (#82)", () => {
     id: "n4",
     files: ["/home/agent/save.json"],
   })
-  expect(parseUploadArgs(["n4", "a.png", "b.png"]).files).toEqual([
-    "a.png",
-    "b.png",
-  ])
+  const paths = ["/home/agent/a.png", "/home/agent/b.png"]
+  expect(parseUploadArgs(["n4", ...paths]).files).toEqual(paths)
   expect(() => parseUploadArgs([])).toThrow("usage:")
-  expect(() => parseUploadArgs(["n4"])).toThrow("usage:")
-})
-
-test("upload paths must be absolute files under the desktop home (#82)", async () => {
-  const { uploadPathsError } = (await import("./page")) as {
-    uploadPathsError: (paths: string[]) => string | null
+  expect(() => parseUploadArgs(["n4"])).toThrow("at least one file path")
+  for (const path of ["relative.png", "/etc/passwd", "/home/agent/../etc/passwd"]) {
+    expect(() => parseUploadArgs(["n4", paths[0], path])).toThrow("/home/agent")
   }
-  expect(uploadPathsError(["/home/agent/workspace/a.png"])).toBeNull()
-  expect(
-    uploadPathsError(["/home/agent/a.png", "/home/agent/b.pdf"]),
-  ).toBeNull()
-  expect(uploadPathsError([])).not.toBeNull()
-  expect(uploadPathsError(["relative.png"])).not.toBeNull()
-  expect(uploadPathsError(["/etc/passwd"])).not.toBeNull()
-  expect(uploadPathsError(["/home/agent/../etc/passwd"])).not.toBeNull()
 })

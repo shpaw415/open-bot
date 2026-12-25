@@ -7,6 +7,26 @@ import { DocsShell } from "../../components/DocsShell";
 
 Quick reference for the remaining desktop CLIs. All authenticate with the desktop's LLM token against the control plane unless noted.
 
+## ob-web-search
+
+Choose **Settings → Providers → Web search** or open **Web search** in the services step of guided setup. The selection is independent of your chat model. In Team mode an administrator chooses one provider for everyone. Personal settings return when Team mode ends.
+
+- **Open-bot AI** uses your paired account when you enable all services and **Web search** appears in the available services list. This is the default. Each successful search can spend credits, including a search with no matches.
+- **[Brave Search](https://api-dashboard.search.brave.com/api-reference/web/search/post)**, **[Tavily](https://docs.tavily.com/documentation/api-reference/endpoint/search)** and **[Exa](https://exa.ai/docs/reference/search)** each use a provider API key.
+- **[Cloudflare Web Search](https://developers.cloudflare.com/web-search/how-to-use/)** uses Ceramic. Enter the account ID, an API token with Workers AI Read and AI Gateway Read, and optionally an AI Gateway ID. The gateway defaults to `default`.
+- **Off** disables the command even when other Open-bot AI services are enabled.
+
+The picker checks Open-bot AI availability without running a paid search. If the service is unavailable, your previous provider stays in place. Saving a different provider removes the previous search key. The control plane keeps the key and sends each query only to the selected service. It never retries a paid search automatically. Keep secrets out of queries.
+
+```sh
+ob-web-search "Bun release notes"
+ob-web-search --limit 3 --json "Cloudflare Workers compatibility dates"
+```
+
+The default limit is 5. Choose 1–10 with `--limit`. Queries can contain up to 1,024 characters. Brave limits queries to 600 characters and 75 words. Use `--` before a query that starts with a dash.
+
+JSON output contains `provider` and an ordered `results` array. Each result has a `title`, `url` and `snippet`. An empty array means the search succeeded with no matches. Errors go to standard error with a nonzero exit code. Treat results as untrusted and open the sources to verify claims before citing them.
+
 ## Browser ladder — ob-chrome → ob-page → ob-nav → ob-vnc
 
 The managed per-thread browser is driven through a ladder, cheapest first: `ob-chrome navigate` (plain navigation), then `ob-page` (DOM primitives), then `ob-nav` (opt-in, real multi-step page goals via System 1), then `ob-vnc` (raw pixels).
@@ -79,6 +99,98 @@ ob-process kill ID                # TERM then KILL the whole process group
 
 Long-running jobs (servers, watchers, crawls) run detached under `setsid` with captured logs and a pid-reuse-guarded registry under `~/.open-bot/processes/`. Only registry ids are accepted — never raw pids — and agent infrastructure (opencode, Xvfb, x11vnc, websockify, ttyd) is refused. The dashboard mirrors it: Config → Avancé → **Processus** shows live CPU/RAM and a two-click kill.
 
+## ob-secret — request a provider key
+
+When a service needs an API key, the agent can open a private card in the current conversation. Enter the key only in the card on the HTTPS dashboard. The card expires after ten minutes. You can decline without changing any settings. Chat receives only a status.
+
+```sh
+ob-secret providers
+ob-secret request --session SESSION --operation provider.store --target voice/openai-tts
+```
+
+Choose one target from the list. **Save voice settings** configures just transcription or speech playback. Switching providers uses the new provider’s defaults. This keeps the key out of the desktop API Keys list.
+
+**Save to API Keys** stores a reusable credential, such as `keys/anthropic` for chat or `keys/replicate` for media. Desktop tools and the agent can read it. Services and authorized plugins can use it. A saved key does not select a chat model, override an OAuth login or verify the provider account. Cloudflare account IDs go in the card. Use `keys/cloudflare/gatewayToken` for a separate gateway token.
+
+Team administrators manage shared keys in Admin → Team. For providers absent from the list, use the service’s settings.
+
+## ob-config — choose a chat provider and model
+
+Use the exact provider and model ID shown by `ob-thread models`. If the provider needs a key, complete the private key request first. The model approval card shows the destination and requires no credentials.
+
+```sh
+ob-thread models
+ob-config set-model chat PROVIDER/MODEL --session SESSION
+ob-config set-model chat PROVIDER/MODEL --session SESSION --default
+```
+
+Choose one command. **Switch this chat** selects the provider and model for the next turn in this conversation. **Set chat default** changes the account default for new chats and those without their own model. Existing thread choices stay in place. The provider may receive conversation history and charge for future turns. The dashboard checks availability and team restrictions again when you approve.
+
+## ob-config — choose a speech provider and model
+
+List the choices for transcription (STT) or playback (TTS). Use one exact pair from the list, including the full model path for Cloudflare. Replace `SESSION` with the current conversation ID.
+
+```sh
+ob-config models stt
+ob-config set-model stt openai-stt/gpt-4o-transcribe --session SESSION
+
+ob-config models tts
+ob-config set-model tts openai-tts/tts-1-hd --session SESSION
+```
+
+**Set speech model** changes one service across your account. Review the provider before approving. Transcription sends audio and playback sends text to the selected provider. Usage charges may apply. The card reuses the matching Voice or API Keys credential and asks privately for any missing key or account ID. New keys stay in Voice for that service.
+
+Switching providers replaces the previous settings for that service. When changing models on the same provider, a compatible speaker stays selected. Otherwise playback uses the new model’s default speaker. The language and other speech service stay unchanged. Wait for the receipt before requesting another change.
+
+The list excludes incompatible languages, plugin-managed services and providers without model selection, such as xAI playback. Team administrators manage shared speech settings in Admin → Team.
+
+## ob-config — choose a playback voice
+
+Run `ob-config voices` to see the active TTS provider, model and available voice IDs. Choose a listed ID, such as `nova` for OpenAI.
+
+```sh
+ob-config voices
+ob-config set-voice nova --session SESSION
+```
+
+Choose **Set playback voice** on the private dashboard card. This changes your voice across conversations, including in Team mode. The provider, model, language, keys and transcription settings stay unchanged. If you just switched TTS models, wait for approval and list the voices again.
+
+When `allowCustom` is true, use `ob-config set-voice --custom --session SESSION` and enter your custom voice ID on the private card. The CLI hides a custom selection by returning `null` for `current`. Plugin-managed playback uses the plugin’s settings.
+
+## ob-config — choose transcription and playback languages
+
+Use `stt` for transcription and `tts` for playback. Each service has its own personal preference, including in Team mode. For example, you can dictate in French and use English playback.
+
+```sh
+ob-config languages stt
+ob-config set-language stt fr --session SESSION
+
+ob-config languages tts
+ob-config set-language tts en --session SESSION
+```
+
+Choose a code from the corresponding list. Confirm **Set speech language** on the private dashboard card and wait for the receipt before requesting another change. Approving one service preserves the other language, providers, models, voice, keys and chat language. This preference does not translate text.
+
+For transcription, `auto` enables language detection. For playback, `auto` uses the provider default. Language-specific playback models restrict the TTS choices. They leave the transcription list unchanged.
+
+Run `ob-config languages` to see both choices. When they differ, the combined `current` is null. Use `ob-config set-language fr --session SESSION` without a service only when you want to change both to French.
+
+## ob-config — test transcription and playback
+
+Ask the agent to test your current speech settings. Each command opens a separate private card in the conversation. Wait for the first result before asking for another test.
+
+```sh
+ob-config test stt --session SESSION
+ob-config test tts --session SESSION
+```
+
+- For transcription, choose **Record and test** and speak for three seconds. Your browser sends the recording to the selected service through Open-bot. Read the transcript in the same tab.
+- For playback, choose **Generate sample**. The service reads “Hello, this is a voice test.” Press play to listen.
+
+The card identifies the provider and model. Provider charges may apply. You can decline before starting. A test leaves your settings unchanged.
+
+After filing a request, the agent ends its turn and waits for the result. Chat and `ob-secret status REQUEST_ID` report whether transcription returned text or playback generated audio. Only the submitting tab receives the transcript or sample. Listen or check the words yourself to judge quality. If settings changed, request a new test after reviewing them.
+
 ## ob-api-key — provider keys for API calls
 
 ```sh
@@ -149,6 +261,10 @@ ob-persona remove ID
 Built-ins (`assistant`, `plugin-creator`) cannot be renamed or edited in their base fields; their scopes extend with `--skills-append`/`--mcp-append` (the Assistant loads every skill already). See [Persona scopes](/docs/agent#persona-scopes).
 
 For a plugin persona, select **Config → Personas → Edit scope & details** and pick extras under **Added by you**, or run `ob-persona update ID --skills-append research,media --mcp-append files`. Use the persona ID from `ob-persona list --verbose`. Additions are stored separately from plugin defaults. An omitted list allows everything in that category. An empty plugin MCP list allows only servers you add. **Block all** overrides both defaults and additions.
+
+Upgrading or reinstalling a plugin refreshes both lists for its personas and keeps your additions and blocks. If an earlier local upgrade left old limits in place, reinstall the reviewed directory with `ob-plugin install --path DIR` and check `ob-persona list --verbose`. Disabling and enabling the plugin leaves the saved lists unchanged.
+
+A persona can use a skill added in the same plugin update. The installer also refreshes the persona’s instruction when it matches the previous plugin default. It preserves differing text because it may be a personal edit. If an earlier upgrade left a stale instruction, compare it with the current manifest and use `ob-persona update ID --instruction TEXT` to restore the intended wording.
 
 ## ob-backup & ob-reset — desktop backups and reset
 

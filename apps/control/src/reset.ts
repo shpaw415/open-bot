@@ -1,7 +1,6 @@
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import type { Db } from "@open-bot/db"
-import { serializePlugins } from "./pack-plugin-state"
 import {
   createBackup,
   loadBackupConfig,
@@ -26,9 +25,9 @@ import {
 } from "./docker"
 import { dataDir } from "./env"
 import type { EventHub } from "./events"
-import { broadcastDraftsReset } from "./thread-drafts"
 import { resolveDesktopProviders } from "./key-vault"
 import { deleteUserVault, VAULT_DIR } from "./media-vault"
+import { serializePlugins } from "./pack-plugin-state"
 import { randomToken } from "./passwords"
 import {
   deleteAllPluginDatabases,
@@ -38,6 +37,7 @@ import { protectedVault } from "./protected-vault"
 import { destroyUserSandboxes } from "./sandbox"
 import { secretRequests } from "./secret-requests"
 import { resolveUserSharedProjectMounts } from "./shared-projects"
+import { broadcastDraftsReset } from "./thread-drafts"
 import { invalidateVikingIndexCache } from "./viking-rebuild"
 import { resolveDesktopSharedVikingMode } from "./viking-shared"
 import { reconcileVikingUserKey } from "./viking-user"
@@ -115,6 +115,7 @@ export async function resetDesktop(
   options: { backup: boolean },
   hub?: EventHub,
 ): Promise<string> {
+  db.assertLocalBackup()
   if (options.backup) {
     await createBackup({
       db,
@@ -124,9 +125,12 @@ export async function resetDesktop(
     })
   }
   const wasRunning = (await desktopPhase(userId)) === "running"
+  db.assertLocalBackup()
   await destroyUserSandboxes(db, userId)
   await withDesktopDestroyed(userId, async (destroy) => {
+    db.assertLocalBackup()
     await destroy()
+    db.assertLocalBackup()
     invalidateVikingIndexCache(userId)
     deleteUserMedia(db, userId)
     deleteUserVault(db, userId)
@@ -210,12 +214,21 @@ export async function restoreDesktopVolumes(
     // so no concurrent startDesktop can boot containers mid-extraction.
     const restored = await serializePlugins(userId, () =>
       withDesktopStopped(userId, (stop) =>
-        restoreUserVolumes(backupId, userId, async () => {
-          await stop()
-          // The archive has passed preflight. Revoke before swapping any
-          // private data and stay paused even on a partial extraction.
-          db.atomic(() => db.workers.pause(userId))
-        }, passphrase),
+        restoreUserVolumes(
+          backupId,
+          userId,
+          async () => {
+            await stop()
+            // The archive has passed preflight. Revoke before swapping any
+            // private data and stay paused even on a partial extraction.
+            db.atomic(() => {
+              db.assertLocalBackup()
+              db.clearThreadDeletion(userId)
+              db.workers.pause(userId)
+            })
+          },
+          passphrase,
+        ),
       ),
     )
     if (restored.length === 0) throw new Error("nothing was restored")
@@ -398,8 +411,10 @@ export function startSharedProjectRestore(
  * the default admin. Backups under /data/backups are kept.
  */
 export async function factoryResetControl(db: Db): Promise<string> {
+  db.assertLocalBackup()
   const errors: string[] = []
   for (const userId of db.desktopUserIds()) {
+    db.assertLocalBackup()
     try {
       await destroyUserSandboxes(db, userId)
     } catch (error) {
@@ -407,12 +422,14 @@ export async function factoryResetControl(db: Db): Promise<string> {
         error instanceof Error ? error.message : "sandbox destroy failed",
       )
     }
+    db.assertLocalBackup()
     try {
       await destroyDesktop(userId)
     } catch (error) {
       errors.push(error instanceof Error ? error.message : "destroy failed")
     }
   }
+  db.assertLocalBackup()
   try {
     await destroySharedViking()
   } catch (error) {
@@ -420,6 +437,7 @@ export async function factoryResetControl(db: Db): Promise<string> {
       error instanceof Error ? error.message : "shared viking destroy failed",
     )
   }
+  db.assertLocalBackup()
   try {
     await destroyAllSharedProjectVolumes()
   } catch (error) {
@@ -429,6 +447,8 @@ export async function factoryResetControl(db: Db): Promise<string> {
         : "shared project volume destroy failed",
     )
   }
+  // Never discard a registration committed during asynchronous cleanup.
+  db.assertLocalBackup()
   db.close()
   invalidateVikingIndexCache()
   deleteAllPluginDatabases()
@@ -474,6 +494,7 @@ export function startFactoryReset(
         includeControlDb: true,
       })
     }
+    db.assertLocalBackup()
     resetStarted = true
     await factoryResetControl(db)
     return "factory reset complete"
