@@ -308,7 +308,7 @@ import { providerSecretsFor } from "./provider-secret-store"
 import { secretRequests } from "./secret-requests"
 import { websiteViewerSocket } from "./website-viewer"
 import { websiteOwner } from "./website-login"
-import { desktopLoginHeld, desktopViewerAllowed } from "./desktop-login"
+import { desktopEditorPending, desktopLoginHeld, desktopViewerAllowed } from "./desktop-login"
 import { closeBrowserSignIns, handleSignIn } from "./secure-sign-in"
 import { handleSetup, initializeSetup, isSetupPath, setupMe } from "./setup"
 import { sh } from "./shell"
@@ -1823,8 +1823,8 @@ export function createServer(
           const user = userFrom(rawReq, db)
           const origin = rpInfoFor(rawReq, url, db).origin
           if (
-            process.env.OPEN_BOT_PRIVATE_LOGIN === "0" ||
             !user ||
+            (process.env.OPEN_BOT_PRIVATE_LOGIN === "0" && !desktopEditorPending(db, user.id, sha256(readCookie(rawReq)))) ||
             user.disabled ||
             user.mustChangePassword ||
             rawReq.method !== "GET" ||

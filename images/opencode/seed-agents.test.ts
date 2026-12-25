@@ -27,7 +27,7 @@ test("the committed skills index in seed AGENTS.md is fresh", () => {
   expect(renderAgents(agents)).toBe(agents)
 })
 
-test("website sign-in instructions reserve the vault for other sites", () => {
+test("website sign-in instructions keep desktop VNC behind two rejections and reserve the vault for other sites", () => {
   const desktop = readFileSync(join(seedDir, "skills/desktop/SKILL.md"), "utf8")
   const secret = readFileSync(join(seedDir, "skills/secret/SKILL.md"), "utf8")
   for (const prompt of [agents, desktop, secret]) {
@@ -37,7 +37,10 @@ test("website sign-in instructions reserve the vault for other sites", () => {
     expect(prompt).toContain("Never search for, navigate to or guess")
     expect(prompt).toContain("waiting=true")
     expect(prompt).toContain("owner explicitly returns control")
-    expect(prompt).toContain("regular Chrome (VNC)")
+    expect(prompt).toContain("owner submits each step")
+    expect(prompt).toContain("desktop VNC only after two confirmed rejections")
+    expect(prompt).toContain("regular Chrome")
+    expect(prompt).toContain("Leave the account signed in")
     expect(prompt).toContain("login HTTPS_LOGIN_URL")
     expect(prompt).not.toContain("use the vault by default")
   }

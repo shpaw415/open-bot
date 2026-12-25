@@ -1,4 +1,5 @@
 import type { AgentQuestion, Db } from "@open-bot/db"
+import { DesktopSteps, startDesktopGuide } from "./desktop-guide"
 import { opencodeExec } from "./docker"
 import type { EventHub } from "./events"
 import { desktopSite } from "./nav/desktop-login-sites"
@@ -12,7 +13,16 @@ type Flow = {
   hub: EventHub
   q: Claim
   browser?: string
-  state: "ready" | "opening" | "desktop" | "finishing" | "completed" | "closing"
+  state:
+    | "ready"
+    | "opening"
+    | "guiding"
+    | "desktop"
+    | "finishing"
+    | "completed"
+    | "closing"
+  steps?: DesktopSteps
+  guiding?: Promise<unknown>
   dispatched?: boolean
   running?: Promise<string>
   cleanup?: Promise<boolean>
@@ -157,11 +167,31 @@ export function desktopViewerAllowed(
     login === flow.q.id &&
     flow.browser === browser &&
     flow.state === "desktop" &&
+    !!flow.steps?.fallback &&
     current(flow)
   )
 }
 
-async function command(q: Claim, action: "open" | "finish" | "cancel") {
+export function desktopEditorPending(db: Db, owner: string, session: string) {
+  for (const flow of flows.values()) {
+    if (
+      flow.db === db &&
+      flow.q.userId === owner &&
+      flow.browser === session &&
+      flow.state === "guiding" &&
+      flow.steps?.waitingForViewer &&
+      current(flow)
+    )
+      return true
+  }
+  return false
+}
+
+async function command(
+  q: Claim,
+  action: "open" | "finish" | "cancel",
+  reviewed?: string,
+) {
   const origin = q.spec.signIn?.origin
   if (!origin || desktopSite(origin)?.name !== q.spec.signIn?.desktop)
     return "interrupted"
@@ -171,12 +201,16 @@ async function command(q: Claim, action: "open" | "finish" | "cancel") {
       [
         "sh",
         "-c",
-        'if [ ! -r /opt/open-bot/nav/desktop-login.ts ]; then echo updateRequired; exit 0; fi; exec "$@"',
+        (action === "open"
+          ? "if [ ! -r /opt/open-bot/nav/desktop-guided.ts ]; then echo updateRequired; exit 0; fi; "
+          : "") +
+          'if [ ! -r /opt/open-bot/nav/desktop-login.ts ]; then echo updateRequired; exit 0; fi; exec "$@"',
         "sh",
         "flock",
         "-w",
         "16",
         "/home/agent/.open-bot/vnc/" + q.threadId + ".control-lock",
+        ...(reviewed ? ["env", "OPEN_BOT_LOGIN_REVIEW=" + reviewed] : []),
         "bun",
         "/opt/open-bot/nav/desktop-login.ts",
         action,
@@ -198,12 +232,14 @@ function stop(flow: Flow): Promise<boolean> {
     return Promise.resolve(true)
   }
   flow.state = "closing"
+  flow.steps?.close()
   clearInterval(flow.watch)
   clearTimeout(flow.expires)
   clearTimeout(flow.retry)
   flow.cleanup = (async () => {
     const { db, q } = flow
     await flow.running
+    await flow.guiding
     if (flow.dispatched && screens.get(key(q.userId, q.threadId)) === flow) {
       const state = await command(q, "cancel")
       if (state !== "cancelled") {
@@ -268,6 +304,7 @@ export async function desktopOwner(
   browser: string,
   action: string,
   resume: (q: AgentQuestion) => void,
+  input: Record<string, unknown> = {},
 ) {
   const flow = flows.get(q.id)
   if (!flow && action === "status") {
@@ -288,16 +325,38 @@ export async function desktopOwner(
   if (action === "cancel")
     return reply((await stop(flow)) ? "cancelled" : "unavailable")
   if (flow.state === "closing" || !current(flow)) return reply("interrupted")
-  const viewer = (reason?: string) =>
-    reply("desktop", {
-      path: vncViewPath(q.threadId) + "&login=" + q.id,
-      ...(reason ? { reason } : {}),
-    })
-  if (flow.running) return reply("opening")
-  if (action === "status")
-    return flow.state === "desktop" ? viewer() : reply("ready")
-  if (action === "open") {
+  const viewer = () =>
+    flow.steps?.fallback
+      ? Response.json(
+          {
+            ...flow.steps.result,
+            path: vncViewPath(q.threadId) + "&login=" + q.id,
+          },
+          { headers: { "cache-control": "no-store" } },
+        )
+      : reply("interrupted")
+  const guide = async (operation: string) => {
+    const steps = flow.steps!
+    flow.state = "guiding"
+    const pending = steps.handle(operation, input)
+    flow.guiding = pending
+    const result = await pending.catch(() => null)
+    flow.guiding = undefined
+    if (!result || !current(flow) || flow.cleanup) {
+      void stop(flow)
+      return reply("interrupted")
+    }
+    if (steps.fallback) {
+      flow.state = "desktop"
+      return viewer()
+    }
+    return Response.json(result, { headers: { "cache-control": "no-store" } })
+  }
+  if (flow.running || flow.guiding) return reply("opening")
+  if (action !== "finish" && flow.state === "guiding") return guide(action)
+  if (action === "status" || action === "open") {
     if (flow.state === "desktop") return viewer()
+    if (action === "status") return reply("ready")
     const screen = key(q.userId, q.threadId)
     if (screens.has(screen)) return reply("busy")
     screens.set(screen, flow)
@@ -318,8 +377,20 @@ export async function desktopOwner(
       return reply("interrupted")
     }
     if (result === "desktop") {
-      flow.state = "desktop"
-      return viewer()
+      try {
+        const site = desktopSite(q.spec.signIn!.origin)!
+        flow.steps = new DesktopSteps(
+          startDesktopGuide(q.userId, q.threadId, q.id, site.origin),
+          db,
+          q.userId,
+          browser,
+          () => flow.state === "guiding" && current(flow),
+        )
+        return guide("open")
+      } catch {
+        void stop(flow)
+        return reply("unavailable")
+      }
     }
     if (flow.dispatched) {
       void stop(flow)
@@ -338,10 +409,14 @@ export async function desktopOwner(
           : "unavailable",
     )
   }
-  if (action !== "finish" || flow.state !== "desktop" || !flow.browser)
+  if (
+    action !== "finish" ||
+    !flow.steps?.canFinish(input.revision) ||
+    !flow.browser
+  )
     return reply("interrupted")
   flow.state = "finishing"
-  flow.running = command(q, "finish")
+  flow.running = command(q, "finish", flow.steps.reviewed)
   const result = await flow.running
   flow.running = undefined
   if (!current(flow) || flow.cleanup) {
@@ -353,13 +428,17 @@ export async function desktopOwner(
     return reply("interrupted")
   }
   if (result !== "completed") {
+    if (!flow.steps.fallback) return guide("recheck")
     flow.state = "desktop"
-    return viewer(
+    flow.steps.failedHandback(
       ["stillSigningIn", "wrongPage", "wrongTab", "tabClosed"].includes(result)
         ? result
         : "notReady",
     )
+    return viewer()
   }
+  flow.steps.close()
+  flow.steps = undefined
   const resolved = db.answerQuestion(q.id, q.userId, "Chrome")
   if (!resolved) {
     void stop(flow)

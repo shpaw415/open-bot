@@ -11,7 +11,10 @@ const executablePath =
 const base = "https://viewer.test"
 const wire = "desktop/view/websockify?token=ses_test&login=q1"
 
-async function check(dir, browser, desktop, phone) {
+async function check(dir, browser, desktop, phone, success) {
+  const { WebsiteViewer, websiteViewerSocket } = require(
+    path.join(dir, "viewer.cjs"),
+  )
   const page = await browser.newPage({
     viewport: phone
       ? { width: 360, height: 760 }
@@ -21,12 +24,47 @@ async function check(dir, browser, desktop, phone) {
   })
   page.setDefaultTimeout(15000)
   let sockets = 0
-  let state = "ready"
+  // Exercise the real ticket and acknowledged-frame protocol against local
+  // pixels. The simulated provider never reads a real profile or account.
+  const db = {}
+  const image = await page.evaluate(() => {
+    const canvas = document.createElement("canvas")
+    canvas.width = 480
+    canvas.height = 216
+    return canvas.toDataURL("image/jpeg").split(",")[1]
+  })
+  let step = { state: "ready" }
+  let viewer
+  const guided = (stage, attemptsUsed = 0) => ({
+    state: "guided",
+    stage,
+    attemptsUsed,
+    revision: stage + attemptsUsed,
+    identifier: "email_or_phone",
+  })
   const errors = []
   const actions = []
   page.on("pageerror", (error) => errors.push(error.name))
   await page.routeWebSocket("**/*", (socket) => {
-    if (socket.url() !== `wss://viewer.test/${wire}`) {
+    if (socket.url() === "wss://viewer.test/api/questions/website-viewer") {
+      const server = websiteViewerSocket(db, "owner", "session")
+      socket.onMessage((payload) => server.message(payload))
+      socket.onClose(() => server.close())
+      server.open({
+        send(payload) {
+          socket.send(payload)
+          return 1
+        },
+        getBufferedAmount: () => 0,
+        close: (code) => socket.close({ code }),
+      })
+      return
+    }
+    if (
+      socket.url() !== `wss://viewer.test/${wire}` ||
+      step.state !== "desktop" ||
+      step.attemptsUsed !== 2
+    ) {
       errors.push("unexpected viewer socket")
       return socket.close()
     }
@@ -80,23 +118,134 @@ async function check(dir, browser, desktop, phone) {
       return route.fulfill({ path: location })
     }
     if (key === "/api/questions/q1/website") {
-      const { action } = request.postDataJSON()
+      const body = request.postDataJSON()
+      const { action, revision } = body
       actions.push(action)
+      const fields =
+        action === "attach"
+          ? ["action", "en", "revision"]
+          : action === "commit"
+            ? ["action", "epoch", "revision", "sequence"]
+            : action === "retry" || action === "refresh" || action === "finish"
+              ? ["action", "revision"]
+              : ["action"]
       if (
         request.headers()["x-open-bot-desktop-login"] !== "1" ||
-        Object.keys(request.postDataJSON()).length !== 1
+        request.headers()["x-open-bot-website-viewer"] !== "1" ||
+        Object.keys(body).sort().join() !== fields.join() ||
+        (fields.includes("revision") && revision !== step.revision)
       )
         errors.push("unexpected owner request")
-      if (action === "open") state = "desktop"
-      if (action === "finish") {
-        if (actions.filter((x) => x === "finish").length === 1)
-          return route.fulfill({
-            json: { state, path: wire, reason: "stillSigningIn" },
-          })
-        state = "completed"
-        if (phone) return route.abort("failed")
+      if (action === "open") step = guided("username")
+      if (action === "attach") {
+        const { stage } = step
+        if (step.state !== "guided" || body.en !== !phone)
+          errors.push("unexpected attach")
+        const label = {
+          username: "Email or phone",
+          password: "Password",
+          code: "Verification code",
+        }[stage]
+        viewer = new WebsiteViewer({
+          db,
+          owner: "owner",
+          session: "session",
+          stage,
+          en: body.en,
+          readOnly: false,
+          current: () => step.revision === revision,
+          blocked: () => errors.push("viewer blocked"),
+          disconnected() {},
+          chrome: {
+            async run(command) {
+              if (command.manual) errors.push("unexpected manual viewer")
+              return {
+                image,
+                generation: revision,
+                controls: [
+                  {
+                    id: stage,
+                    role: stage,
+                    label,
+                    focused: true,
+                    x: 40,
+                    y: 40,
+                    width: 400,
+                    height: 80,
+                  },
+                ],
+              }
+            },
+          },
+        })
+        return route.fulfill({
+          json: { state: "ticket", ticket: viewer.ticket },
+        })
       }
-      return route.fulfill({ json: { state, path: wire } })
+      if (action === "commit") {
+        if (
+          body.sequence !== 1 ||
+          viewer.take(body.epoch, body.sequence) !== step.revision
+        )
+          errors.push("invalid viewer receipt")
+        if (success) {
+          step =
+            step.stage === "username"
+              ? guided("password")
+              : step.stage === "password"
+                ? { state: "checking", reason: "device" }
+                : {
+                    state: "review",
+                    revision: "account",
+                    image,
+                    attemptsUsed: 0,
+                  }
+        } else {
+          step =
+            step.attemptsUsed === 0
+              ? {
+                  state: "rejected",
+                  reason: "identifier",
+                  revision: "rejected",
+                  attemptsUsed: 1,
+                }
+              : {
+                  state: "desktop",
+                  revision: "fallback",
+                  reason: "identifier",
+                  attemptsUsed: 2,
+                  path: wire,
+                }
+        }
+      }
+      if (action === "status" && step.state === "checking")
+        step = guided("code")
+      if (action === "retry") {
+        if (step.state !== "rejected") errors.push("unexpected retry")
+        step = guided("username", 1)
+      }
+      if (action === "refresh") {
+        if (step.state !== "review") errors.push("unexpected refresh")
+        step = { ...step, revision: "account-refresh" }
+      }
+      if (action === "finish") {
+        if (
+          step.state === "desktop" &&
+          actions.filter((x) => x === "finish").length === 1
+        ) {
+          step = {
+            ...step,
+            revision: "fallback-refresh",
+            reason: "stillSigningIn",
+          }
+          return route.fulfill({ json: step })
+        }
+        if (step.state !== (success ? "review" : "desktop"))
+          errors.push("unexpected handback")
+        step = { state: "completed" }
+        if (phone && !success) return route.abort("failed")
+      }
+      return route.fulfill({ json: step })
     }
     if (key.startsWith("/api/")) errors.push("unexpected endpoint")
     if (key === "/owner.js" || key === "/owner.css")
@@ -108,10 +257,93 @@ async function check(dir, browser, desktop, phone) {
   })
   try {
     await page.goto(base + (phone ? "/fr" : "/en"))
-    await page
-      .getByText(phone ? "Ouvrir Google dans Chrome" : "Open Google in Chrome")
-      .first()
-      .click()
+    const card = page.locator("article").first()
+    const click = (en, fr) =>
+      card.getByText(phone ? fr : en, { exact: true }).click()
+    const enter = async (stage) => {
+      const field = card.locator(`[data-private-control=${stage}]`)
+      await field.waitFor()
+      assert.equal(
+        await page
+          .locator("input, textarea, [contenteditable=true], iframe")
+          .count(),
+        0,
+      )
+      assert.equal(sockets, 0)
+      assert.ok(
+        await card.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+      )
+      if (phone) {
+        await field.tap()
+        await card
+          .locator(".ob-private-keys")
+          .getByText("a", { exact: true })
+          .tap()
+      } else {
+        await field.click()
+        await page.keyboard.type("a")
+      }
+      await card.locator("[data-private-action=commit]").click()
+      await field.waitFor({ state: "detached" })
+    }
+    await click("Start guided sign-in", "Commencer la connexion guidée")
+    await enter("username")
+    if (success) {
+      await enter("password")
+      await card
+        .getByText(phone ? /Confirmez la connexion/ : /Approve sign-in/)
+        .waitFor()
+      await enter("code")
+      await card.locator("img.ob-private-account").waitFor()
+      assert.equal(await page.locator("iframe, input, canvas").count(), 0)
+      assert.equal(actions.includes("finish"), false)
+      assert.equal(
+        await card
+          .locator("h3")
+          .evaluate((el) => el === document.activeElement),
+        true,
+      )
+      await click("Refresh account view", "Actualiser le compte")
+      await click("Zoom in", "Agrandir")
+      await click("Fit", "Ajuster")
+      await click(
+        "Confirm account and return control",
+        "Confirmer le compte et rendre la main",
+      )
+      await page.getByText("Done").waitFor()
+      assert.equal(sockets, 0)
+      assert.deepEqual(actions, [
+        "status",
+        "open",
+        "attach",
+        "commit",
+        "attach",
+        "commit",
+        "status",
+        "attach",
+        "commit",
+        "refresh",
+        "finish",
+      ])
+      assert.deepEqual(errors, [])
+      console.log(
+        phone ? "French touch" : "English desktop",
+        "guided sign-in passed",
+      )
+      return
+    }
+    await card.getByText(phone ? /reste un essai/ : /one try left/).waitFor()
+    assert.equal(await page.locator("iframe").count(), 0)
+    await click("Check my details", "Corriger mes informations")
+    await enter("username")
+    await card
+      .getByText(
+        phone ? /deux essais ont échoué/ : /Both sign-in attempts failed/,
+      )
+      .waitFor()
+    assert.equal(await page.locator("iframe, canvas").count(), 0)
+    assert.equal(sockets, 0)
+    await click("Finish on desktop", "Terminer sur le bureau")
     const dialog = page.locator("dialog[open]")
     const finish = dialog.getByRole("button", {
       name: phone ? /Rendre la main/ : /Return control/,
@@ -178,6 +410,11 @@ async function check(dir, browser, desktop, phone) {
     assert.deepEqual(actions, [
       "status",
       "open",
+      "attach",
+      "commit",
+      "retry",
+      "attach",
+      "commit",
       "finish",
       "finish",
       ...(phone ? ["status"] : []),
@@ -195,6 +432,7 @@ async function check(dir, browser, desktop, phone) {
     })
     throw error
   } finally {
+    viewer?.close()
     await page.close()
   }
 }
@@ -216,7 +454,7 @@ const item = { id:"q1", threadId:"ses_test", label:"Review account", expiresAt:D
 function App() {
   const [done,setDone] = useState(false)
   const card = <DesktopWebsiteLogin item={item} en={location.pathname==="/en"} answered={()=>setDone(true)} />
-  return done ? <p>Done</p> : <>{card}{card}</>
+  return done ? <p>Done</p> : <>{card}<div hidden>{card}</div></>
 }
 createRoot(document.querySelector("#root")).render(<App/>)
 `,
@@ -230,9 +468,20 @@ createRoot(document.querySelector("#root")).render(<App/>)
       "browser",
       "--production",
     ])
+    execFileSync("bun", [
+      "build",
+      path.resolve(__dirname, "../../control/src/website-viewer.ts"),
+      "--target=node",
+      "--format=cjs",
+      "--outfile",
+      path.join(dir, "viewer.cjs"),
+    ])
     desktop = await fixture(dir, chromium, executablePath)
     browser = await chromium.launch({ executablePath })
-    for (const phone of [false, true]) await check(dir, browser, desktop, phone)
+    for (const phone of [false, true]) {
+      await check(dir, browser, desktop, phone, true)
+      await check(dir, browser, desktop, phone, false)
+    }
   } finally {
     await browser?.close()
     await desktop?.close()

@@ -2,7 +2,7 @@
 
 ## Chrome sign-in on the conversation desktop (2026-12-25)
 
-Use [desktop sign-in](docs/desktop-platform-login.md) for Facebook, Amazon and Google Account. The agent names the service once. Control owns navigation and the owner signs in directly in regular VNC Chrome. Leave the account signed in for the resumed task. Keep credentials out of agent tools, chat and dashboard forms. [Other compatible sites](docs/website-login-pilot.md) default to the protected viewer with two guided attempts. Keep the separate automated field recipes isolated. Ship control, web, CLI and rebuilt desktop together. No migration.
+For [Facebook, Amazon US and Canada, and Google Account](docs/desktop-platform-login.md), the agent names the service once. Disclose shared desktop access before the owner opens regular Chrome. Guide the owner through the site's own fields in the card. Only the owner submits. Explain observed errors and never retry automatically. Allow full desktop VNC only after two distinct, confirmed rejections in the same request. Never count empty fields, delays, redirects, interruptions, unsupported steps, lockouts or recovery. Once the landing page checks pass, wait for the owner to return control. Keep the same Chrome profile signed in. Never collect or transfer credentials. [Other compatible sites](docs/website-login-pilot.md) use a separate protected viewer by default. Keep the isolated field recipes separate. Ship control, web, CLI and rebuilt desktop together. No migration.
 
 ## Plugin dashboard actions (2026-12-23)
 

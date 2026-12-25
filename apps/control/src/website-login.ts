@@ -362,13 +362,26 @@ export async function websiteOwner(
   }
   const q = db.userQuestion(id, owner)
   if (q?.spec.signIn?.desktop) {
+    const fields = new Map([
+      ["status", []],
+      ["open", []],
+      ["cancel", []],
+      ["finish", ["revision"]],
+      ["retry", ["revision"]],
+      ["refresh", ["revision"]],
+      ["attach", ["revision", "en"]],
+      ["commit", ["revision", "epoch", "sequence"]],
+    ]).get(action)
     if (
       req.headers.get("x-open-bot-desktop-login") !== "1" ||
       q.spec.signIn.origin === dashboard ||
-      Object.keys(input).length !== 1
+      !fields ||
+      Object.keys(input).some(
+        (key) => key !== "action" && !fields.includes(key),
+      )
     )
       return reply("forbidden", 403)
-    return desktopOwner(db, q, browser, action, resume)
+    return desktopOwner(db, q, browser, action, resume, input)
   }
   if (
     !q?.spec.signIn?.chrome ||

@@ -4,7 +4,9 @@ See the [discovery plan](website-login-discovery-plan.md) and [review record](we
 
 ## Default sign-in
 
-[Facebook, Amazon and Google Account](desktop-platform-login.md) open directly in the regular conversation Chrome. The owner signs in on the provider page and explicitly returns control. [Other supported sites](website-login-pilot.md) use the protected viewer with two guided attempts and manual completion. Both paths are enabled by default. The configured one-time report is unchanged.
+[Facebook, Amazon US and Canada, and Google Account](desktop-platform-login.md) use the conversation's regular Chrome profile with the owner's consent. The card shows the site's own fields one step at a time. The owner submits each step. Open-Bot never collects a password for the vault or retries a submission. Only two distinct, confirmed rejections in the same request unlock the full desktop viewer. Empty fields, interruptions, redirects, unclear results, unsupported steps, lockouts and recovery never count. Success goes directly to owner confirmation after the return page checks pass. The account stays signed in on the shared desktop, where apps and agents may have access.
+
+[Other supported sites](website-login-pilot.md) use a separate, disposable Chrome by default. Their guided attempts, manual completion inside the private viewer and optional vault saving are independent of desktop sign-in. The configured one-time report is unchanged.
 
 ## Legacy wizard for other sites with `OPEN_BOT_PRIVATE_LOGIN=0`
 

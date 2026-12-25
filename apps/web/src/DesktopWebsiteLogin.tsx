@@ -4,6 +4,8 @@ import { useOverlayA11y } from "./dialog-a11y"
 import { ComputerIcon } from "./icons"
 import { observeFrame } from "./mobile-vnc/bridge"
 import { useVisibleArea } from "./mobile-vnc/MobileScreenStage"
+import { foreground, PrivateChromeView } from "./PrivateChromeView"
+import { reasonText } from "./PrivateWebsiteCard"
 import { useWebsiteRequest, type WebsiteLoginProps } from "./WebsiteLogin"
 
 type ViewerWindow = Window & {
@@ -204,18 +206,109 @@ function DesktopLoginViewer({
   )
 }
 
+function DesktopAccountReview({
+  image,
+  en,
+  busy,
+  finish,
+  check,
+}: {
+  image: string
+  en: boolean
+  busy: boolean
+  finish: () => void
+  check: () => void
+}) {
+  const t = (fr: string, english: string) => (en ? english : fr)
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
+  const [zoom, setZoom] = useState(false)
+  if (status === "error")
+    return (
+      <>
+        <p role="alert">
+          {t(
+            "Impossible d’afficher le compte.",
+            "We couldn’t display the account.",
+          )}
+        </p>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={(event) => {
+            if (event.isTrusted) {
+              setStatus("loading")
+              check()
+            }
+          }}
+        >
+          {t("Vérifier l’état", "Check status")}
+        </button>
+      </>
+    )
+  return (
+    <>
+      <strong aria-live="polite">
+        {t("Est-ce le bon compte ?", "Is this the right account?")}
+      </strong>
+      <div className="ob-login-viewport" style={{ maxHeight: "58dvh" }}>
+        <img
+          className="ob-private-account"
+          src={`data:image/jpeg;base64,${image}`}
+          style={zoom ? { width: "auto", maxWidth: "none" } : undefined}
+          alt={t("Compte affiché dans Chrome", "Account shown in Chrome")}
+          onLoad={() => setStatus("ready")}
+          onError={() => setStatus("error")}
+        />
+      </div>
+      <button type="button" onClick={() => setZoom(!zoom)}>
+        {zoom ? t("Ajuster", "Fit") : t("Agrandir", "Zoom in")}
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={(event) => {
+          if (event.isTrusted) check()
+        }}
+      >
+        {t("Actualiser le compte", "Refresh account view")}
+      </button>
+      <p>
+        {t(
+          "L’agent poursuivra la tâche dans ce même profil Chrome. Si ce n’est pas le bon compte, annulez la demande.",
+          "The agent will continue in this Chrome profile. If this is the wrong account, cancel the request.",
+        )}
+      </p>
+      <button
+        type="button"
+        className="ob-private-primary"
+        disabled={busy || status !== "ready"}
+        onClick={(event) => {
+          if (event.isTrusted) finish()
+        }}
+      >
+        {t(
+          "Confirmer le compte et rendre la main",
+          "Confirm account and return control",
+        )}
+      </button>
+    </>
+  )
+}
+
 export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   const { item, en = false } = props
-  const { result, busy, send, live, time } = useWebsiteRequest(props)
-  const { state, reason, path } = result
+  const { result, busy, send, live, time, attach, interacted } =
+    useWebsiteRequest(props)
+  const { state, reason, path, stage, attemptsUsed, revision, image } = result
   const t = (fr: string, english: string) => (en ? english : fr)
-  const site = item.spec.signIn?.desktop
+  const site = item.spec.signIn?.desktop ?? "Chrome"
   const destination =
     site === "Google"
       ? "myaccount.google.com"
       : item.spec.signIn?.origin?.replace("https://", "")
   const title = t(`Connexion à ${site}`, `Sign in to ${site}`)
   const name = useId()
+  const heading = useRef<HTMLHeadingElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const [requested, setRequested] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -223,25 +316,23 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
     dialog.current?.close()
     setRequested(false)
   }, [])
-  const desktop =
-    state === "desktop" &&
-    path === `desktop/view/websockify?token=${item.threadId}&login=${item.id}`
-  const opening = busy === "open" || state === "opening"
-  const open = requested && desktop && live
-  useOverlayA11y(open, close, dialog)
-  useVisibleArea(dialog, open)
-  useLayoutEffect(() => {
-    const view = dialog.current
-    if (open && view && !view.open) view.showModal()
-    // A refused launch cannot claim a later successful attempt in another card.
-    if (!open && !opening && state !== "offline") setRequested(false)
-  }, [open, opening, state])
-  const start = () => {
-    // Only the card clicked by the owner opens a viewer. Other surfaces
-    // receive status updates and offer an explicit resume after a reload.
-    setRequested(true)
-    if (!desktop) void send("open")
-  }
+  const refusal = [
+    "identifier",
+    "password",
+    "credentials",
+    "invalid_code",
+    "expired_code",
+  ].includes(reason ?? "")
+  const guided =
+    state === "guided" &&
+    result.error !== "stale" &&
+    !!revision &&
+    (attemptsUsed === 0 || attemptsUsed === 1) &&
+    ["username", "credentials", "password", "code"].includes(stage ?? "")
+  const rejected =
+    state === "rejected" && attemptsUsed === 1 && !!revision && refusal
+  const review = state === "review" && !!revision && !!image
+  const opening = busy === "open" || busy === "retry" || state === "opening"
   const errors: Record<string, string> = {
     stillSigningIn: t(
       `Terminez la connexion et les vérifications sur ${site}. Consultez le message du site.`,
@@ -264,7 +355,52 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
       `Select the ${site} sign-in tab and try again.`,
     ),
   }
+  // Both cards receive status. Only the owner’s explicit fallback click may
+  // open a viewer, and only on the matching request after two rejections.
+  const desktop =
+    state === "desktop" &&
+    !!revision &&
+    attemptsUsed === 2 &&
+    (refusal || (reason && Object.hasOwn(errors, reason))) &&
+    path === `desktop/view/websockify?token=${item.threadId}&login=${item.id}`
+  const open = !!(requested && desktop && live)
+  useOverlayA11y(open, close, dialog)
+  useVisibleArea(dialog, open)
+  useLayoutEffect(() => {
+    const view = dialog.current
+    if (open && view && !view.open) view.showModal()
+    if (!open) setRequested(false)
+  }, [open])
+  useLayoutEffect(() => {
+    if (
+      !open &&
+      live &&
+      interacted.current &&
+      !["opening", "checking", "guided"].includes(state) &&
+      heading.current &&
+      foreground(heading.current)
+    )
+      heading.current.focus({ preventScroll: true })
+  }, [open, state, live, interacted])
   const messages: Record<string, string> = {
+    guided: t(
+      "Les champs de connexion ont changé. Vérifiez l’état pour continuer.",
+      "Sign-in fields changed. Check status to continue.",
+    ),
+    checking:
+      reason === "device"
+        ? t(
+            "Confirmez la connexion sur votre appareil. Nous attendons votre réponse…",
+            "Approve sign-in on your device. Waiting for your response…",
+          )
+        : t(
+            `Vérification de la connexion à ${site}…`,
+            `Checking sign-in with ${site}…`,
+          ),
+    unsupported: t(
+      "La connexion guidée s’est arrêtée.",
+      "Guided sign-in stopped.",
+    ),
     loading: t("Vérification en cours…", "Checking status…"),
     otherDevice: t(
       "Continuez sur l’appareil où vous avez commencé.",
@@ -301,10 +437,30 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   }
   const message = opening
     ? t(`Ouverture de ${site} dans Chrome…`, `Opening ${site} in Chrome…`)
-    : desktop || state === "ready"
+    : desktop || guided || rejected || review || state === "ready"
       ? ""
       : (messages[state] ??
         t("Bureau indisponible. Réessayez.", "Desktop unavailable. Try again."))
+  function problem() {
+    if (state === "unsupported" && reason === "timeout")
+      return t(
+        "La vérification a pris trop de temps.",
+        "The sign-in check timed out.",
+      )
+    if (state === "unsupported" && reason === "unavailable")
+      return t(
+        "Les champs de connexion sont indisponibles.",
+        "Sign-in fields are unavailable.",
+      )
+    if (
+      rejected ||
+      state === "unsupported" ||
+      (desktop && refusal) ||
+      (guided && result.error)
+    )
+      return reasonText({ identifier: "email_or_phone", ...result }, site, en)
+  }
+  const issue = problem()
   const cancel = (
     <button
       type="button"
@@ -335,8 +491,13 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
         {live && <time>{time}</time>}
       </div>
       <div className="ob-private-destinations">
-        <h3 id={name}>{title}</h3>
-        <bdi dir="ltr">{item.spec.signIn?.origin}</bdi>
+        <h3 id={name} ref={heading} tabIndex={-1}>
+          {title}
+        </h3>
+        <bdi dir="ltr">
+          {item.spec.signIn?.origin}
+          {site === "Google" && " → myaccount.google.com"}
+        </bdi>
         <small>
           <bdi>{item.label}</bdi>
         </small>
@@ -353,36 +514,122 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
               "Chrome opens on your regular desktop. Agents and desktop apps can see this screen and use your account until you sign out, even if you cancel this request.",
             )}
           </p>
-          <p>
-            {t(
-              "Saisissez vos identifiants et codes uniquement sur le site, jamais dans le fil.",
-              "Enter your password and codes only on the site. Never share them in chat.",
-            )}
-          </p>
           {message && <output>{message}</output>}
-          {(desktop ||
-            ["ready", "held", "recording", "unavailable"].includes(state)) &&
-          !opening ? (
+          {issue && (
+            <p role="alert" className="ob-private-error">
+              {issue}
+            </p>
+          )}
+          {(rejected || guided) && attemptsUsed === 1 && (
+            <strong>
+              {t("Il vous reste un essai.", "You have one try left.")}
+            </strong>
+          )}
+          {desktop ? (
+            <>
+              <p>
+                {t(
+                  "Les deux essais ont échoué. Terminez la connexion sur le site depuis votre bureau.",
+                  "Both sign-in attempts failed. Finish signing in on the site from your desktop.",
+                )}
+              </p>
+              <button
+                type="button"
+                className="ob-private-primary"
+                disabled={!!busy}
+                onClick={(event) => {
+                  if (event.isTrusted) setRequested(true)
+                }}
+              >
+                {t("Terminer sur le bureau", "Finish on desktop")}
+              </button>
+            </>
+          ) : guided ? (
+            <>
+              <strong aria-live="polite">
+                {stage === "code"
+                  ? t(
+                      `Entrez votre code de vérification ${site}`,
+                      `Enter your ${site} verification code`,
+                    )
+                  : stage === "password"
+                    ? t(
+                        `Entrez votre mot de passe ${site}`,
+                        `Enter your ${site} password`,
+                      )
+                    : t(
+                        `Utilisez les champs de ${site} ci-dessous.`,
+                        `Use the ${site} fields below.`,
+                      )}
+              </strong>
+              <PrivateChromeView
+                key={revision}
+                attach={attach}
+                run={(action, data) => void send(action, revision, data)}
+                en={en}
+                site={site}
+                stage={stage}
+                manual={false}
+                readOnly={false}
+                interacted={interacted.current}
+                busy={!!busy}
+              />
+            </>
+          ) : review ? (
+            <DesktopAccountReview
+              key={revision}
+              image={image}
+              en={en}
+              busy={!!busy}
+              finish={() => void send("finish", revision)}
+              check={() => void send("refresh", revision)}
+            />
+          ) : rejected ? (
             <button
               type="button"
               className="ob-private-primary"
               disabled={!!busy}
               onClick={(event) => {
-                if (event.isTrusted) start()
+                if (event.isTrusted) void send("retry", revision)
               }}
             >
-              {desktop
-                ? t("Reprendre la connexion", "Resume sign-in")
-                : t(`Ouvrir ${site} dans Chrome`, `Open ${site} in Chrome`)}
+              {t("Corriger mes informations", "Check my details")}
             </button>
+          ) : ["ready", "held", "recording", "unavailable"].includes(state) &&
+            !opening ? (
+            <>
+              <p>
+                {t(
+                  "Utilisez les champs du site dans cette carte. Ne partagez jamais vos identifiants ou codes dans le fil.",
+                  "Use the site’s fields in this card. Never share your password or codes in chat.",
+                )}
+              </p>
+              <button
+                type="button"
+                className="ob-private-primary"
+                disabled={!!busy}
+                onClick={(event) => {
+                  if (event.isTrusted) void send("open")
+                }}
+              >
+                {t("Commencer la connexion guidée", "Start guided sign-in")}
+              </button>
+            </>
           ) : (
             !opening &&
-            state !== "loading" && (
+            state !== "loading" &&
+            state !== "checking" &&
+            (state !== "unsupported" ||
+              ["changed", "timeout", "unknown"].includes(reason ?? "")) && (
               <button
                 type="button"
                 disabled={!!busy}
                 onClick={(event) => {
-                  if (event.isTrusted) void send("status")
+                  if (event.isTrusted)
+                    void send(
+                      state === "unsupported" ? "refresh" : "status",
+                      revision,
+                    )
                 }}
               >
                 {t("Vérifier l’état", "Check status")}
@@ -425,10 +672,9 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
               )}
             </span>
           </p>
-          {reason && (
+          {reason && !refusal && (
             <p className="ob-private-error" role="alert">
-              {errors[reason] ??
-                t("Vérifiez la page du site.", "Check the website.")}
+              {errors[reason]}
             </p>
           )}
           {busy === "finish" ? (
@@ -441,7 +687,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
               en={en}
               busy={busy}
               reconnect={() => setAttempt((n) => n + 1)}
-              finish={() => void send("finish")}
+              finish={() => void send("finish", revision)}
             />
           )}
         </dialog>

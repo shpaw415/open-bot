@@ -164,6 +164,9 @@ test("a provisioning screen surfaces as exit 3 and usage names the new verbs", a
     "--since ISO|+5m] [--origin URL]",
     "login SERVICE",
     "facebook, amazon or amazon-us for US, amazon-ca for Canada, google",
+    "owner submits each step",
+    "desktop VNC only after two confirmed rejections",
+    "owner explicitly returns control",
     "login HTTPS_LOGIN_URL",
   ])
     expect(usage.stderr).toContain(fragment)

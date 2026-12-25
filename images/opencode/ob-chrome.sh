@@ -5,7 +5,9 @@ if [ "${1:-}" != "--session" ] || [ -z "${2:-}" ]; then
   echo "SESSION is the screen id in the system instructions. Every call prints one JSON line; on a typed receipt exit 1 is a definite refusal, 2 sent-but-unverified, 3 waitable (usage and connection errors exit 1 with no JSON line)." >&2
   echo "       ob-chrome --session SESSION emulate color-scheme light|dark|auto" >&2
   echo "       ob-chrome --session SESSION login SERVICE (facebook, amazon or amazon-us for US, amazon-ca for Canada, google for Google Account only, never third-party OAuth)" >&2
-  echo "       Run once without searching for or opening a login page. No credentials or vault. When waiting=true, point to the card and end the turn. Resume this thread's Chrome only after the owner returns control." >&2
+  echo "       Run once without searching for or opening a login page. No credentials or vault. When waiting=true, point to the sign-in card and end the turn." >&2
+  echo "       The card shows the site's own fields. The owner submits each step. The card offers desktop VNC only after two confirmed rejections. Never initiate a handoff or retry." >&2
+  echo "       Resume this thread's regular Chrome only after the owner explicitly returns control. Leave the account signed in." >&2
   echo "       For other sites use ob-chrome --session SESSION login HTTPS_LOGIN_URL | vault REQUEST read|click X Y|type X Y TEXT|scroll DY|navigate /path|close" >&2
   echo "       ob-chrome --session SESSION login status OPERATION_ID (lost replies only, never retry or change the site)" >&2
   echo "       ob-chrome --session SESSION sign-in HTTPS_ORIGIN (one-time private report; end turn)" >&2

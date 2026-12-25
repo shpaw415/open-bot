@@ -1,6 +1,8 @@
 # Private Chrome sign-in for other websites
 
-[Facebook, Amazon and Google Account](desktop-platform-login.md) use the conversation desktop by default. This guide covers the protected viewer for other websites. It is enabled by default and uses its own disposable browser. Dashboard login, provider configuration and one-time reports are unchanged.
+This guide covers the protected viewer for websites that use a disposable Chrome browser. It is enabled by default. Dashboard login, provider configuration and one-time reports are unchanged.
+
+[Facebook, Amazon US and Canada, and Google Account](desktop-platform-login.md) use a separate flow. With the owner's consent the card shows the site's own fields in the conversation's regular Chrome. Only two confirmed rejections unlock desktop VNC. On success the owner returns control from the card and the account stays signed in. The manual option, vault and attempt rules below apply only to the disposable browser.
 
 ## What the owner sees
 

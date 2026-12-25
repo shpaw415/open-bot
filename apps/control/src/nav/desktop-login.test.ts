@@ -1,16 +1,21 @@
 import { expect, test } from "bun:test"
 import {
-  mkdtempSync,
-  mkdirSync,
-  rmSync,
   existsSync,
+  mkdirSync,
+  mkdtempSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
-import { desktopSite, loginLanding, taskLanding } from "./desktop-login-sites"
+import { evaluate, listPageTargets, openSocket, readActiveTabId } from "./cdp"
 import { desktopTab } from "./desktop-login"
-import { listPageTargets, readActiveTabId, evaluate, openSocket } from "./cdp"
+import {
+  desktopSite,
+  loginLanding,
+  reviewStamp,
+  taskLanding,
+} from "./desktop-login-sites"
 
 const origins = [
   "www.facebook.com",
@@ -140,7 +145,11 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
     }
     try {
       const active = join(profile, "DevToolsActivePort")
-      await until(() => existsSync(active))
+      await until(
+        () =>
+          existsSync(active) &&
+          /^[1-9]\d{0,4}\n/.test(readFileSync(active, "utf8")),
+      )
       const port = Number(readFileSync(active, "utf8").split("\n")[0])
       const runtime = { port: () => port, recording: () => false }
       const pages = () => listPageTargets(port)
@@ -208,7 +217,24 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
         await original.call("Page.bringToFront")
         expect(await cmd("finish")).toBe("wrongTab")
         await tab.call("Page.bringToFront")
-        expect(await cmd("finish")).toBe("completed")
+        const { frameTree } = (await tab.call("Page.getFrameTree")) as {
+          frameTree: { frame: { loaderId: string } }
+        }
+        const reviewed = reviewStamp(frameTree.frame.loaderId, site.landing)
+        const finish = (stamp: string) =>
+          desktopTab("finish", session, id, site, {
+            ...runtime,
+            reviewed: stamp,
+          })
+        expect(await finish(reviewStamp("other-document", site.landing))).toBe(
+          "notReady",
+        )
+        expect(
+          await finish(
+            reviewStamp(frameTree.frame.loaderId, site.landing + "?authuser=2"),
+          ),
+        ).toBe("notReady")
+        expect(await finish(reviewed)).toBe("completed")
         tab.close()
         expect(existsSync(file + ".hold")).toBe(false)
         expect(existsSync(file + ".login")).toBe(false)

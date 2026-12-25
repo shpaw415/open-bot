@@ -103,3 +103,11 @@ export function taskLanding(site: DesktopSite, url: string) {
   if (index === false) throw Error("Ambiguous account")
   return index ? site.landing + "u/" + index + "/" : site.landing
 }
+
+// Bind a guided handback to the document the owner saw. Keep the URL
+// (which can include service parameters) inside the desktop.
+export function reviewStamp(loaderId: string, url: string) {
+  return new Bun.CryptoHasher("sha256")
+    .update(loaderId + "\0" + url)
+    .digest("hex")
+}

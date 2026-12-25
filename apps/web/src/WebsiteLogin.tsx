@@ -20,6 +20,7 @@ export type WebsiteResult = {
   error?: string
   loginPath?: string
   fields?: "username" | "credentials"
+  stage?: "username" | "credentials" | "password" | "code"
   recipient?: string
   identifier?: "email" | "phone" | "username" | "email_or_phone"
   revision?: string
@@ -127,11 +128,15 @@ export function useWebsiteRequest({
       const op = { action }
       inflight.set(item.id, op)
       for (const receive of updates) receive(item.id, action)
-      const next = await request(
-        item.id,
-        desktop ? { action } : { action, revision, ...data },
-        desktop,
-      )
+      // The desktop card submits a viewer receipt, never website field values.
+      const body = !desktop
+        ? { action, revision, ...data }
+        : action === "commit"
+          ? { action, revision, epoch: data?.epoch, sequence: data?.sequence }
+          : action === "retry" || action === "refresh" || action === "finish"
+            ? { action, revision }
+            : { action }
+      const next = await request(item.id, body, desktop)
       if (inflight.get(item.id) !== op) return
       inflight.delete(item.id)
       for (const receive of updates) receive(item.id, action, next)
@@ -232,7 +237,7 @@ export function useWebsiteRequest({
       (state === "device" || state === "checking" || result.watching)
     const recover =
       ["busy", "stale", "offline", "loading"].includes(state) ||
-      (desktop && state === "opening")
+      (desktop && (state === "opening" || state === "checking"))
     if (!observe && !recover) return
     poll.current = setTimeout(
       () => {
@@ -252,13 +257,19 @@ export function useWebsiteRequest({
     left,
     live,
     time: clock(left),
+    attach: () =>
+      request(
+        item.id,
+        { action: "attach", revision: result.revision, en },
+        desktop,
+      ),
   }
 }
 
 export function WebsiteLogin(props: WebsiteLoginProps) {
   const { item, en = false } = props
   const t = (fr: string, english: string) => (en ? english : fr)
-  const { result, busy, send, sending, interacted, left, live } =
+  const { result, busy, send, sending, interacted, left, live, attach } =
     useWebsiteRequest(props)
   const { state, revision, saved, image } = result
   const heading = useRef<HTMLHeadingElement>(null)
@@ -292,7 +303,7 @@ export function WebsiteLogin(props: WebsiteLoginProps) {
     }
     setCursor(undefined)
     setZoom(false)
-  }, [state, closeView])
+  }, [state, closeView, interacted])
   const run = (action: string, data?: Record<string, unknown>) =>
     void send(action, revision, data)
   const inspect = state === "inspect"
@@ -315,7 +326,7 @@ export function WebsiteLogin(props: WebsiteLoginProps) {
       article
         .querySelector<HTMLInputElement>("form input:not([type=checkbox])")
         ?.focus({ preventScroll: true })
-  }, [form, firstLogin, busy])
+  }, [form, firstLogin, busy, interacted])
   if (result.privateLogin)
     return (
       <PrivateWebsiteCard
@@ -326,7 +337,7 @@ export function WebsiteLogin(props: WebsiteLoginProps) {
         busy={busy}
         interacted={interacted.current}
         run={run}
-        attach={() => request(item.id, { action: "attach", revision, en })}
+        attach={attach}
       />
     )
   const stage = entry ? result.fields : state

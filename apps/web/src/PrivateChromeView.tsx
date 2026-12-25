@@ -339,10 +339,7 @@ export function PrivateChromeView(props: ViewerProps) {
     }
   }
   const notes: Record<Notice, string> = {
-    opening: t(
-      "Ouverture de la fenêtre privée…",
-      "Opening the private window…",
-    ),
+    opening: t("Ouverture de la connexion…", "Opening sign-in…"),
     changed: t(
       "Vérifiez le champ actif avant de poursuivre. La dernière saisie n’a pas été envoyée.",
       "Check the active field before continuing. Your last input wasn’t sent.",
@@ -352,21 +349,21 @@ export function PrivateChromeView(props: ViewerProps) {
       "Couldn’t paste. Select a field, then paste a single line.",
     ),
     paused: t(
-      "La fenêtre privée a été masquée. Rouvrez-la pour continuer.",
-      "The private window was hidden. Reopen it to continue.",
+      "La fenêtre de connexion a été masquée. Reconnectez-vous pour continuer.",
+      "The sign-in window was hidden. Reconnect to continue.",
     ),
     occupied: t(
-      "La fenêtre privée est déjà ouverte. Fermez-la sur l’autre écran pour continuer.",
-      "The private window is already open. Close it on the other screen to continue.",
+      "La fenêtre de connexion est déjà ouverte. Fermez-la sur l’autre écran pour continuer.",
+      "The sign-in window is already open. Close it on the other screen to continue.",
     ),
     interrupted: t(
-      "La fenêtre privée est déconnectée. Reconnectez-vous ou annulez.",
-      "The private window is disconnected. Reconnect or cancel.",
+      "La connexion a été interrompue. Reconnectez-vous ou annulez.",
+      "The sign-in window disconnected. Reconnect or cancel.",
     ),
   }
   const label = active
     ? fieldLabel(active, en, site)
-    : t("Fenêtre privée", "Private window")
+    : t("Fenêtre de connexion", "Sign-in window")
   const commitLabel = manual
     ? t("Je suis connecté", "I’m signed in")
     : stage === "code"

@@ -18,16 +18,18 @@ import {
   writeActiveTabId,
 } from "./cdp"
 import {
+  type DesktopSite,
   desktopSite,
   loginLanding,
+  reviewStamp,
   taskLanding,
-  type DesktopSite,
 } from "./desktop-login-sites"
 
 type Marker = { id: string; port: number; target?: string; origin: string }
 type Runtime = {
   port: () => number
   recording: () => boolean
+  reviewed?: string
   gone?: (port: number) => boolean
 }
 const read = (path: string) => readFileSync(path, "utf8").trim()
@@ -85,13 +87,32 @@ async function closeTab(port: number, target: string) {
   throw Error()
 }
 
-async function checkLanding(site: DesktopSite, port: number, target: string) {
+async function checkLanding(
+  site: DesktopSite,
+  port: number,
+  target: string,
+  reviewed?: string,
+) {
   const tab = (await listPageTargets(port)).find((t) => t.id === target)
   if (!tab) return "tabClosed"
   const state = loginLanding(site, tab.url)
   if (state !== "home") return state
   const socket = await openSocket(tab.webSocketDebuggerUrl, undefined, 10000)
   try {
+    const sameDocument = async () => {
+      if (!reviewed) return true
+      const { frameTree } = (await socket.call("Page.getFrameTree")) as {
+        frameTree: {
+          frame: { loaderId: string; url: string; urlFragment?: string }
+        }
+      }
+      const frame = frameTree.frame
+      return (
+        reviewStamp(frame.loaderId, frame.url + (frame.urlFragment ?? "")) ===
+        reviewed
+      )
+    }
+    if (!(await sameDocument())) return "notReady"
     // Owner confirmation is required. This is a veto for an unfinished
     // sign-in, never proof of identity or a guess at why a form failed.
     const result = await evaluate(
@@ -106,7 +127,9 @@ async function checkLanding(site: DesktopSite, port: number, target: string) {
     )
     if (result === "wrongTab" || result === "stillSigningIn") return result
     const after = (await listPageTargets(port)).find((t) => t.id === target)
-    return result === "confirmed" && after?.url === tab.url
+    return result === "confirmed" &&
+      after?.url === tab.url &&
+      (await sameDocument())
       ? { landing: taskLanding(site, tab.url) }
       : "notReady"
   } finally {
@@ -204,7 +227,7 @@ export async function desktopTab(
     return "cancelled"
   }
   if (action !== "finish" || !target) return "interrupted"
-  const result = await checkLanding(site, port, target)
+  const result = await checkLanding(site, port, target, runtime.reviewed)
   if (typeof result === "string") return result
   if (runtime.port() !== port || read(hold) !== id) throw Error()
   // Continue in the same profile. Drop the sign-in tab's history, form
@@ -226,6 +249,7 @@ if (import.meta.main) {
     console.log(
       await desktopTab(action, session, id, site, {
         port: () => boundCdpPort(session, 0),
+        reviewed: process.env.OPEN_BOT_LOGIN_REVIEW,
         gone: (port) =>
           Bun.spawnSync(
             [

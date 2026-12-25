@@ -7,6 +7,7 @@ import { publicAddress } from "./secret-requests"
 import { docker } from "./shell"
 
 export type WebsiteView = {
+  error?: string
   reason?:
     | "identifier"
     | "different_account"
@@ -36,6 +37,7 @@ export type WebsiteView = {
   external?: boolean
   restored?: boolean
   phase?:
+    | "checking"
     | "username"
     | "credentials"
     | "password"
