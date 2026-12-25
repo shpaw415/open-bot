@@ -3,6 +3,7 @@ import Button from "@shpaw415/mui-lite/Button"
 import { type RefObject, useCallback, useEffect, useId, useRef, useState } from "react"
 import { useDirtyFlag } from "./dirty-form"
 import type { Demonstration } from "./teach"
+import type { VncWindow } from "./ScreenView"
 import "./teach-capture.css"
 
 const MAX_STEPS = 8
@@ -32,10 +33,20 @@ export function TeachCapture({
   frame,
   fr,
   onReview,
+  mobile,
 }: {
   frame: RefObject<HTMLIFrameElement | null>
   fr: boolean
   onReview: (demo: Demonstration) => void
+  mobile?: {
+    commits: number
+    expanded: boolean
+    active: boolean
+    generation: number
+    onLock: (cb: () => void) => () => void
+    canDrive: () => boolean
+    onClose: () => void
+  }
 }) {
   const [open, setOpen] = useState(false)
   const [automatic, setAutomatic] = useState(false)
@@ -62,9 +73,10 @@ export function TeachCapture({
     (en: string, french: string) => (fr ? french : en),
     [fr],
   )
+  const canDrive = mobile?.canDrive
   const capture = useCallback(() => {
     clearPending()
-    if (full) return
+    if (full || (canDrive && !canDrive())) return
     setDuplicate(false)
     setError("")
     try {
@@ -83,10 +95,39 @@ export function TeachCapture({
         "Écran indisponible. Réessayez ou ajoutez des notes.",
       ),
     )
-  }, [frame, frames, full, clearPending, t])
+  }, [frame, frames, full, clearPending, t, canDrive])
+  const mobileCommits = mobile?.commits
+  const seen = useRef(mobileCommits)
+  const onLock = mobile?.onLock
+  useEffect(() => onLock?.(clearPending), [onLock, clearPending])
+  useEffect(() => {
+    if (mobileCommits === undefined || seen.current === mobileCommits) return
+    seen.current = mobileCommits
+    if (!automatic || full || !mobile?.active || !canDrive?.()) return
+    const target = frame.current
+    const doc = target?.contentDocument
+    const connection = () => (target?.contentWindow as VncWindow | null)?.UI?.rfb
+    if (!target || !doc) return
+    const rfb = connection()
+    if (!rfb) return
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      if (canDrive() && target.isConnected && frame.current === target &&
+        target.contentDocument === doc && connection() === rfb) capture()
+      else clearPending()
+    }, 550)
+    setPending(true)
+    return clearPending
+  }, [mobileCommits, mobile?.active, mobile?.generation, frame, canDrive, automatic, full, capture, clearPending])
+  useEffect(() => {
+    if (mobile?.expanded === false) {
+      cancel.current()
+      setVoice("idle")
+    }
+  }, [mobile?.expanded])
   useEffect(() => {
     const element = frame.current
-    if (!automatic || !open || !element || full) return
+    if (mobileCommits !== undefined || !automatic || !open || !element || full) return
     // Only the resulting pixels are captured. Rapid clicks form one step.
     let doc: Document | null = null
     function click(event: PointerEvent) {
@@ -108,7 +149,7 @@ export function TeachCapture({
       element.removeEventListener("load", bind)
       doc?.removeEventListener("pointerup", click, true)
     }
-  }, [automatic, open, frame, capture, full, clearPending])
+  }, [automatic, open, frame, capture, full, clearPending, mobileCommits])
   async function narrate() {
     const controller = new AbortController()
     const { signal } = controller
@@ -185,8 +226,10 @@ export function TeachCapture({
     setVoice("idle")
     setDuplicate(false)
     setError("")
+    mobile?.onClose()
   }
-  if (!open)
+  if (mobile && !mobile.expanded) return null
+  if (!open && !mobile)
     return (
       <Button size="small" onClick={() => setOpen(true)}>
         {t("Teach", "Enseigner")}

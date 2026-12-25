@@ -295,6 +295,9 @@ function SendKeys({
 }
 
 export type ScreenCardProps = {
+  touch?: boolean
+  fr?: boolean
+  onTouch?: () => void
   state: ScreenCardState
   path: string
   error: string
@@ -323,6 +326,7 @@ export type ScreenCardProps = {
 export function ScreenCard(props: ScreenCardProps) {
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const { state } = props
+  if (props.touch) return <TouchCard {...props} />
   const openStageButton = (
     <Button
       size="small"
@@ -449,6 +453,9 @@ export function ScreenCard(props: ScreenCardProps) {
         />
       ) : null}
       <div className="ob-screen-foot">
+        {(state === "live" || state === "opening") && props.onTouch && (
+          <TouchChoice fr={props.fr} onTouch={props.onTouch} />
+        )}
         {held ? (
           <>
             <Button
@@ -533,7 +540,118 @@ export function ScreenCard(props: ScreenCardProps) {
   )
 }
 
+function TouchChoice({ fr, onTouch }: { fr?: boolean; onTouch: () => void }) {
+  return (
+    <button
+      type="button"
+      className="ob-touch-choice"
+      data-ob-ui-protected="true"
+      onClick={onTouch}
+    >
+      {fr ? "Commandes tactiles" : "Touch controls"}
+    </button>
+  )
+}
+
+/** The mobile card is a preview. Only the foreground stage can send input. */
+function TouchCard(p: ScreenCardProps) {
+  const t = (english: string, french: string) => (p.fr ? french : english)
+  const title = {
+    older: t("Screen shared earlier", THREADS_UI.screenSharedOlder),
+    done: t("Screen returned to agent", THREADS_UI.screenHandedBack),
+    later: t("Postponed · agent waiting", THREADS_UI.screenSharedLater),
+    asleep: t("Desktop asleep", THREADS_UI.screenAsleep),
+    error: t("Screen unavailable", THREADS_UI.screenUnavailable),
+    opening: t("Opening screen…", THREADS_UI.screenOpeningNow),
+    opened: t("Screen open", THREADS_UI.screenOpenedAside),
+    live: t(
+      "The agent needs you · View only",
+      `${THREADS_UI.screenNeedYou} · ${THREADS_UI.screenLiveView}`,
+    ),
+    held: t("You have control", THREADS_UI.screenYouDriveShort),
+  }[p.state]
+  const held = p.state === "held"
+  const live = p.state === "live"
+  return (
+    <div className="ob-screen-card ob-touch-card" data-ob-ui-protected="true">
+      <div className="ob-screen-head">
+        <strong>{title}</strong>
+        {p.timeLabel && <small>{p.timeLabel}</small>}
+        {live && (
+          <span>
+            {t(
+              "Take control, complete the task, then return the screen.",
+              "Prenez le contrôle, faites l’action puis rendez la main.",
+            )}
+          </span>
+        )}
+        {p.state === "error" && <span role="alert">{p.error}</span>}
+      </div>
+      {live && p.path && (
+        <div className="ob-screen-media" inert>
+          <VncFrame
+            key={p.reloadKey}
+            title={title}
+            path={p.path}
+            interactive={false}
+          />
+        </div>
+      )}
+      <div className="ob-screen-foot">
+        {live && (
+          <Button
+            variant="contained"
+            disabled={p.takeDisabled}
+            onClick={p.onTakeControl}
+          >
+            {t("Take control", THREADS_UI.takeControl)}
+          </Button>
+        )}
+        {p.state === "opened" ? (
+          <Button onClick={p.onCloseStage}>
+            {t("Close screen", THREADS_UI.screenCloseStage)}
+          </Button>
+        ) : p.state === "asleep" ? (
+          <Button onClick={p.onStartDesktop}>
+            {t("Start desktop", THREADS_UI.screenStartDesktop)}
+          </Button>
+        ) : p.state === "error" ? (
+          <Button onClick={p.onRetry}>
+            {t("Retry", THREADS_UI.screenRetry)}
+          </Button>
+        ) : p.state === "later" ? (
+          <Button onClick={p.onResume}>
+            {t("Resume", THREADS_UI.screenResume)}
+          </Button>
+        ) : (
+          <Button onClick={p.onOpenStage}>
+            {held
+              ? t("Resume control", "Reprendre le contrôle")
+              : t("Open screen", THREADS_UI.screenOpenStage)}
+          </Button>
+        )}
+        {live && (
+          <Button disabled={p.doneDisabled} onClick={p.onDone}>
+            {t("Done", THREADS_UI.screenDonePlain)}
+          </Button>
+        )}
+        {held && (
+          <Button disabled={p.doneDisabled} onClick={p.onReleaseSilent}>
+            {t("Return silently", THREADS_UI.screenReleaseSilent)}
+          </Button>
+        )}
+        {(live || ["opening", "asleep", "error"].includes(p.state)) && (
+          <Button onClick={p.onLater}>
+            {t("Later", THREADS_UI.screenLater)}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export type ScreenStageProps = {
+  onTouch?: () => void
   onTeach?: (demo: Demonstration) => void
   fr?: boolean
   /** Thread title shown in the status pill. */
@@ -777,6 +895,9 @@ export function ScreenStage(props: ScreenStageProps) {
         className={`ob-screen-dock${dockIdle ? " ob-screen-dock-idle" : ""}`}
         data-ob-tour="desktop.controls"
       >
+        {props.onTouch && !props.held && (
+          <TouchChoice fr={props.fr} onTouch={props.onTouch} />
+        )}
         <Button
           size="small"
           variant="contained"

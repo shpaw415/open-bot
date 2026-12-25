@@ -1,0 +1,325 @@
+.ob-mvnc {
+  position: relative;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+  color: var(--ob-text);
+  background: var(--ob-surface);
+  font-size: 0.875rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  border-radius: 12px;
+}
+.ob-mvnc-window {
+  position: fixed;
+  z-index: 1500;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100dvh;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  border-radius: 0;
+}
+.ob-mvnc-attention {
+  z-index: 2100;
+}
+.ob-mvnc [hidden] {
+  display: none;
+}
+.ob-mvnc
+  :is(
+    .ob-mvnc-bar,
+    .ob-mvnc-head,
+    .ob-mvnc-note,
+    .ob-mvnc-error,
+    .ob-mvnc-keyboard,
+    .ob-mvnc-pad
+  ) {
+  flex: none;
+  padding: 5px 8px;
+}
+.ob-mvnc-head,
+.ob-mvnc-bar,
+.ob-mvnc-note,
+.ob-mvnc-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ob-mvnc-note,
+.ob-mvnc-row {
+  justify-content: space-between;
+}
+.ob-mvnc-row,
+.ob-mvnc-bar {
+  flex-wrap: wrap;
+}
+.ob-mvnc-note,
+.ob-mvnc-error {
+  background: var(--ob-elevated);
+  color: var(--ob-text-2);
+}
+.ob-mvnc-note button {
+  flex: none;
+}
+.ob-mvnc [role="alert"] {
+  color: var(--ob-danger);
+}
+.ob-mvnc-title {
+  min-width: 0;
+  flex: 1;
+  padding-inline: 5px;
+}
+.ob-mvnc-title span {
+  display: block;
+  color: var(--ob-text-2);
+  line-height: 1.15;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ob-mvnc[data-driving="true"] .ob-mvnc-title strong {
+  color: var(--ob-success);
+}
+.ob-mvnc-map {
+  flex: none;
+  position: relative;
+  width: 48px;
+  height: 30px;
+  background: var(--ob-nav-bg);
+  outline: 1px solid var(--ob-muted);
+  border-radius: 3px;
+}
+.ob-mvnc-map i {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--ob-accent);
+  background: color-mix(in srgb, var(--ob-accent) 18%, transparent);
+}
+.ob-mvnc button,
+.ob-touch-choice {
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  box-sizing: border-box;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ob-mvnc button:not(.MUI_Button),
+.ob-touch-choice {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--ob-text);
+  background: var(--ob-elevated);
+  border-radius: 10px;
+  border: 1px solid var(--ob-border);
+  padding: 6px 8px;
+  cursor: pointer;
+}
+.ob-mvnc button.ob-mvnc-primary,
+.ob-mvnc button[aria-pressed="true"] {
+  color: var(--ob-accent-btn-text);
+  background: var(--ob-accent-btn);
+  border-color: transparent;
+}
+.ob-mvnc button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ob-mvnc button:enabled:active {
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+.ob-mvnc :focus-visible,
+.ob-touch-choice:focus-visible {
+  outline: 3px solid var(--ob-accent);
+  outline-offset: 1px;
+}
+.ob-mvnc-bar {
+  justify-content: space-evenly;
+}
+.ob-mvnc-bar button {
+  flex: 1 0 44px;
+}
+.ob-mvnc-bar .ob-mvnc-primary {
+  flex: 1.25 0 auto;
+}
+.ob-mvnc-caption {
+  display: none;
+}
+@container (min-width: 580px) {
+  .ob-mvnc-caption {
+    display: inline;
+  }
+  .ob-mvnc-bar button {
+    flex-basis: auto;
+  }
+}
+.ob-mvnc-surface {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 44px;
+  overflow: clip;
+  background: #07090c;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.ob-mvnc-wrapper {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+.ob-mvnc-wrapper iframe {
+  pointer-events: none;
+  display: block;
+  border: 0;
+  max-width: none;
+  max-height: none;
+}
+.ob-mvnc:not([data-status="ready"]) .ob-mvnc-wrapper {
+  visibility: hidden;
+}
+.ob-mvnc-cursor {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 26px;
+  height: 26px;
+  border: 2px solid #fff;
+  box-shadow:
+    0 0 0 1px #000,
+    inset 0 0 0 1px #000;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.ob-mvnc-cursor::before,
+.ob-mvnc-cursor::after {
+  position: absolute;
+  content: "";
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: 12px;
+  background: #fff;
+  box-shadow: 0 0 0 1px #000;
+  transform: translate(-50%, -50%);
+}
+.ob-mvnc-cursor::after {
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+.ob-mvnc-pad .ob-mvnc-row button {
+  flex: 1 0 auto;
+}
+.ob-mvnc-pad .ob-mvnc-row + .ob-mvnc-row {
+  margin-top: 4px;
+}
+.ob-mvnc-keyboard input {
+  flex: 1 0 72px;
+  width: 0;
+  min-width: 0;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  font-size: max(16px, 1rem);
+  background: var(--ob-app-bg);
+  color: var(--ob-text);
+  border: 1px solid var(--ob-muted);
+  border-radius: 10px;
+}
+.ob-mvnc-keyboard small {
+  display: block;
+  margin-top: 4px;
+}
+.ob-mvnc-sheet {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(100% - 8px, 480px);
+  border-radius: 14px;
+  padding: 10px;
+  border: 1px solid var(--ob-border);
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 42%);
+  max-height: calc(100% - 8px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--ob-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ob-mvnc-window .ob-mvnc-sheet {
+  bottom: calc(4px + env(safe-area-inset-bottom, 0px));
+  max-height: calc(
+    100% -
+    8px -
+    env(safe-area-inset-bottom, 0px) -
+    env(safe-area-inset-top, 0px)
+  );
+  max-width: calc(
+    100% -
+    8px -
+    env(safe-area-inset-left, 0px) -
+    env(safe-area-inset-right, 0px)
+  );
+}
+.ob-mvnc-sheet > * {
+  flex-shrink: 0;
+}
+.ob-mvnc-sheet p {
+  margin: 0;
+}
+.ob-mvnc-sheet .ob-teach-capture {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0;
+}
+.ob-mvnc-sheet :is(input, textarea) {
+  font-size: max(16px, 1rem);
+}
+.ob-mvnc-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(116px, 100%), 1fr));
+  gap: 6px;
+}
+.ob-mvnc .ob-mvnc-assist {
+  position: static;
+  align-self: center;
+  flex: none;
+  transform: none;
+  max-height: 50%;
+  box-shadow: none;
+  padding: 0;
+}
+.ob-mvnc-assist .ob-screen-pop {
+  position: static;
+  transform: none;
+  min-width: 0;
+  max-width: 100%;
+  align-self: center;
+  box-sizing: border-box;
+  box-shadow: none;
+  border: 0;
+}
+.ob-mvnc-shade {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  touch-action: none;
+}

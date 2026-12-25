@@ -1,5 +1,5 @@
 import Button from "@shpaw415/mui-lite/Button"
-import { type RefObject, useEffect, useRef, useState } from "react"
+import { type RefObject, useLayoutEffect, useRef, useState } from "react"
 import { connectLive, type LiveState } from "./live-assist"
 
 export function LiveAssist({
@@ -7,22 +7,45 @@ export function LiveAssist({
   path,
   fr,
   close,
+  stopRef,
+  canDrive,
+  onPoint,
+  previewPoint,
 }: {
   frame: RefObject<HTMLIFrameElement | null>
   path: string
   fr: boolean
   close: () => void
+  stopRef?: RefObject<(() => void) | null>
+  canDrive?: () => boolean
+  onPoint?: (x: number, y: number) => void
+  previewPoint?: (x?: number, y?: number) => void
 }) {
   const session = useRef<ReturnType<typeof connectLive> | null>(null)
   const [state, set] = useState<LiveState>({ phase: "ended", message: "" })
   const [voice, setVoice] = useState(false)
   const [text, draft] = useState("")
-  useEffect(() => () => session.current?.stop(), [])
+  useLayoutEffect(() => {
+    const stop = () => session.current?.stop()
+    if (stopRef) stopRef.current = stop
+    return () => {
+      if (stopRef) stopRef.current = null
+      stop()
+    }
+  }, [stopRef])
   const start = () => {
-    if (!frame.current) return
+    if (!frame.current || (canDrive && !canDrive())) return
     set({ phase: "connecting", message: "" })
     try {
-      session.current = connectLive(frame.current, path, voice, set)
+      session.current = connectLive(
+        frame.current,
+        path,
+        voice,
+        set,
+        canDrive,
+        onPoint,
+        previewPoint,
+      )
     } catch (e) {
       set({ phase: "ended", message: String(e) })
     }

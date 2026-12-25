@@ -32,6 +32,20 @@ Delegated agent teams appear in the chat as an **Open council** button (one per 
 
 When the agent needs your hands, it posts a screen marker that renders a **guided handoff card** — « L'agent a besoin de vous » with three steps (Prenez le contrôle → Faites l'action → Rendez la main) above the live view-only frame. Taking control happens in place inside the card (send-keys row, paste, keyboard); « C'est fait, à toi » releases and re-prompts the agent, « Rendre sans message » releases silently, and postponing leaves a floating pill until you resume. The Desktop tab and the `?screen=1` stage share one frame with a floating dock (control toggle, applications popover, fit control, reload, fullscreen, pop-out while held).
 
+### Using your phone
+
+On phones, the dashboard automatically opens the touch viewer. You can scroll past the preview in chat without clicking the remote desktop.
+
+To turn touch controls off, release control if needed and choose **More → Classic viewer**. To turn them back on, choose **Touch controls** on the handoff card or Desktop toolbar. This browser remembers your choice.
+
+1. Select **Open screen** to look around. Tap a detail in the overview to enlarge it, slide to pan and pinch to zoom. **Fit** shows the entire desktop. These gestures leave the remote application alone.
+2. Select **Take control**. Slide a finger to move the crosshair, lift it to reposition your hand, then tap anywhere on the picture to click at the crosshair. Use **Mode → Scroll** to scroll the remote page or **Mode → Inspect** to read without clicking.
+3. Open **More** for right-click, double-click, drag and the direction pad. To drag, aim at the item, choose **Start drag**, move it and tap **Drop**. The viewer drops it after ten seconds of inactivity.
+4. Click the desktop field first. Open **Keyboard**, review one line and tap **Type**. Check the result on the desktop. Only **Keys → Enter** sends Enter. The draft accepts up to 256 printable ASCII characters and these French letters in any combination, `éèêëàâçîïôùûüÿœÉÈÀ`. Unsupported text sends no keys. Hiding the keyboard discards the draft.
+5. In chat, choose **Release → Done and tell agent** or **Return silently**. Closing the picture alone keeps the agent paused. Use **Resume control** to continue. Returning a screen from an attention request leaves its question for you to answer.
+
+If the viewer pauses, check whether someone else is using the desktop before resuming. If a connection breaks while typing, check for partial text before trying again.
+
 <h2 id="teach-mode" className="scroll-mt-24">Teach Mode</h2>
 
 Choose **Turn into automation** below an assistant reply, or take control of the desktop and select **Teach** to demonstrate the task yourself.
