@@ -1,14 +1,21 @@
-import { expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { join } from "node:path"
-import { type CdpSocket, evaluate, listPageTargets, openSocket } from "./cdp"
-import { DesktopGuide } from "./desktop-guided"
+import { expect } from "bun:test"
+import { type CdpSocket, evaluate } from "./cdp"
+import type { DesktopGuide } from "./desktop-guided"
 import { type DesktopSite, desktopSite } from "./desktop-login-sites"
-
-const headed = test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")
-const owner = "fixture@example.test"
-const password = "fixture-password"
-const code = "123456"
+import {
+  code,
+  commit,
+  editor,
+  headed,
+  input,
+  inspect,
+  openEditor,
+  owner,
+  password,
+  type View,
+  waitForPage,
+  withChrome,
+} from "./login-fixture"
 
 const facebook = `<form id="login_form" method="post" action="/login/">
   <input id="email" name="email" autocomplete="username">
@@ -38,21 +45,6 @@ function html(body: string) {
   )
 }
 
-async function until<T>(ready: () => T | Promise<T>) {
-  for (let i = 0; i < 120; i++) {
-    const result = await ready()
-    if (result) return result
-    await Bun.sleep(50)
-  }
-  throw Error("Chrome did not reach the expected state")
-}
-
-function waitForPage(tab: CdpSocket, condition: string) {
-  return until(() =>
-    evaluate(tab, `document.readyState==='complete' && (${condition})`),
-  )
-}
-
 type Fixture = {
   guide: DesktopGuide
   tab: CdpSocket
@@ -64,8 +56,6 @@ type Fixture = {
 async function exercise(host: string, run: (f: Fixture) => Promise<void>) {
   const pinned = desktopSite(`https://${host}`)
   if (!pinned) throw Error("Missing pinned service")
-  const home = mkdtempSync("/tmp/ob-guided-")
-  const profile = join(home, "profile")
   const posts: Fixture["posts"] = []
   // Both destinations are loopback. A second port represents Google's
   // separate account page or a destination outside the selected service.
@@ -144,104 +134,18 @@ async function exercise(host: string, run: (f: Fixture) => Promise<void>) {
     entry: origin + new URL(pinned.entry).pathname,
     landing: `${pinned.name === "Google" ? other.url.origin : origin}/`,
   }
-  const chrome = Bun.spawn(
-    [
-      process.env.CHROMIUM_EXECUTABLE_PATH || "/usr/bin/google-chrome",
-      "--disable-search-engine-choice-screen",
-      "--password-store=basic",
-      "--disable-background-networking",
-      "--disable-features=HttpsUpgrades",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--no-sandbox",
-      `--user-data-dir=${profile}`,
-      "--remote-debugging-port=0",
-      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-      "about:blank",
-    ],
-    { env: { ...process.env, HOME: home }, stderr: "ignore", stdout: "ignore" },
-  )
   try {
-    const active = join(profile, "DevToolsActivePort")
-    await until(
-      () =>
-        existsSync(active) &&
-        /^[1-9]\d{0,4}\n/.test(readFileSync(active, "utf8")),
-    )
-    const port = Number(readFileSync(active, "utf8").split("\n")[0])
-    const target = await until(async () => (await listPageTargets(port))[0])
-    const tab = await openSocket(target.webSocketDebuggerUrl)
-    const guide = new DesktopGuide(site, port, target.id, () => true)
-    try {
-      await tab.call("Page.bringToFront")
-      await tab.call("Page.navigate", { url: site.entry })
-      await waitForPage(tab, "document.forms.length && document.hasFocus()")
-      await run({ guide, tab, site, otherOrigin: other.url.origin, posts })
-    } finally {
-      guide.close()
-      tab.close()
-    }
+    await withChrome(site, async (page) => {
+      await waitForPage(
+        page.tab,
+        "document.forms.length && document.hasFocus()",
+      )
+      await run({ ...page, otherOrigin: other.url.origin, posts })
+    })
   } finally {
-    chrome.kill()
-    await chrome.exited
     provider.stop(true)
     other.stop(true)
-    rmSync(home, { recursive: true, force: true })
   }
-}
-
-type View = Awaited<ReturnType<DesktopGuide["run"]>>
-async function inspect(guide: DesktopGuide, phase: string) {
-  return until(async () => {
-    const result = await guide.run({ action: "inspect" })
-    if (result.phase === phase) return result
-  })
-}
-
-async function editor(guide: DesktopGuide, stage: string) {
-  await inspect(guide, stage)
-  return openEditor(guide, stage)
-}
-
-async function openEditor(guide: DesktopGuide, stage: string) {
-  const view = await guide.run({ action: "editor", stage, en: true })
-  expect(view.generation).toBeTruthy()
-  expect(view.controls).toMatchObject(
-    stage === "credentials"
-      ? [{ role: "username" }, { role: "password" }]
-      : [{ role: stage }],
-  )
-  const image = new Bun.Image(Buffer.from(view.image ?? "", "base64"))
-  expect(await image.metadata()).toMatchObject({
-    width: 480,
-    height: 216,
-    format: "jpeg",
-  })
-  return view
-}
-
-async function input(
-  guide: DesktopGuide,
-  view: View,
-  event: Record<string, unknown>,
-) {
-  const result = await guide.run({
-    action: "input",
-    generation: view.generation,
-    event,
-  })
-  expect(result.generation).toBeTruthy()
-  expect(JSON.stringify(result)).not.toContain(owner)
-  expect(JSON.stringify(result)).not.toContain(password)
-  return result
-}
-
-async function commit(guide: DesktopGuide, view: View) {
-  const result = await guide.run({
-    action: "commit",
-    generation: view.generation,
-  })
-  expect(result.phase).toBe("checking")
 }
 
 headed(
@@ -801,6 +705,7 @@ headed(
       })
       for (const hint of [
         "Wrong password? Reset it.",
+        "Repeated incorrect password attempts can lock your account.",
         "If your password is incorrect, try again.",
       ]) {
         await evaluate(
@@ -965,6 +870,78 @@ headed(
         expect(posts).toHaveLength(0)
       },
     )
+  },
+  30000,
+)
+
+headed(
+  "Amazon password guidance is never a confirmed refusal",
+  async () => {
+    await exercise("amazon.com", async ({ guide, tab, posts }) => {
+      await evaluate(
+        tab,
+        `document.body.innerHTML=${JSON.stringify(amazonPassword)}
+      document.forms[0].onsubmit=()=>{
+        document.body.insertAdjacentHTML('afterbegin','<div id="auth-warning-message-box">Repeated incorrect password attempts can lock your account.</div>')
+        return false
+      }`,
+      )
+      await commit(
+        guide,
+        await input(guide, await editor(guide, "password"), {
+          type: "paste",
+          text: password,
+        }),
+      )
+      expect(await guide.run({ action: "inspect" })).toEqual({
+        phase: "checking",
+      })
+      expect(await guide.run({ action: "inspect" })).toEqual({
+        phase: "checking",
+      })
+      expect(posts).toHaveLength(0)
+    })
+  },
+  30000,
+)
+
+headed(
+  "Amazon recognizes complete account lookup errors and ignores advice",
+  async () => {
+    await exercise("amazon.com", async ({ guide, tab, posts }) => {
+      await evaluate(
+        tab,
+        `document.forms[0].onsubmit=()=>{
+      document.body.insertAdjacentHTML('afterbegin','<div id="auth-error-message-box">If we cannot find an account with that email address, check your spelling.</div>')
+      return false
+    }`,
+      )
+      await commit(
+        guide,
+        await input(guide, await editor(guide, "username"), {
+          type: "paste",
+          text: owner,
+        }),
+      )
+      expect(await guide.run({ action: "inspect" })).toEqual({
+        phase: "checking",
+      })
+      for (const message of [
+        "We cannot find an account with that email address.",
+        "The email address you entered is not connected to an account.",
+      ]) {
+        await evaluate(
+          tab,
+          "document.getElementById('auth-error-message-box').innerText=" +
+            JSON.stringify(message),
+        )
+        expect(await guide.run({ action: "inspect" })).toMatchObject({
+          phase: "rejected",
+          reason: "identifier",
+        })
+      }
+      expect(posts).toHaveLength(0)
+    })
   },
   30000,
 )

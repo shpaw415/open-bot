@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase, type QuestionSpec } from "@open-bot/db"
-import { parseQuestion, questionAnswer } from "./agent-questions"
+import { askLine, parseQuestion, questionAnswer } from "./agent-questions"
 import { fireCronJob, settleCronNotices, supervised } from "./cron"
 import * as docker from "./docker"
+import { desktopServices } from "./nav/desktop-login-sites"
 import { sha256 } from "./passwords"
 import * as screens from "./screens"
 import { createServer } from "./server"
@@ -19,6 +20,24 @@ const spec: QuestionSpec = {
   recommended: null,
 }
 const marker = `[ob-ask]${JSON.stringify(spec)}`
+
+test("the question and screen prompts teach the same built-in website connections", () => {
+  for (const prompt of [
+    askLine("ses_a", false),
+    askLine("ses_a", true),
+    screens.vncSystemLine("ses_a", 5902),
+  ]) {
+    expect(prompt).toContain("ob-chrome --session ses_a login SERVICE once")
+    expect(prompt).toContain("ob-chrome --session ses_a login --list")
+    expect(prompt).toContain(desktopServices.map((s) => s.id).join(", "))
+    expect(prompt).toContain("outlook-work for work or school")
+    expect(prompt).toContain("never third-party OAuth")
+    expect(prompt).toContain("Connect to [site]")
+    expect(prompt).toContain("owner submits each step")
+    expect(prompt).toContain("resumes the task automatically")
+    expect(prompt).toContain("Leave the account signed in")
+  }
+})
 
 test("only explicit, well-formed requests and answers have meaning", () => {
   expect(parseQuestion(marker)).toEqual(spec)

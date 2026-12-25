@@ -8,6 +8,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { desktopServices } from "../apps/control/src/nav/desktop-login-sites"
 
 const script = join(import.meta.dir, "ob-ask.sh")
 
@@ -84,25 +85,58 @@ test("ob-chrome login sends each shortcut as a website v2 root request and prese
     const body = Bun.file(join(home, "curl.body"))
     for (const args of [
       ["facebook", "extra"],
+      ["--list", "extra"],
+      ["discover", "--list"],
+      ["discover", "outlook"],
+      ["outlook", "--path", "/mail"],
+      ["etsy", "--origin", "https://example.org"],
+      ["newegg-ca/"],
+      ["ebay-ca#fragment"],
+      ["sub.aliexpress.com"],
+      ["aliabba?next=example"],
+      ["alibaba.com.example.org"],
+      ["https://www.amazon.com/login?token=private-test"],
+      ["https://github.com/login#fragment"],
+      ["https://github.com/oauth/authorize"],
+      ["https://outlook.office.com/mail/1/"],
+      ["https://login.microsoftonline.com/common/login"],
+      ["https://test.github.com/login"],
+      ["https://owner:private-test@example.org/login"],
+      ["https://example.org/login?token=private-test"],
+      ["https://example.org/a/../login"],
+      ["https://example.org:443/login"],
       ["amazon-ca/login"],
       ["google?redirect=example"],
       ["google:https://example.org"],
       ["discover", "google"],
       ["unknown"],
     ]) {
-      expect((await login(...args)).code).toBe(1)
+      const refused = await login(...args)
+      expect(refused.code, args.join(" ")).toBe(1)
+      expect(refused.stdout + refused.stderr).not.toContain("private-test")
       expect(await body.exists()).toBe(false)
     }
+    const shortcuts = desktopServices.flatMap(
+      ({ id, name, aliases = [], origin }) =>
+        [id, name, ...aliases].map((target) => [target, origin, "/"]),
+    )
     for (const [target, origin, path] of [
-      ["facebook", "https://www.facebook.com", "/"],
-      ["amazon", "https://www.amazon.com", "/"],
+      ...shortcuts,
+      ["Google", "https://accounts.google.com", "/"],
       ["amazon-us", "https://www.amazon.com", "/"],
-      ["amazon-ca", "https://www.amazon.ca", "/"],
-      ["google", "https://accounts.google.com", "/"],
+      ["Amazon Canada", "https://www.amazon.ca", "/"],
+      ["Outlook", "https://outlook.live.com", "/"],
+      ["Outlook Work", "https://outlook.office.com", "/"],
+      ["AliExpress", "https://www.aliexpress.com", "/"],
+      ["Aliabba", "https://login.alibaba.com", "/"],
+      ["  Newegg   Canada ", "https://secure.newegg.ca", "/"],
+      ["eBay-US", "https://signin.ebay.com", "/"],
+      ["https://ebay.ca/signin", "https://signin.ebay.ca", "/"],
+      ["https://facebook.com/login/", "https://www.facebook.com", "/"],
       ["https://example.org/login", "https://example.org", "/login"],
     ]) {
       const result = await login(target)
-      expect(result.code, result.stderr).toBe(0)
+      expect(result.code, `${target} ${result.stderr}`).toBe(0)
       const receipt = JSON.parse(result.stdout)
       expect(receipt.waiting).toBe(true)
       expect(receipt.operation).toMatch(/^[0-9a-f-]{36}$/)
@@ -119,7 +153,7 @@ test("ob-chrome login sends each shortcut as a website v2 root request and prese
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
-})
+}, 20000)
 
 const ASK = [
   "confirm",
@@ -299,6 +333,8 @@ test("usage errors never reach the control plane, and the token never leaves the
     const help = await run(home, ["--help"])
     expect(help.code).toBe(0)
     expect(help.stderr).toContain("ob-chrome --session ID login SERVICE once")
+    expect(help.stderr).toContain("ob-chrome --session ID login --list")
+    expect(help.stderr).toContain("login status OPERATION_ID")
     expect(help.stderr).toContain("Connect to [site]")
     expect(help.stderr).toContain("connection modal")
     expect(help.stderr).toContain("resumes the task automatically")

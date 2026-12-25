@@ -4,7 +4,9 @@ if [ "${1:-}" != "--session" ] || [ -z "${2:-}" ]; then
   echo "usage: ob-chrome --session SESSION navigate URL | tab [list [--full]|new [URL]|close [N] [--last]|switch N] | newtab URL | tabs [--full] | switch N | closetab [N] [--last] | dialog stay|leave [--text TEXT] | url [--frame[=MATCH]] | back | forward | reload [--fresh] [--frame[=MATCH]] | cache clear [--origin URL] [--cookies] [--reload] | console [--frame] [--level L] [--all | --since ISO|+5m] [--origin URL] [--limit N] [--clear] | network [--frame] [N] [--body] | metrics | dom | eval [--frame[=MATCH]] [--raw] [--timeout SEC] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]" >&2
   echo "SESSION is the screen id in the system instructions. Every call prints one JSON line; on a typed receipt exit 1 is a definite refusal, 2 sent-but-unverified, 3 waitable (usage and connection errors exit 1 with no JSON line)." >&2
   echo "       ob-chrome --session SESSION emulate color-scheme light|dark|auto" >&2
-  echo "       ob-chrome --session SESSION login SERVICE (facebook, amazon or amazon-us for US, amazon-ca for Canada, google for Google Account only, never third-party OAuth)" >&2
+  echo "       ob-chrome --session SESSION login --list (local service names, aliases and destinations)" >&2
+  echo "       ob-chrome --session SESSION login SERVICE (e.g. outlook, outlook-work, etsy, aliexpress, alibaba, newegg-ca)" >&2
+  echo "       Keep stores and accounts separate. Google Account only, never third-party OAuth." >&2
   echo "       Run once without searching for or opening a login page. No credentials or vault. When waiting=true, point to “Connect to [site]” and end the turn." >&2
   echo "       The owner submits each step in Open-Bot's connection modal. Never give browser instructions, operate the screen or retry." >&2
   echo "       After the owner confirms the account, Open-Bot resumes the task automatically in this thread's regular Chrome. Leave the account signed in." >&2
@@ -38,18 +40,18 @@ if [ "${1:-}" = login ]; then
       exec ob-ask website --session "$session" --mode request --discovery "$id" --revision "$revision" "$@" ;;
   esac
   [ "$#" = 2 ] || exit 1
-  path=/
-  case "$mode:$2" in
-    auto:facebook) origin=https://www.facebook.com ;;
-    auto:amazon|auto:amazon-us) origin=https://www.amazon.com ;;
-    auto:amazon-ca) origin=https://www.amazon.ca ;;
-    auto:google) origin=https://accounts.google.com ;;
-    auto:https://*|discover:https://*)
-      site=${2#https://}
-      origin=https://${site%%/*}
-      path=${2#"$origin"} ;;
-    *) echo "Use facebook, amazon, amazon-us, amazon-ca, google or the site's HTTPS login URL." >&2; exit 1 ;;
-  esac
+  cli=/opt/open-bot/nav/desktop-login-cli.ts
+  # In the source checkout use the same module copied into the desktop image.
+  if [ "${0##*/}" = ob-chrome.sh ]; then
+    cli="$(dirname "$0")/../../apps/control/src/nav/desktop-login-cli.ts"
+  fi
+  if [ "$mode:$2" = auto:--list ]; then
+    exec bun --no-env-file "$cli" --list
+  fi
+  url=$(bun --no-env-file "$cli" "$mode" "$2")
+  site=${url#https://}
+  origin=https://${site%%/*}
+  path=${url#"$origin"}
   exec ob-ask website --session "$session" --mode "$mode" --origin "$origin" --path "${path:-/}"
 fi
 if [ "${1:-}" = vault ]; then

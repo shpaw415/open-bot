@@ -16,7 +16,7 @@ import AccessibleDialog from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
 import { ChatMarkdown } from "./chat-markdown"
 import { formatFrWhen } from "./dashboard-data"
-import { DesktopWebsiteLogin } from "./DesktopWebsiteLogin"
+import { connectionSite, DesktopWebsiteLogin } from "./DesktopWebsiteLogin"
 import { useEventStream } from "./hooks"
 import { ChatIcon, CloseIcon, HelpIcon, LockIcon, ScheduleIcon } from "./icons"
 import { ControlRecovery } from "./mobile-vnc/control"
@@ -1161,7 +1161,12 @@ function QuestionHistory({
             <div className="ob-request-note">
               {q.label} · {formatQuestionWhen(q.answeredAt ?? q.createdAt, en)}
             </div>
-            <h3>{q.spec.signIn?.desktop ? (en ? "Sign in to " : "Connexion à ") + q.spec.signIn.desktop : q.spec.title}</h3>
+            <h3>
+              {q.spec.signIn?.desktop
+                ? (en ? "Sign in to " : "Connexion à ") +
+                  connectionSite(q.spec.signIn.desktop, en)
+                : q.spec.title}
+            </h3>
             <p>{q.spec.signIn?.desktop ? q.spec.signIn.origin : q.spec.question}</p>
             <p>{settledSummary(q, en)}</p>
             {onOpenThread && (

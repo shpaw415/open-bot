@@ -158,7 +158,7 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
         (await pages())[0]!.webSocketDebuggerUrl,
       )
       await evaluate(original, "document.body.innerHTML='<input value=draft>'")
-      for (const host of origins) {
+      for (const host of [...origins, "github.com"]) {
         const id = crypto.randomUUID()
         const pinned = desktopSite("https://" + host)!
         const origin = fixture.url.origin
@@ -166,6 +166,7 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
           ...pinned,
           origin,
           entry: origin + new URL(pinned.entry).pathname,
+          login: pinned.login?.map((rule) => ({ ...rule, origin })),
           landing: origin + "/",
         }
         const cmd = (action: string) =>
@@ -214,6 +215,15 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
           tab,
           "document.body.innerHTML='<main>Account</main>'; localStorage.setItem('fixture', 'owner-session')",
         )
+        if (host === "github.com") {
+          expect(await cmd("finish")).toBe("stillSigningIn")
+          await evaluate(
+            tab,
+            "document.body.innerHTML='<header><button hidden data-login>Account</button></header>'",
+          )
+          expect(await cmd("finish")).toBe("stillSigningIn")
+          await evaluate(tab, "document.querySelector('button').hidden=false")
+        }
         await original.call("Page.bringToFront")
         expect(await cmd("finish")).toBe("wrongTab")
         await tab.call("Page.bringToFront")
@@ -234,6 +244,32 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
             reviewStamp(frameTree.frame.loaderId, site.landing + "?authuser=2"),
           ),
         ).toBe("notReady")
+        if (host === "github.com") {
+          for (const pending of [
+            '<input name="otp">',
+            '<input id="login_field" name="login">',
+            '<input name="captcha">',
+          ]) {
+            await evaluate(
+              tab,
+              "document.body.insertAdjacentHTML('beforeend'," +
+                JSON.stringify(pending) +
+                ")",
+            )
+            expect(await finish(reviewed)).toBe("stillSigningIn")
+            expect(await cmd("finish")).toBe("stillSigningIn")
+            await evaluate(tab, "document.querySelector('input').remove()")
+          }
+          await evaluate(
+            tab,
+            "document.querySelector('button').style='position:absolute;top:2500px'",
+          )
+          expect(await finish(reviewed)).toBe("stillSigningIn")
+          await evaluate(
+            tab,
+            "document.querySelector('button').removeAttribute('style')",
+          )
+        }
         expect(await finish(reviewed)).toBe("completed")
         tab.close()
         expect(existsSync(file + ".hold")).toBe(false)

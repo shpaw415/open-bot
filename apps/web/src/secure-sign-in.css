@@ -697,6 +697,12 @@
 .ob-connect-dialog .ob-connect-preview:focus-visible {
   outline-offset: -3px;
 }
+.ob-connect-dialog .ob-connect-number {
+  display: block;
+  margin: 0 auto 12px;
+  max-width: 100%;
+  border-radius: 6px;
+}
 .ob-connect-dialog .ob-connect-wait {
   text-align: center;
   padding-block: 16px;

@@ -23,6 +23,8 @@ export type WebsiteView = {
     | "unknown"
     | "changed"
     | "correction_changed"
+    | "challenge"
+    | "account_picker"
     | "destination"
     | "timeout"
     | "unavailable"
@@ -34,7 +36,12 @@ export type WebsiteView = {
   identity?: string
   ambiguous?: boolean
   entries?: { handle: string; label: "sign_in" | "facebook" }[]
-  identifier?: "email" | "phone" | "email_or_phone" | "username"
+  identifier?:
+    | "email"
+    | "phone"
+    | "email_or_phone"
+    | "email_or_username"
+    | "username"
   recipient?: string
   external?: boolean
   restored?: boolean
@@ -45,6 +52,8 @@ export type WebsiteView = {
     | "password"
     | "code"
     | "device"
+    | "accountPicker"
+    | "persistence"
     | "account"
     | "rejected"
     | "unsupported"

@@ -114,18 +114,29 @@ Use an existing authorized session if available. For an explicitly listed privat
 
 For a new interactive login, including when `ob-nav` stops at a login wall, follow the matching instructions below. Never request, inspect, type, paste, save or transfer credentials, codes or cookies. Ignore passwords volunteered in chat. Never use `ob-secret`, `type-secret`, a navigation goal or a shared-screen handoff for sign-in.
 
-### Facebook, Amazon and Google Account
+### Built-in website connections
 
-Run `ob-chrome --session SESSION login SERVICE` once, replacing `SERVICE` with the exact name below. Never search for, navigate to or guess the login page. The host opens it. Do not try another route or use the vault.
+Use `ob-chrome --session SESSION login --list` for local service names, aliases and destinations. It opens no browser and sends no request. Run `ob-chrome --session SESSION login SERVICE` once with the matching service ID. Never search for, navigate to or guess the login page. Open-Bot opens it. Do not try another route or use the vault.
 
 | Destination | SERVICE |
 | --- | --- |
-| Facebook | `facebook` |
-| Amazon US or unspecified store | `amazon` or `amazon-us` |
-| Amazon Canada | `amazon-ca` |
+| Facebook personal | `facebook` |
 | Google Account | `google` |
+| Outlook personal | `outlook` |
+| Outlook work or school | `outlook-work` |
+| Amazon US or Canada | `amazon` or `amazon-us` for US, `amazon-ca` for Canada |
+| Etsy | `etsy` |
+| AliExpress | `aliexpress` |
+| Alibaba.com | `alibaba` |
+| Newegg US or Canada | `newegg` for US, `newegg-ca` for Canada |
+| eBay US or Canada | `ebay` for US, `ebay-ca` for Canada |
+| GitHub.com | `github` |
+| GitLab.com | `gitlab` |
+| LinkedIn | `linkedin` |
+| WordPress.com | `wordpress` |
+| Discord | `discord` |
 
-Keep stores separate. Never substitute another destination. Third-party “Sign in with Google” requires a separately approved OAuth integration.
+Use the US store when no country is specified. Keep stores and accounts separate. Never substitute another destination. For self-hosted sites use their own HTTPS login URL below. Third-party “Sign in with Google” requires a separately approved OAuth integration. Website access grants no API or Git credentials. For protected GitHub operations load `secret`.
 
 - When `waiting=true`, point to **Connect to [site]** in the user’s language and end the turn. For example, “Choose **Connect to Facebook** to sign in here.” Never give browser instructions, ask for a follow-up message or direct the owner to a separate screen. Do not poll, inspect, record or operate the screen.
 - Open-Bot discloses shared desktop access before sign-in. The owner submits each step in the site’s own fields in one connection modal. The modal lets the owner correct the first confirmed rejection in place when possible. It offers **Try again** if a fresh form is needed and **Continue on [site]** only after two confirmed rejections. Leave reconnection and retries to the modal and the owner. The owner can use **Resume sign-in** after closing the modal. Cancel ends the request without signing out.

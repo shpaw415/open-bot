@@ -1,13 +1,12 @@
 // Shared by control and the desktop. Only the exact service, never an
 // agent-provided path, redirect, selector or query, reaches the browser.
-export type DesktopSite = {
-  name: string
-  origin: string
-  entry: string
-  landing: string
-  paths: string[]
-  home: RegExp
-}
+import { outlookLogins } from "./login-outlook"
+import type { LoginProfile } from "./login-profile"
+import { serviceLogins } from "./login-services"
+import { shoppingLogins } from "./login-shopping"
+
+export type DesktopSite = Omit<LoginProfile, "login" | "fields"> &
+  Partial<Pick<LoginProfile, "login" | "fields">>
 
 // A refusal must describe the step the owner actually submitted. Use the
 // same check for site observations and for counting attempts in control.
@@ -38,6 +37,9 @@ function amazon(store: "com" | "ca"): DesktopSite {
     "openid.ns": "http://specs.openid.net/auth/2.0",
   })
   return {
+    id: store === "com" ? "amazon" : "amazon-ca",
+    aliases: store === "com" ? ["amazon-us"] : [],
+    origins: ["https://amazon." + store],
     name: store === "com" ? "Amazon US" : "Amazon Canada",
     origin,
     entry: origin + "/ap/signin?" + params,
@@ -47,6 +49,8 @@ function amazon(store: "com" | "ca"): DesktopSite {
   }
 }
 const facebook: DesktopSite = {
+  id: "facebook",
+  origins: ["https://facebook.com"],
   name: "Facebook",
   origin: "https://www.facebook.com",
   entry:
@@ -56,6 +60,12 @@ const facebook: DesktopSite = {
   home: /^\/(?:home\.php)?$/,
 }
 const google: DesktopSite = {
+  id: "google",
+  origins: [
+    "https://myaccount.google.com",
+    "https://www.google.com",
+    "https://google.com",
+  ],
   name: "Google",
   origin: "https://accounts.google.com",
   entry:
@@ -64,29 +74,94 @@ const google: DesktopSite = {
   paths: ["/", "/ServiceLogin", "/signin", "/signin/"],
   home: /^\/(?:u\/(\d{1,3})(?:\/|$))?(?:home\/?)?$/,
 }
-const us = amazon("com")
-const ca = amazon("ca")
-const sites = new Map([
-  [facebook.origin, facebook],
-  ["https://facebook.com", facebook],
-  [us.origin, us],
-  ["https://amazon.com", us],
-  [ca.origin, ca],
-  ["https://amazon.ca", ca],
-  [google.origin, google],
-  ["https://myaccount.google.com", google],
-  ["https://www.google.com", google],
-  ["https://google.com", google],
-])
+export const desktopServices: DesktopSite[] = [
+  facebook,
+  amazon("com"),
+  amazon("ca"),
+  google,
+  ...outlookLogins,
+  ...shoppingLogins,
+  ...serviceLogins,
+]
+const sites = new Map<string, DesktopSite>()
+const shortcuts = new Map<string, DesktopSite>()
+const reserved = new Set<string>()
+const normalize = (value: string) =>
+  value.trim().toLowerCase().replace(/ +/g, "-")
+for (const site of desktopServices) {
+  for (const origin of [site.origin, ...(site.origins ?? [])]) {
+    if (sites.has(origin)) throw Error("Duplicate website connection origin")
+    sites.set(origin, site)
+  }
+  for (const key of [site.id, site.name, ...(site.aliases ?? [])]) {
+    const id = normalize(key)
+    if (shortcuts.has(id) && shortcuts.get(id) !== site)
+      throw Error("Ambiguous website connection shortcut")
+    shortcuts.set(id, site)
+  }
+  for (const endpoint of site.login ?? []) reserved.add(endpoint.origin)
+}
+
+export function desktopService(value: string) {
+  return shortcuts.get(normalize(value))
+}
 
 export function desktopSite(origin: string) {
   return sites.get(origin)
 }
 
+// A suffix can prevent an unexpected hostname from using generic sign-in.
+// Only an exact catalog entry can ever open a built-in connection.
+export function reservedLoginOrigin(origin: string) {
+  const url = URL.parse(origin)
+  return (
+    !!url &&
+    (sites.has(origin) ||
+      reserved.has(origin) ||
+      /(^|\.)(?:facebook\.com|amazon\.(?:com|ca)|google\.com|etsy\.com|aliexpress\.com|alibaba\.com|newegg\.(?:com|ca)|ebay\.(?:com|ca)|github\.com|gitlab\.com|linkedin\.com|discord\.com|outlook\.(?:com|live\.com|office\.com|cloud\.microsoft)|login\.(?:live|microsoftonline)\.com)$/.test(
+        url.hostname,
+      ))
+  )
+}
+
+export function loginFormAllowed(site: DesktopSite, url: string) {
+  const page = URL.parse(url)
+  if (!page || page.username || page.password) return false
+  if (!site.login) return page.origin === site.origin
+  return site.login.some(({ origin, path, query }) => {
+    if (page.origin !== origin || !path.test(page.pathname)) return false
+    // An unpinned client or return address cannot add an authorization
+    // request to an ordinary credential step.
+    for (const key of page.searchParams.keys()) {
+      const name = key.toLowerCase()
+      if (
+        ["client_id", "redirect_uri", "return_url"].includes(name) &&
+        !query?.[name]
+      )
+        return false
+    }
+    if (!query) return true
+    return Object.entries(query).every(([name, expected]) => {
+      const matches = Array.from(page.searchParams).filter(
+        ([key]) => key.toLowerCase() === name,
+      )
+      return (
+        matches.length === 1 &&
+        matches[0][0] === name &&
+        matches[0][1] === expected
+      )
+    })
+  })
+}
+
 export function loginLanding(site: DesktopSite, url: string) {
   const current = URL.parse(url)
   if (!current || current.username || current.password) return "wrongPage"
-  if (current.origin !== new URL(site.landing).origin)
+  if (site.login && loginFormAllowed(site, url)) return "stillSigningIn"
+  if (
+    current.origin !== new URL(site.landing).origin &&
+    !site.homeOrigins?.includes(current.origin)
+  )
     return current.origin === site.origin ? "stillSigningIn" : "wrongPage"
   if (site.home.test(current.pathname))
     return site.origin === google.origin && googleIndex(current) === false
@@ -115,6 +190,12 @@ function googleIndex(current: URL) {
 }
 
 export function taskLanding(site: DesktopSite, url: string) {
+  if (site.fields) {
+    if (loginLanding(site, url) !== "home")
+      throw Error("Unverified service page")
+    const landing = new URL(site.landing)
+    return new URL(landing.pathname + landing.search, new URL(url).origin).href
+  }
   if (site.origin !== google.origin) return site.landing
   const index = googleIndex(new URL(url))
   if (index === false) throw Error("Ambiguous account")

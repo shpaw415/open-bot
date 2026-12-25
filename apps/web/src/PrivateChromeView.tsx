@@ -71,6 +71,7 @@ const keys = new Set([
 function fieldLabel(field: Control, en: boolean, site: string) {
   const labels: Record<string, [string, string]> = {
     Email: ["Courriel", "Email"],
+    "Email or username": ["Courriel ou identifiant", "Email or username"],
     "Email or phone": ["Courriel ou téléphone", "Email or phone"],
     Phone: ["Téléphone", "Phone"],
     Username: ["Identifiant", "Username"],

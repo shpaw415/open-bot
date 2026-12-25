@@ -328,13 +328,19 @@ function entryGuard(id: string, expires: number) {
   }
 }
 
+export function connectionSite(name: string, en: boolean) {
+  if (en) return name
+  if (name === "Outlook (work or school)") return "Outlook (travail ou école)"
+  return name
+}
+
 export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   const { item, en = false } = props
   const { result, busy, send, live, time, attach, recover } =
     useWebsiteRequest(props)
   const { state, reason, path, stage, attemptsUsed, revision, image } = result
   const t = (fr: string, english: string) => (en ? english : fr)
-  const site = item.spec.signIn?.desktop ?? "Chrome"
+  const site = connectionSite(item.spec.signIn?.desktop ?? "Chrome", en)
   const entryCheck = useMemo(
     () => entryGuard(item.id, item.expiresAt),
     [item.id, item.expiresAt],
@@ -530,6 +536,16 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
         "Impossible de confirmer le compte. Vérifiez l’aperçu mis à jour et réessayez.",
         "We couldn’t confirm the account. Check the updated preview and try again.",
       )
+    if (state === "unsupported" && reason === "account_picker")
+      return t(
+        "Microsoft demande de choisir un compte enregistré et ne propose pas de saisir votre adresse. Aucun essai n’a été déduit. Annulez cette demande.",
+        "Microsoft requires a saved account and hasn’t offered email sign-in. This didn’t use a try. Cancel this request.",
+      )
+    if (state === "unsupported" && reason === "challenge")
+      return t(
+        `${site} demande une vérification que cette fenêtre ne peut pas afficher. Aucun essai n’a été déduit. Annulez cette demande pour arrêter.`,
+        `${site} requires a check this window can’t display. This didn’t use a try. Cancel this request to stop.`,
+      )
     if (state === "unsupported" && reason === "correction_changed")
       return t(
         "Le site a remplacé le formulaire. Annulez et demandez une nouvelle connexion.",
@@ -585,6 +601,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
     <bdi dir="ltr" className="ob-connect-address">
       {item.spec.signIn?.origin}
       {site === "Google" && " → myaccount.google.com"}
+      {site.startsWith("Outlook") && " → Microsoft"}
     </bdi>
   )
   const notice = (
@@ -728,8 +745,79 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                 />
               )}
             </>
+          ) : state === "accountPicker" &&
+            !checking &&
+            revision &&
+            site.startsWith("Outlook") ? (
+            <>
+              <p>
+                {t(
+                  "Microsoft affiche des comptes enregistrés. Utilisez votre adresse courriel pour choisir votre compte.",
+                  "Microsoft is showing saved accounts. Enter your email to choose which account to use.",
+                )}
+              </p>
+              <button
+                type="button"
+                className="ob-private-primary"
+                disabled={!!busy}
+                onClick={(event) => {
+                  if (event.isTrusted && foreground(event.currentTarget))
+                    void send("enterEmail", revision)
+                }}
+              >
+                {t("Continuer avec mon courriel", "Continue with email")}
+              </button>
+            </>
+          ) : state === "persistence" &&
+            !checking &&
+            revision &&
+            site.startsWith("Outlook") ? (
+            <>
+              <strong>
+                {t(
+                  "Rester connecté à Microsoft ?",
+                  "Stay signed in to Microsoft?",
+                )}
+              </strong>
+              <p>
+                {t(
+                  "Sur ce bureau partagé, Microsoft peut garder votre compte connecté même après la fermeture de Chrome.",
+                  "On this shared desktop, Microsoft can keep your account signed in after Chrome closes.",
+                )}
+              </p>
+              <div className="ob-connect-actions">
+                {(["once", "stay"] as const).map((choice) => (
+                  <button
+                    key={choice}
+                    type="button"
+                    disabled={!!busy}
+                    className={
+                      choice === "stay" ? "ob-private-primary" : undefined
+                    }
+                    onClick={(event) => {
+                      if (event.isTrusted && foreground(event.currentTarget))
+                        void send(choice, revision)
+                    }}
+                  >
+                    {choice === "stay"
+                      ? t("Oui, rester connecté", "Yes, stay signed in")
+                      : t("Non, cette fois seulement", "No, just this time")}
+                  </button>
+                ))}
+              </div>
+            </>
           ) : checking || busy === "finish" ? (
             <output className="ob-connect-wait">
+              {reason === "device" && image && !entering && !opening && (
+                <img
+                  className="ob-connect-number"
+                  src={`data:image/jpeg;base64,${image}`}
+                  alt={t(
+                    "Numéro à confirmer dans Microsoft Authenticator",
+                    "Number to match in Microsoft Authenticator",
+                  )}
+                />
+              )}
               {busy === "finish"
                 ? t("Vérification du compte…", "Checking your account…")
                 : message}
@@ -785,15 +873,20 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                               `Entrez vos identifiants ${site}`,
                               `Enter your ${site} sign-in details`,
                             )
-                          : result.identifier === "email"
+                          : result.identifier === "email_or_username"
                             ? t(
-                                "Entrez votre adresse courriel",
-                                "Enter your email address",
+                                "Entrez votre courriel ou votre identifiant",
+                                "Enter your email or username",
                               )
-                            : t(
-                                "Entrez votre courriel ou votre numéro de téléphone",
-                                "Enter your email or phone number",
-                              )}
+                            : result.identifier === "email"
+                              ? t(
+                                  "Entrez votre adresse courriel",
+                                  "Enter your email address",
+                                )
+                              : t(
+                                  "Entrez votre courriel ou votre numéro de téléphone",
+                                  "Enter your email or phone number",
+                                )}
                   </strong>
                   <PrivateChromeView
                     key={revision}

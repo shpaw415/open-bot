@@ -1412,7 +1412,11 @@ type DesktopReply = Record<string, unknown>
 async function desktopWebsite(
   replies: (DesktopReply | Promise<DesktopReply> | "lost")[],
   check: (element: HTMLElement, calls: unknown[]) => Promise<void>,
-  { lang = "en" as "en" | "fr", center = false } = {},
+  {
+    lang = "en" as "en" | "fr",
+    center = false,
+    site = { desktop: "Amazon Canada", origin: "https://www.amazon.ca" },
+  } = {},
 ) {
   const secure = Object.getOwnPropertyDescriptor(window, "isSecureContext")
   Object.defineProperty(window, "isSecureContext", {
@@ -1445,8 +1449,7 @@ async function desktopWebsite(
         kind: "information",
         signIn: {
           chrome: true,
-          desktop: "Amazon Canada",
-          origin: "https://www.amazon.ca",
+          ...site,
           report: "Chrome",
         },
       },
@@ -1510,7 +1513,7 @@ async function desktopWebsite(
 function expectConnectionHidden() {
   expect(
     document.querySelector(
-      "dialog[open], iframe, canvas, img.ob-private-account, input, textarea",
+      "dialog[open], iframe, canvas, img.ob-private-account, img.ob-connect-number, input, textarea",
     ),
   ).toBeNull()
 }
@@ -1898,6 +1901,156 @@ test("device approval polls by status and waits for explicit account review in t
   )
 })
 
+test("Outlook shows the current Authenticator number only in the active connection dialog", async () => {
+  const device = { state: "checking", reason: "device", attemptsUsed: 0 }
+  const current = Promise.withResolvers<DesktopReply>()
+  await desktopWebsite(
+    [
+      { ...device, image: "YWJj", revision: "old" },
+      current.promise,
+      { state: "persistence", revision: "choice" },
+    ],
+    async (chat, calls) => {
+      const center = must(document.querySelector(".ob-request-list"))
+      const dialog = await resumeConnection(center)
+      expect(dialog.querySelector("img")).toBeNull()
+      await act(async () =>
+        current.resolve({ ...device, image: "ZGVm", revision: "current" }),
+      )
+      const number = must(dialog.querySelector("img"))
+      expect(number.src).toBe("data:image/jpeg;base64,ZGVm")
+      expect(number.alt).toBe("Number to match in Microsoft Authenticator")
+      expect(chat.querySelector("img")).toBeNull()
+      expect(dialog.querySelector("iframe, input, canvas")).toBeNull()
+      await flush(950)
+      expect(connectionDialog()).toBe(dialog)
+      expect(document.querySelector("img.ob-connect-number")).toBeNull()
+      expect(dialog.textContent).toContain("Stay signed in to Microsoft?")
+      expect(calls).toEqual(Array(3).fill({ action: "status" }))
+    },
+    {
+      center: true,
+      site: {
+        desktop: "Outlook (work or school)",
+        origin: "https://outlook.office.com",
+      },
+    },
+  )
+})
+
+test("Outlook offers email entry without automatically selecting a saved account", async () => {
+  const picker = { state: "accountPicker", revision: "pick" }
+  await desktopWebsite(
+    [picker, picker, { state: "checking" }],
+    async (card, calls) => {
+      const dialog = await resumeConnection(card, "en")
+      expect(dialog.querySelector("input,iframe,img")).toBeNull()
+      const action = button(dialog, "Continue with email")
+      await act(async () => action.click())
+      expect(calls).toEqual([{ action: "status" }, { action: "status" }])
+      await act(async () => trustedClick(action))
+      expect(calls.slice(2)).toEqual([
+        { action: "enterEmail", revision: "pick" },
+      ])
+      expect(dialog.textContent).not.toContain("Continue with email")
+    },
+    {
+      lang: "en",
+      site: { desktop: "Outlook.com", origin: "https://outlook.live.com" },
+    },
+  )
+})
+
+test("French connection names distinguish work and school Outlook from personal mail", async () => {
+  const state = { state: "persistence", revision: "choice" }
+  await desktopWebsite(
+    [state, state],
+    async (card) => {
+      const dialog = await resumeConnection(card, "fr")
+      expect(dialog.textContent).toContain("Outlook (travail ou école)")
+      expect(dialog.textContent).not.toContain("work or school")
+    },
+    {
+      lang: "fr",
+      site: {
+        desktop: "Outlook (work or school)",
+        origin: "https://outlook.office.com",
+      },
+    },
+  )
+})
+
+test("Outlook sends only an explicit owner choice about staying signed in and the current revision", async () => {
+  const site = { desktop: "Outlook.com", origin: "https://outlook.live.com" }
+  for (const [lang, action, label, warning] of [
+    ["en", "stay", "Yes, stay signed in", "after Chrome closes"],
+    ["fr", "once", "Non, cette fois seulement", "après la fermeture de Chrome"],
+  ] as const) {
+    await desktopWebsite(
+      [
+        { state: "persistence", revision: "old" },
+        { state: "persistence", revision: "choice" },
+        { state: "review", image: "YWJj", revision: "review" },
+      ],
+      async (card, calls) => {
+        expect(card.textContent).toContain(
+          "https://outlook.live.com → Microsoft",
+        )
+        expect(card.textContent).not.toContain(label)
+        const dialog = await resumeConnection(card, lang)
+        expect(dialog.textContent).toContain(warning)
+        const choice = button(dialog, label)
+        await act(async () => choice.click())
+        expect(calls).toEqual([{ action: "status" }, { action: "status" }])
+        await act(async () => trustedClick(choice))
+        expect(calls.slice(2)).toEqual([{ action, revision: "choice" }])
+        expect(connectionDialog()).toBe(dialog)
+        expect(dialog.querySelector("img.ob-private-account")).toBeTruthy()
+        expect(dialog.textContent).not.toContain(label)
+      },
+      { lang, site },
+    )
+  }
+})
+
+test("the eBay identifier prompt accepts email or username in both languages", async () => {
+  const fields = {
+    state: "guided",
+    stage: "username",
+    identifier: "email_or_username",
+    reason: "identifier",
+    attemptsUsed: 1,
+    revision: "username",
+  }
+  for (const lang of ["en", "fr"] as const) {
+    const en = lang === "en"
+    await desktopWebsite(
+      [fields, fields, { state: "busy" }],
+      async (card, calls) => {
+        const dialog = await resumeConnection(card, lang)
+        await flush(20)
+        expect(dialog.textContent).toContain(
+          en
+            ? "Enter your email or username"
+            : "Entrez votre courriel ou votre identifiant",
+        )
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
+          en
+            ? "eBay Canada didn’t recognize that email or username"
+            : "eBay Canada n’a pas reconnu cet identifiant",
+        )
+        expect(calls.slice(2)).toEqual([
+          { action: "attach", revision: "username", en },
+        ])
+      },
+      {
+        lang,
+        site: { desktop: "eBay Canada", origin: "https://signin.ebay.ca" },
+      },
+    )
+  }
+})
+
 test("a failed account confirmation explains the updated preview and requires a new choice", async () => {
   const review = { state: "review", image: "YWJj", revision: "first" }
   const updated = Promise.withResolvers<DesktopReply>()
@@ -1986,6 +2139,7 @@ test("closing a French sign-in hides the account and resuming checks it again wi
 
 test("unsupported and uncertain outcomes can check status or cancel without another attempt or desktop fallback", async () => {
   const failures = {
+    challenge: "This didn’t use a try",
     changed: "page changed",
     correction_changed: "The site replaced the sign-in form",
     unknown: "couldn’t tell",

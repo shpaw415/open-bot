@@ -16,6 +16,10 @@ export function reasonText(result: WebsiteResult, site: string, en: boolean) {
   const identifier = {
     email: t("votre adresse e-mail", "your email"),
     phone: t("votre numéro de téléphone", "your phone number"),
+    email_or_username: t(
+      "votre courriel ou votre identifiant",
+      "your email or username",
+    ),
     email_or_phone: t(
       "votre adresse e-mail ou votre numéro de téléphone",
       "your email or phone number",
@@ -29,7 +33,7 @@ export function reasonText(result: WebsiteResult, site: string, en: boolean) {
     ),
     identifier: t(
       `${site} n’a pas reconnu cet identifiant.`,
-      `${site} didn’t recognize that ${result.identifier === "phone" ? "phone number" : result.identifier === "email" ? "email" : result.identifier === "email_or_phone" ? "email or phone number" : "username"}.`,
+      `${site} didn’t recognize that ${result.identifier === "phone" ? "phone number" : result.identifier === "email" ? "email" : result.identifier === "email_or_phone" ? "email or phone number" : result.identifier === "email_or_username" ? "email or username" : "username"}.`,
     ),
     password: t(
       `${site} a refusé ce mot de passe.`,

@@ -8,6 +8,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { desktopServices } from "../../apps/control/src/nav/desktop-login-sites"
 import { agentsPath, buildIndex, renderAgents } from "../../scripts/gen-agents"
 
 const seedDir = join(import.meta.dir, "seed")
@@ -31,13 +32,17 @@ test("website sign-in prompts direct the owner to the connection modal and reser
   const desktop = readFileSync(join(seedDir, "skills/desktop/SKILL.md"), "utf8")
   const secret = readFileSync(join(seedDir, "skills/secret/SKILL.md"), "utf8")
   for (const prompt of [agents, desktop, secret]) {
+    expect(prompt).toContain("`ob-chrome --session SESSION login --list`")
     expect(prompt).toContain("`ob-chrome --session SESSION login SERVICE` once")
+    expect(prompt).toContain("login status OPERATION_ID")
     for (const service of [
       "facebook",
       "amazon",
       "amazon-us",
       "amazon-ca",
       "google",
+      "outlook",
+      "outlook-work",
     ])
       expect(prompt).toContain(`\`${service}\``)
     expect(prompt).toContain("Never search for, navigate to or guess")
@@ -54,6 +59,10 @@ test("website sign-in prompts direct the owner to the connection modal and reser
     expect(prompt).toContain("login HTTPS_LOGIN_URL")
     expect(prompt).not.toContain("use the vault by default")
   }
+  for (const service of desktopServices)
+    expect(desktop).toContain(`\`${service.id}\``)
+  expect(desktop).toContain("self-hosted")
+  expect(desktop).toContain("API or Git credentials")
   expect(desktop).toContain("correct the first confirmed rejection in place")
   expect(desktop).toContain(
     "**Continue on [site]** only after two confirmed rejections",

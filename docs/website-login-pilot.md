@@ -2,7 +2,7 @@
 
 This guide covers the protected viewer for websites that use a disposable Chrome browser. It is enabled by default. Dashboard login, provider configuration and one-time reports are unchanged.
 
-[Facebook, Amazon US and Canada, and Google Account](desktop-platform-login.md) use a different flow. After a shared desktop disclosure, **Connect to [site]** opens one Open-Bot connection modal with the site's own fields. The owner confirms the account in that window and the task resumes automatically in the same signed-in Chrome profile. Only two confirmed refusals unlock **Continue on [site]** in that same window. The manual option, vault and attempt rules below apply only to the disposable browser.
+[Built-in website connections](desktop-platform-login.md) use a different flow. After a shared desktop disclosure, **Connect to [site]** opens one Open-Bot connection modal with the site's own fields. The owner confirms the account in that window and the task resumes automatically in the same signed-in Chrome profile. Only two confirmed refusals unlock **Continue on [site]** in that same window. The manual option, vault and attempt rules below apply only to the disposable browser.
 
 ## What the owner sees
 
