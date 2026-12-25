@@ -10,8 +10,8 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { api, isTeamLockedError, waitForDesktop } from "./api"
-import { CheckCircleIcon, CheckIcon, OpenInNewIcon, RefreshIcon } from "./icons"
+import { api, ApiHttpError, isTeamLockedError, waitForDesktop } from "./api"
+import { CheckIcon, OpenInNewIcon, RefreshIcon } from "./icons"
 import { ProviderLogin } from "./ProviderLogin"
 import {
   featuredBrandIds,
@@ -174,6 +174,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
   const [data, setData] = useState<Catalog>()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState("")
+  const [syncPending, setSyncPending] = useState(false)
   const [target, setTarget] = useState<Account>()
   const [step, setStep] = useState<Step>("choose")
   const [login, setLogin] = useState("")
@@ -197,7 +198,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
   )
   async function run(
     work: (current: () => boolean) => Promise<void>,
-    message: string,
+    message: string | ((error: unknown) => string),
   ) {
     const request = ++revision.current
     const current = () => revision.current === request
@@ -206,12 +207,20 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
     try {
       await work(current)
     } catch (e) {
-      if (current()) setError(isTeamLockedError(e) ? managed : message)
+      if (current())
+        setError(
+          isTeamLockedError(e)
+            ? managed
+            : typeof message === "function"
+              ? message(e)
+              : message,
+        )
     } finally {
       if (current()) setBusy(false)
     }
   }
   function refresh() {
+    setSyncPending(false)
     void run(
       async (current) => {
         if (!onPick) {
@@ -332,20 +341,52 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
     }
     void run(
       async (current) => {
-        await api("/api/model", {
-          method: "PUT",
-          body: JSON.stringify({ providerID: account.id, modelID: model }),
-        })
+        const result = await api<{ desktopSyncPending?: boolean }>(
+          "/api/model",
+          {
+            method: "PUT",
+            body: JSON.stringify({ providerID: account.id, modelID: model }),
+          },
+        )
         if (!current()) return
-        onChanged?.()
+        setData(
+          (prev) =>
+            prev && {
+              ...prev,
+              selected: { selectedProvider: account.id, selectedModel: model },
+            },
+        )
+        setSyncPending(!!result.desktopSyncPending)
         back()
-        if (start && onChat) onChat()
-        else refresh()
+        onChanged?.()
+        if (start && !result.desktopSyncPending) onChat?.()
       },
-      t(
-        "Could not save this model. Try again.",
-        "Impossible d’enregistrer ce modèle. Réessayez.",
-      ),
+      (error) => {
+        if (!(error instanceof ApiHttpError))
+          return t(
+            "Could not confirm the save. Check your connection and refresh.",
+            "Enregistrement non confirmé. Vérifiez votre connexion et actualisez la liste.",
+          )
+        if (error.status === 401)
+          return t(
+            "Sign in again to save this model.",
+            "Reconnectez-vous pour enregistrer ce modèle.",
+          )
+        if (error.body.code === "model_retired")
+          return t(
+            "This model has retired. Choose another model.",
+            "Ce modèle a été retiré. Choisissez-en un autre.",
+          )
+        if (error.body.code === "model_changed")
+          return t(
+            "The default changed elsewhere. Refresh and try again.",
+            "Le modèle par défaut a changé ailleurs. Actualisez la liste et réessayez.",
+          )
+        return t(
+          `Could not save this model (HTTP ${error.status}). Try again.`,
+          `Impossible d’enregistrer ce modèle (HTTP ${error.status}). Réessayez.`,
+        )
+      },
     )
   }
   function disconnect(account: Account) {
@@ -524,6 +565,14 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
 
   const list = (
     <Stack spacing={1.5} sx={{ maxWidth: 720, width: "100%" }}>
+      {syncPending && step === "choose" && (
+        <Alert severity="warning">
+          {t(
+            "Default saved. The desktop hasn’t applied it yet. Restart the desktop before chatting.",
+            "Modèle par défaut enregistré. Redémarrez le bureau pour appliquer ce choix avant de discuter.",
+          )}
+        </Alert>
+      )}
       {error && step === "choose" && <Alert severity="error">{error}</Alert>}
       <Stack direction="row" alignItems="center" spacing={1}>
         <Typography variant="h6" sx={{ flex: 1 }}>
@@ -850,7 +899,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
             <div className="ob-login-card">
               <output className="ob-login-celebrate">
                 <span className="ob-celebrate-badge" aria-hidden="true">
-                  <CheckCircleIcon width={26} height={26} />
+                  <CheckIcon width={26} height={26} />
                 </span>
                 <div>
                   <strong>
@@ -891,7 +940,10 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                   className="ob-model-select"
                   value={model}
                   disabled={busy}
-                  onChange={(e) => setModel(e.currentTarget.value)}
+                  onChange={(e) => {
+                    setError("")
+                    setModel(e.currentTarget.value)
+                  }}
                 >
                   {models.map((m) => (
                     <option key={m.modelID} value={m.modelID}>

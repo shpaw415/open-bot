@@ -126,7 +126,7 @@
   height: 18px;
   border-radius: 999px;
   background: var(--ob-success, #7fd39a);
-  color: #0b1a10;
+  color: var(--ob-surface, #181b22);
   box-shadow: 0 0 0 2px var(--ob-surface, #181b22);
 }
 
@@ -218,7 +218,7 @@
 }
 .ob-flow-pill.is-done .ob-flow-pill-dot {
   background: var(--ob-success, #7fd39a);
-  color: #0b1a10;
+  color: var(--ob-surface, #181b22);
 }
 
 /* Cards & banners inside the sign-in dialog */
@@ -423,7 +423,7 @@
 }
 .ob-login-step.is-done .ob-step-badge {
   background: var(--ob-success, #7fd39a);
-  color: #0b1a10;
+  color: var(--ob-surface, #181b22);
 }
 
 .ob-step-body {
@@ -625,7 +625,7 @@
   flex: none;
   border-radius: 999px;
   background: var(--ob-success, #7fd39a);
-  color: #0b1a10;
+  color: var(--ob-surface, #181b22);
   animation: ob-celebrate-pop 0.45s cubic-bezier(0.22, 1.28, 0.36, 1) both;
 }
 
