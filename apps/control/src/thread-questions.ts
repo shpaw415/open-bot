@@ -36,6 +36,7 @@ import { canDeliverReport, registerSignIn } from "./secure-sign-in"
 import { withSessionSendLock } from "./session-send-lock"
 import { fetchSessionStatusMap } from "./session-state"
 import { signInSpec, sites } from "./sign-in-site"
+import { registerDesktopLogin } from "./desktop-login"
 import { TAIL_MESSAGES } from "./stale-wake"
 import { postThreadPrompt } from "./thread-post"
 import { fetchJson, flushThreadQueue, opencodeContext } from "./thread-queue"
@@ -187,7 +188,7 @@ async function fileQuestion(
       Object.keys(body).some((k) => !["session", "kind", "origin"].includes(k)))
   )
     return Response.json(
-      { error: "Unsupported sign-in. Use screen handoff instead." },
+      { error: "This private report is unavailable. Stop without asking for credentials." },
       { status: 400 },
     )
   const spec =
@@ -301,7 +302,11 @@ async function fileQuestion(
       )
     const register =
       website && verified
-        ? prepareWebsite(userId, website.loginPath, verified)
+        ? prepareWebsite(
+            userId,
+            verified.loginPath ?? website.loginPath,
+            verified,
+          )
         : undefined
     const row = db.createAgentQuestion({
       id: crypto.randomUUID(),
@@ -324,6 +329,7 @@ async function fileQuestion(
         { status: 409 },
       )
     register?.(row)
+    if (spec.signIn?.desktop) registerDesktopLogin(db, hub, row)
     if (site) registerSignIn(row, site)
     const coordinator = withCoordinators(db, userId, [row])[0]?.coordinator
     hub.emit(userId, {
@@ -407,6 +413,7 @@ async function fileQuestion(
     (origin) => websiteOccupancy(userId, origin),
     live,
     publish,
+    () => publish(),
   )
 }
 

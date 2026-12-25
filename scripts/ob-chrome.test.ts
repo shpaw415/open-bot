@@ -72,6 +72,35 @@ test("ob-chrome.sh is valid POSIX sh under dash, sh and bash", () => {
   }
 })
 
+test("a pending connection blocks Chrome commands until Open-Bot resumes the task", async () => {
+  for (const withScreen of [false, true]) {
+    const box = sandbox(withScreen)
+    try {
+      const marker = join(box.tmp, "home/.open-bot/vnc/s1.login")
+      const args = ["--session", "s1", "url"]
+      writeFileSync(marker, "")
+      const result = await run(box, args)
+      expect(result.code).toBe(1)
+      expect(result.stdout).toBe("")
+      expect(result.stderr).toContain("Wait for Open-Bot to resume the task")
+      expect(result.stderr).not.toContain("until they say")
+      expect(result.stderr).not.toContain("ensure-ran")
+      rmSync(marker)
+
+      const hold = join(box.tmp, "home/.open-bot/vnc/s1.hold")
+      writeFileSync(hold, "")
+      const held = await run(box, args)
+      expect(held.code).toBe(1)
+      expect(held.stderr).toContain("The user has this screen")
+      expect(held.stderr).not.toContain("resume the task")
+      rmSync(hold)
+      expect((await run(box, args)).code).toBe(withScreen ? 0 : 3)
+    } finally {
+      rmSync(box.tmp, { recursive: true, force: true })
+    }
+  }
+})
+
 test("the wrapper passes the dialog, tab-close and console argv through untouched", async () => {
   const box = sandbox()
   try {
@@ -142,6 +171,15 @@ test("a provisioning screen surfaces as exit 3 and usage names the new verbs", a
     "dialog stay|leave [--text TEXT]",
     "close [N] [--last]",
     "--since ISO|+5m] [--origin URL]",
+    "login SERVICE",
+    "facebook, amazon or amazon-us for US, amazon-ca for Canada, google",
+    "Connect to [site]",
+    "owner submits each step",
+    "connection modal",
+    "Never give browser instructions",
+    "resumes the task automatically",
+    "login HTTPS_LOGIN_URL",
   ])
     expect(usage.stderr).toContain(fragment)
+  expect(usage.stderr).not.toMatch(/returns? control|desktop VNC/)
 })

@@ -89,6 +89,7 @@ import {
   cleanupOpenAiBrokerForUser,
   pushTeamOpencodeAuth,
 } from "./team-apply"
+import { recoverDesktopLogins } from "./desktop-login"
 import { remindPendingQuestions, resumeThreadAnswers } from "./thread-questions"
 import {
   dispatchThreadQueueFlush,
@@ -330,6 +331,8 @@ setFileWatchSink((userId, properties) => {
 })
 sites = await configuredSites(db)
 if (exiting) await exiting
+// Restore the viewer fences before accepting any desktop connections.
+recoverDesktopLogins(db, hub)
 servers = bindHosts.flatMap((host) => {
   try {
     const server = createServer(db, ai, host, hub, { sites })

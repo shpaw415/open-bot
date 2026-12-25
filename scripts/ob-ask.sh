@@ -21,7 +21,7 @@ Usage:
   to propose JSON for user review. openbot.dialog.setDraft(object), getData(), resize(px), cancel().
   File <= 96 KB, HTML <= 65536 characters, reply <= 8192 characters. No secrets or approvals.
   --display-only posts a view without waiting or returning data. Otherwise stop as below.
-  ob-ask website --session ID --origin HTTPS_ORIGIN --path /login (private Chrome)
+  ob-ask website --session ID --origin HTTPS_ORIGIN [--path /login] (website sign-in)
   ob-ask sign-in --session ID --origin HTTPS_ORIGIN (configured report only; no secrets)
   ob-ask help-mode --session ID --title TASK --lang en|fr
   ob-ask question --session ID --title TITLE --message TEXT [--context DETAILS] [--ttl 30m|2h|1d]
@@ -34,7 +34,15 @@ member or a background job) and prints one JSON line. question is a free-text
 answer; choice is 2 to 8 options with an optional 1-based recommended one;
 help-mode asks who should do the named task, without granting approval;
 confirm is ONE exact action — its targets and consequences in --message.
-For website login use ob-chrome login. Only waiting=true files a request.
+For website login use ob-chrome --session ID login SERVICE once. Choose
+facebook, amazon or amazon-us (US), amazon-ca (Canada), or google (Google
+Account only, never third-party OAuth). Do not search for or open a login
+page, use the vault or ask for credentials. When waiting=true, point to
+“Connect to [site]” and end the turn. The owner signs in through Open-Bot's
+connection modal. Never give browser instructions or operate the screen.
+After the owner confirms the account, Open-Bot resumes the task automatically
+in this thread's Chrome. For other sites use an HTTPS login URL instead of SERVICE.
+On a blocker, stop without trying another path or a shared-screen login.
 attention hands the user the screen for a non-secret human check and their
 answer says it is done. Never ask for a secret, a key or a permission change.
 Use it only when the user alone can unblock the work; otherwise decide and

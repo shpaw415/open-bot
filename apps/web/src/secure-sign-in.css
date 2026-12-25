@@ -287,3 +287,437 @@
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
+
+.ob-private-login > .ob-private-top {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ob-surface);
+}
+.ob-private-login > .ob-private-top button {
+  color: var(--ob-danger);
+}
+.ob-private-login .ob-private-primary {
+  color: var(--ob-accent-btn-text);
+  background: var(--ob-accent-btn);
+  padding-inline: 14px;
+}
+.ob-private-login button:disabled:not(.ob-private-pixels) {
+  opacity: 0.64;
+}
+.ob-private-login .ob-private-destinations {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+}
+.ob-private-destinations small {
+  max-height: 4.5em;
+  overflow: auto;
+}
+.ob-private-account {
+  width: 100%;
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+}
+.ob-private-viewer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.ob-manual-login {
+  overscroll-behavior: contain;
+  overflow-y: auto;
+}
+.ob-manual-login > header {
+  position: sticky;
+  z-index: 1;
+  top: -1px;
+  background: var(--ob-surface);
+  border-bottom: 1px solid var(--ob-border);
+  padding-bottom: 8px;
+}
+.ob-manual-login .ob-private-top {
+  gap: 4px;
+}
+.ob-manual-login > header button {
+  font-size: 0.88rem;
+}
+.ob-manual-login > header button:last-child {
+  color: var(--ob-danger);
+}
+.ob-manual-login > * {
+  flex-shrink: 0;
+}
+.ob-private-screen {
+  overflow: auto;
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+  max-height: 58dvh;
+  scroll-padding: 4px;
+}
+.ob-private-screen[data-ready="false"] {
+  height: 0;
+  border: 0;
+  overflow: hidden;
+}
+.ob-private-screen .ob-private-pixels {
+  display: block;
+  padding: 0;
+  min-height: 0;
+  border-radius: 0;
+  cursor: text;
+  user-select: none;
+}
+.ob-private-pixels canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.ob-private-screen .ob-private-pixels:focus-visible {
+  outline-offset: -3px;
+}
+.ob-private-semantics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.84rem;
+}
+.ob-private-login .ob-private-semantics span {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.ob-private-login .ob-private-semantics button {
+  border: 1px solid var(--ob-border);
+  min-height: 36px;
+}
+.ob-private-semantics button[aria-pressed="true"] {
+  border-color: var(--ob-accent);
+  background: color-mix(in srgb, var(--ob-accent) 10%, var(--ob-surface));
+}
+.ob-private-viewer .ob-login-tools {
+  gap: 2px;
+  font-size: 0.86rem;
+}
+.ob-private-viewer fieldset.ob-private-keys {
+  display: grid;
+  gap: 4px;
+  padding: 6px 0;
+  user-select: none;
+  touch-action: manipulation;
+}
+.ob-private-keys div {
+  display: flex;
+  gap: 3px;
+}
+.ob-private-login .ob-private-keys button {
+  min-width: 0;
+  flex: 1;
+  background: var(--ob-elevated);
+  color: var(--ob-text);
+  border: 1px solid var(--ob-border);
+  padding: 0;
+  border-radius: 5px;
+}
+.ob-private-keys button:active,
+.ob-private-keys button[aria-pressed="true"] {
+  background: var(--ob-accent-btn);
+  color: var(--ob-accent-btn-text);
+}
+.ob-private-keys div:last-child {
+  font-size: 0.78rem;
+}
+.ob-private-keys div:last-child > button:nth-child(4) {
+  flex: 1.6;
+}
+@media (max-width: 600px) {
+  .ob-manual-login[open] {
+    width: 100%;
+    margin: 0;
+    padding: 0 12px max(16px, env(safe-area-inset-bottom));
+  }
+  .ob-manual-login > header {
+    padding-top: max(6px, env(safe-area-inset-top));
+  }
+}
+
+.ob-desktop-login[open] {
+  width: 100vw;
+  height: 100dvh;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  padding: max(6px, env(safe-area-inset-top)) 10px
+    max(8px, env(safe-area-inset-bottom));
+  gap: 6px;
+  font-size: 0.9rem;
+  overscroll-behavior: contain;
+}
+.ob-desktop-login > * {
+  flex-shrink: 0;
+}
+.ob-desktop-login .ob-login-tools {
+  gap: 0;
+}
+.ob-desktop-login-screen {
+  flex: 1 0 180px;
+  min-height: 0;
+  overflow: auto;
+  background: var(--ob-elevated);
+  border-radius: 8px;
+  overscroll-behavior: contain;
+}
+.ob-desktop-login-screen iframe {
+  display: block;
+  border: 0;
+  width: 100%;
+  height: 100%;
+}
+.ob-desktop-login-screen[data-zoom="true"] iframe {
+  min-width: 1536px;
+  min-height: 960px;
+}
+.ob-desktop-login-screen iframe[inert] {
+  pointer-events: none;
+}
+.ob-desktop-login-screen :is(p, output) {
+  display: block;
+  text-align: center;
+  padding: 20px;
+}
+@media not (any-pointer: coarse) {
+  .ob-desktop-login button.ob-desktop-login-keyboard {
+    display: none;
+  }
+}
+@media (any-pointer: coarse) {
+  .ob-desktop-login-escape {
+    display: none;
+  }
+}
+
+/* Named connections share one dialog from the first field to confirmation.
+   Only the full provider page needs the entire viewport. */
+.ob-connect-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.ob-connect-summary > small {
+  max-height: 3em;
+  overflow: auto;
+}
+.ob-connect-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.ob-connect-heading > div {
+  min-width: 0;
+}
+.ob-connect-symbol {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  color: var(--ob-accent);
+  background: color-mix(in srgb, var(--ob-accent) 10%, var(--ob-surface));
+}
+.ob-connect-address {
+  display: block;
+  color: var(--ob-text-2);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.ob-connect-notice {
+  font-size: 0.85rem;
+  color: var(--ob-text-2);
+}
+.ob-connect-actions,
+.ob-connect-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ob-connect-actions .ob-private-primary {
+  flex: 1;
+}
+.ob-connect .ob-connect-cancel,
+.ob-connect .ob-connect-close {
+  min-width: 44px;
+  color: var(--ob-text-2);
+}
+.ob-connect-close {
+  margin-inline-start: auto;
+}
+.ob-connect-end {
+  justify-content: center;
+  font-size: 0.85rem;
+}
+.ob-connect-end:empty {
+  display: none;
+}
+.ob-connect-end time {
+  color: var(--ob-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.ob-connect-dialog[open]:not(.ob-desktop-login) {
+  margin: auto;
+  width: min(530px, 100vw - 20px);
+  height: auto;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 clamp(12px, 4vw, 24px) 8px;
+  border-radius: 18px;
+  box-shadow: 0 16px 64px #0003;
+}
+.ob-connect-dialog[open]:not(.ob-desktop-login) > * {
+  flex: none;
+  min-width: 0;
+}
+.ob-connect-dialog:not(.ob-desktop-login) .ob-connect-heading {
+  background: var(--ob-surface);
+  padding-block: 12px;
+  border-bottom: 1px solid var(--ob-border);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.ob-connect-dialog .ob-login-viewport {
+  border-radius: 10px;
+}
+.ob-connect-dialog .ob-private-account {
+  box-sizing: border-box;
+  display: block;
+}
+.ob-connect-dialog .ob-login-tools {
+  justify-content: center;
+  font-size: 0.88rem;
+}
+.ob-connect-dialog .ob-private-viewer {
+  gap: 6px;
+}
+.ob-connect-instruction {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.ob-connect-dialog .ob-private-fields:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin: 4px 0 8px;
+}
+.ob-connect-dialog .ob-private-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 6px;
+  text-align: start;
+  font-size: 0.92rem;
+  color: var(--ob-text);
+  min-width: 0;
+  padding: 6px;
+  cursor: text;
+  overflow: auto;
+  touch-action: manipulation;
+  user-select: none;
+}
+.ob-connect-dialog .ob-private-field:hover {
+  text-decoration: none;
+}
+.ob-connect-dialog .ob-private-field[data-active-field] {
+  box-shadow: inset 0 0 0 2px var(--ob-accent);
+}
+.ob-private-field span {
+  position: sticky;
+  left: 0;
+}
+.ob-private-field canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 32px;
+  object-fit: contain;
+  object-position: left center;
+  border-radius: 4px;
+}
+.ob-private-fields[data-ready="false"] canvas {
+  visibility: hidden;
+}
+.ob-connect-dialog .ob-private-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ob-private-actions [data-private-action="options"] {
+  color: var(--ob-text-2);
+  font-size: 0.88rem;
+}
+.ob-private-actions [data-private-action="commit"] {
+  flex: 1;
+}
+.ob-connect-dialog .ob-connect-preview {
+  display: block;
+  width: 100%;
+  padding: 0;
+  cursor: zoom-in;
+}
+.ob-connect-preview span {
+  display: none;
+}
+@media (pointer: coarse) {
+  .ob-connect-preview span {
+    display: block;
+    position: sticky;
+    left: 0;
+    width: min-content;
+    margin-inline: auto;
+    padding-block: 6px;
+    font-size: 0.84rem;
+    white-space: nowrap;
+  }
+}
+.ob-connect-dialog .ob-connect-preview[aria-pressed="true"] {
+  width: max-content;
+  cursor: zoom-out;
+}
+.ob-connect-dialog .ob-connect-preview:focus-visible {
+  outline-offset: -3px;
+}
+.ob-connect-dialog .ob-connect-wait {
+  text-align: center;
+  padding-block: 16px;
+}
+.ob-connect-dialog .ob-private-semantics {
+  justify-content: center;
+}
+.ob-connect-dialog.ob-desktop-login .ob-connect-heading {
+  gap: 8px;
+}
+.ob-connect-dialog.ob-desktop-login .ob-connect-symbol {
+  display: none;
+}
+@media (max-width: 540px) {
+  .ob-connect-dialog .ob-connect-symbol {
+    display: none;
+  }
+}
+.ob-connect-dialog.ob-desktop-login .ob-connect-cancel {
+  margin-inline-start: auto;
+}
+.ob-connect-dialog.ob-desktop-login .ob-connect-close {
+  margin-inline-start: 0;
+}

@@ -27,6 +27,42 @@ test("the committed skills index in seed AGENTS.md is fresh", () => {
   expect(renderAgents(agents)).toBe(agents)
 })
 
+test("website sign-in prompts direct the owner to the connection modal and reserve the vault for other sites", () => {
+  const desktop = readFileSync(join(seedDir, "skills/desktop/SKILL.md"), "utf8")
+  const secret = readFileSync(join(seedDir, "skills/secret/SKILL.md"), "utf8")
+  for (const prompt of [agents, desktop, secret]) {
+    expect(prompt).toContain("`ob-chrome --session SESSION login SERVICE` once")
+    for (const service of [
+      "facebook",
+      "amazon",
+      "amazon-us",
+      "amazon-ca",
+      "google",
+    ])
+      expect(prompt).toContain(`\`${service}\``)
+    expect(prompt).toContain("Never search for, navigate to or guess")
+    expect(prompt).toContain("waiting=true")
+    expect(prompt).toContain("Connect to [site]")
+    expect(prompt).toContain("connection modal")
+    expect(prompt).toContain("owner submits each step")
+    expect(prompt).toContain("Never give browser instructions")
+    expect(prompt).toContain("resumes the task automatically")
+    expect(prompt).not.toContain("owner explicitly returns control")
+    expect(prompt).not.toContain("desktop VNC only after")
+    expect(prompt).toContain("regular Chrome")
+    expect(prompt).toContain("Leave the account signed in")
+    expect(prompt).toContain("login HTTPS_LOGIN_URL")
+    expect(prompt).not.toContain("use the vault by default")
+  }
+  expect(desktop).toContain("correct the first confirmed rejection in place")
+  expect(desktop).toContain(
+    "**Continue on [site]** only after two confirmed rejections",
+  )
+  expect(desktop).toContain("separately approved OAuth integration")
+  expect(desktop).toContain("login status OPERATION_ID")
+  expect(desktop).toContain("vault REQUEST read")
+})
+
 test("each dialog command in the ui skill has its tested starter in the desktop", () => {
   const skill = readFileSync(join(seedDir, "skills/ui/SKILL.md"), "utf8")
   const dockerfile = readFileSync(join(import.meta.dir, "Dockerfile"), "utf8")

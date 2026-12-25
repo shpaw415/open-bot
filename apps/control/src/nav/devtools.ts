@@ -14,11 +14,6 @@
 // screen), so lazy spawns cannot leak.
 
 import {
-  applyEmulatedMediaToSession,
-  readActiveMediaScheme,
-  syncMedia,
-} from "./media"
-import {
   appendFileSync,
   mkdirSync,
   readFileSync,
@@ -39,6 +34,11 @@ import {
   pickPageTarget,
   readActiveTabId,
 } from "./cdp"
+import {
+  applyEmulatedMediaToSession,
+  readActiveMediaScheme,
+  syncMedia,
+} from "./media"
 import {
   type DialogRecord,
   newDialogRecord,
@@ -99,7 +99,13 @@ export type DevEvent =
       text: string
       url: string
     }
-  | { ts: number; kind: "error"; frame?: "main" | "child"; text: string; url: string }
+  | {
+      ts: number
+      kind: "error"
+      frame?: "main" | "child"
+      text: string
+      url: string
+    }
   | {
       ts: number
       kind: "log"
@@ -130,7 +136,11 @@ export function eventsFile(session: string) {
 // one-shot request file and the recorder (which holds the live session)
 // answers it. The nonce lets a late CLI ignore stale results.
 
-export type BodyRequest = { nonce: string; requestId: string; sessionId?: string }
+export type BodyRequest = {
+  nonce: string
+  requestId: string
+  sessionId?: string
+}
 
 function netKey(requestId: string, sessionId?: string): string {
   return sessionId ? `${sessionId}:${requestId}` : requestId
@@ -198,6 +208,7 @@ export async function serveBodyRequest(
   socket: CdpSocket,
   dir: string,
   snapshots: Map<string, BodySnapshot>,
+  canRecord = () => true,
 ) {
   let raw = ""
   try {
@@ -251,6 +262,7 @@ export async function serveBodyRequest(
           error: "No resource with given identifier found",
         }
   }
+  if (!canRecord()) return
   try {
     writeFileSync(bodyResultFile(dir), JSON.stringify(result))
   } catch {}
@@ -1002,6 +1014,7 @@ async function seedDocumentMarker(
   socket: CdpSocket,
   dir: string,
   targetId: string,
+  canRecord: () => boolean,
 ): Promise<void> {
   const tree = (await socket
     .call("Page.getFrameTree", undefined, { timeoutMs: 2000 })
@@ -1015,6 +1028,7 @@ async function seedDocumentMarker(
   const frame = tree?.frameTree?.frame
   const startedAt =
     typeof page === "number" && Number.isFinite(page) ? page : Date.now()
+  if (!canRecord()) return
   try {
     writeDocumentMarker(dir, {
       version: 1,
@@ -1095,6 +1109,43 @@ function writeEvent(file: string, event: DevEvent) {
 
 // ---- recorder loop ----
 
+// Control touches .login-ended before removing .login. The cutoff also
+// protects a recorder started after sign-in or stalled across the whole
+// handover. A normal user takeover (.hold alone) keeps existing behavior.
+function loginCutoff(marker: string): number | null {
+  try {
+    if (statSync(marker, { throwIfNoEntry: false })) return null
+    const end = statSync(`${marker}-ended`, { throwIfNoEntry: false })
+    return end ? Math.ceil(end.mtimeMs) : 0
+  } catch {
+    return null
+  }
+}
+
+// Runtime.enable and Log.enable replay cached entries, including from child
+// frames. Use Chrome's original wall clock in milliseconds, never receipt time.
+function replayBeforeLoginEnd(raw: unknown, cutoff: number): boolean {
+  if (!cutoff) return false
+  const event = raw as {
+    method?: string
+    params?: { timestamp?: number; entry?: { timestamp?: number } }
+  } | null
+  let timestamp: number | undefined
+  if (event?.method === "Log.entryAdded")
+    timestamp = event.params?.entry?.timestamp
+  else if (
+    event?.method === "Runtime.consoleAPICalled" ||
+    event?.method === "Runtime.exceptionThrown"
+  )
+    timestamp = event.params?.timestamp
+  else return false
+  return (
+    typeof timestamp !== "number" ||
+    !Number.isFinite(timestamp) ||
+    timestamp <= cutoff
+  )
+}
+
 export type FrameTracking = {
   mainFrameId: string
   childSessions: Set<string>
@@ -1115,11 +1166,12 @@ export function classifyConsoleFrame(
   if (!tracking?.mainFrameId) return "main"
   const ctxId =
     method === "Runtime.exceptionThrown"
-      ? (params.exceptionDetails as { executionContextId?: number } | undefined)
-          ?.executionContextId ??
+      ? ((
+          params.exceptionDetails as { executionContextId?: number } | undefined
+        )?.executionContextId ??
         (typeof params.executionContextId === "number"
           ? params.executionContextId
-          : undefined)
+          : undefined))
       : typeof params.executionContextId === "number"
         ? params.executionContextId
         : undefined
@@ -1341,7 +1393,13 @@ async function attach(
   try {
     return {
       socket,
-      ready: await enableRecorderDomains(socket, binding, dialog, tracking, dir),
+      ready: await enableRecorderDomains(
+        socket,
+        binding,
+        dialog,
+        tracking,
+        dir,
+      ),
     }
   } catch (error) {
     socket.close()
@@ -1356,8 +1414,9 @@ export async function record(session: string): Promise<void> {
     writeFileSync(join(dir, "recorder.pid"), String(process.pid))
   } catch {}
   const file = eventsFile(session)
+  const login = join(homeDir(), ".open-bot/vnc", `${session}.login`)
   const open: NetMap = new Map()
-  const snapshots = new Map<string, BodySnapshot>()
+  let snapshots = new Map<string, BodySnapshot>()
   let dialog: DialogRecord | null = null
   const publishDialog = () => {
     if (dialog) {
@@ -1390,7 +1449,10 @@ export async function record(session: string): Promise<void> {
         }
       }
       const method = msg?.method
-      if (method === "Inspector.targetCrashed" || method === "Inspector.detached")
+      if (
+        method === "Inspector.targetCrashed" ||
+        method === "Inspector.detached"
+      )
         invalidateDialog()
       if (markerTarget) {
         const marker = documentMarkerFromEvent(markerTarget, raw, Date.now())
@@ -1413,38 +1475,67 @@ export async function record(session: string): Promise<void> {
   let deadSince = 0
   let lastSweep = 0
   let poll = 0
+  let lastCutoff = loginCutoff(login)
+  const detach = () => {
+    invalidateDialog()
+    try {
+      socket?.close()
+    } catch {}
+    socket = null
+    bound = ""
+    markerTarget = ""
+    domainsReady = false
+    appliedViewport = "off"
+    mediaRequest = ""
+    tracking.mainFrameId = ""
+    tracking.childSessions.clear()
+    tracking.contextFrames.clear()
+    tracking.autoAttachUnsub?.()
+    tracking.autoAttachUnsub = undefined
+    tracking.autoAttachSocket = undefined
+  }
   for (;;) {
     const now = Date.now()
+    const cutoff = loginCutoff(login)
+    if (cutoff !== lastCutoff) {
+      detach()
+      open.clear()
+      // Late Network.getResponseBody replies may still fill the old map.
+      snapshots = new Map()
+      lastCutoff = cutoff
+    }
+    if (cutoff === null) {
+      if (cdpPort(session)) deadSince = 0
+      else if (!deadSince) deadSince = now
+      else if (now - deadSince > DEAD_SCREEN_MS) break
+      await Bun.sleep(POLL_MS)
+      continue
+    }
+    // The closure belongs to this attach. Even queued events on a closing
+    // socket must be discarded when sign-in starts or ends between polls.
+    const canRecord = () => loginCutoff(login) === cutoff
     try {
       const targets = await listPageTargets(cdpPort(session))
+      if (!canRecord()) continue
       deadSince = 0
       const target = pickPageTarget(targets, readActiveTabId(session))
       if (target && bound !== target.id) {
-        invalidateDialog()
-        try {
-          socket?.close()
-        } catch {}
-        socket = null
-        domainsReady = false
-        appliedViewport = "off"
-        mediaRequest = ""
-        tracking.mainFrameId = ""
-        tracking.childSessions.clear()
-        tracking.contextFrames.clear()
-        tracking.autoAttachUnsub?.()
-        tracking.autoAttachUnsub = undefined
-        tracking.autoAttachSocket = undefined
+        detach()
         try {
           const binding = {
             targetId: target.id,
             browserEpoch: (await fetchBrowserEpoch(cdpPort(session))) ?? "",
           }
+          if (!canRecord()) continue
           dialog = newDialogRecord(binding, readDialogRecord(dir, binding))
           publishDialog()
           markerTarget = target.id
           const attached = await attach(
             target,
-            onMessage,
+            (raw) => {
+              if (canRecord() && !replayBeforeLoginEnd(raw, cutoff))
+                onMessage(raw)
+            },
             binding,
             () => dialog,
             tracking,
@@ -1453,11 +1544,13 @@ export async function record(session: string): Promise<void> {
           socket = attached.socket
           domainsReady = attached.ready
           bound = target.id
+          if (!canRecord()) continue
           // A fresh socket carries no override: say so before re-applying,
           // so a stale applied file never claims a dead browser's viewport.
           writeAppliedSignature(dir, "off", bound)
           if (dialog.state !== "open") {
-            if (domainsReady) await seedDocumentMarker(socket, dir, bound)
+            if (domainsReady)
+              await seedDocumentMarker(socket, dir, bound, canRecord)
             appliedViewport = await syncViewport(socket, dir, "off", bound)
           }
         } catch {
@@ -1486,6 +1579,7 @@ export async function record(session: string): Promise<void> {
       if (deadSince === 0) deadSince = now
       else if (now - deadSince > DEAD_SCREEN_MS) break
     }
+    if (!canRecord()) continue
     if (now - lastSweep > SWEEP_MS) {
       lastSweep = now
       for (const event of staleRequests(open, now)) writeEvent(file, event)
@@ -1513,6 +1607,7 @@ export async function record(session: string): Promise<void> {
     }
     // Served while a dialog is open too: answering it is the one recorder
     // action that must not wait for the renderer to be unblocked.
+    if (!canRecord()) continue
     if (socket) await serveDialogAnswer(socket, dir, dialog)
     if (socket && dialog?.state !== "open") {
       const held = socket
@@ -1552,7 +1647,7 @@ export async function record(session: string): Promise<void> {
           tracking.childSessions,
         ).catch(() => mediaRequest)
       }
-      await serveBodyRequest(socket, dir, snapshots)
+      if (canRecord()) await serveBodyRequest(socket, dir, snapshots, canRecord)
     }
     poll += 1
     await Bun.sleep(POLL_MS)

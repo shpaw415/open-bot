@@ -131,6 +131,19 @@ find \
   '(' ! -user agent -o ! -group agent ')' \
   -exec chown -h agent:agent {} +
 chmod 1777 /tmp/.X11-unix
+# No sign-in tab or CDP cache survives the container either. Retire only
+# the paired sign-in hold, leaving an unrelated manual takeover alone.
+runuser -u agent -- sh -c '
+  for login in /home/agent/.open-bot/vnc/*.login; do
+    [ -f "$login" ] || continue
+    hold=${login%.login}.hold
+    owner=$(jq -er .id "$login" 2>/dev/null) || owner=""
+    if [ -n "$owner" ] && [ -f "$hold" ] && [ "$(cat "$hold")" = "$owner" ]; then
+      rm -f "$hold"
+    fi
+    rm -f "$login"
+  done
+'
 # Bootstrap only an empty npm project. OpenCode owns subsequent upgrades
 # and any custom dependencies. Stage as agent on the same volume; publish
 # the manifest last so an interrupted copy cannot advertise a ready tree.

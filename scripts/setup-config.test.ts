@@ -435,6 +435,13 @@ describe("setup config", () => {
     expect(compose).toContain(
       `OPEN_BOT_SERVICE_WORKERS: \${OPEN_BOT_SERVICE_WORKERS:-}`,
     )
+    expect(compose).toContain(
+      "OPEN_BOT_PRIVATE_LOGIN: ${OPEN_BOT_PRIVATE_LOGIN:-1}",
+    )
+    expect(compose).toContain(
+      "OPEN_BOT_PRIVATE_LOGIN_SITES: ${OPEN_BOT_PRIVATE_LOGIN_SITES:-}",
+    )
+    expect(fresh).not.toMatch(/^OPEN_BOT_PRIVATE_LOGIN/m)
     const registries = [
       "OPEN_BOT_CONNECTOR_OAUTH",
       "OPEN_BOT_LOCAL_CONNECTORS",
@@ -446,6 +453,8 @@ describe("setup config", () => {
       registries.push(`${name}=0`)
     }
     registries.push(
+      "OPEN_BOT_PRIVATE_LOGIN=0",
+      "OPEN_BOT_PRIVATE_LOGIN_SITES=reviewed-version",
       "OPEN_BOT_MODEL_REFRESH=0",
       "OPEN_BOT_MODEL_AUTO=0",
       `OPEN_BOT_WORKER_IMAGE=sha256:${"a".repeat(64)}`,

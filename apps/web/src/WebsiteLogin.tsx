@@ -2,13 +2,25 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import type { Question } from "./AgentQuestions"
 import { useOverlayA11y } from "./dialog-a11y"
 import { LockIcon } from "./icons"
+import { PrivateWebsiteCard, reasonText } from "./PrivateWebsiteCard"
 import "./secure-sign-in.css"
 
-type Result = {
+export type WebsiteResult = {
+  privateLogin?: boolean
+  path?: string
+  siteName?: string
+  attemptsUsed?: number
+  reason?: string
+  canManual?: boolean
+  readOnly?: boolean
+  manual?: boolean
+  identity?: string
+  ticket?: string
   state: string
   error?: string
   loginPath?: string
   fields?: "username" | "credentials"
+  stage?: "username" | "credentials" | "password" | "code"
   recipient?: string
   identifier?: "email" | "phone" | "username" | "email_or_phone"
   revision?: string
@@ -28,6 +40,8 @@ type Result = {
     resumed?: boolean
   }[]
 }
+type Result = WebsiteResult
+
 const messages: Record<string, string> = {
   forbidden: "Ouvrez le tableau de bord dans une fenêtre sécurisée.",
   interrupted:
@@ -40,6 +54,7 @@ const messages: Record<string, string> = {
 async function request(
   id: string,
   body: Record<string, unknown>,
+  desktop = false,
 ): Promise<Result> {
   if (!window.isSecureContext || window.top !== window)
     return { state: "forbidden" }
@@ -55,6 +70,8 @@ async function request(
         headers: {
           "content-type": "application/json",
           "x-open-bot-sign-in": "1",
+          "x-open-bot-website-viewer": "1",
+          ...(desktop && { "x-open-bot-desktop-login": "1" }),
         },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(26000),
@@ -68,61 +85,104 @@ async function request(
 
 // Keep simultaneous cards in chat and Request Center aligned without persisting owner data.
 const updates = new Set<(id: string, action: string, result?: Result) => void>()
-const inflight = new Map<string, { action: string }>()
+type Pending = { action: string; response: Promise<Result | undefined> }
+const inflight = new Map<string, Pending>()
 const accessUpdates = new Set<() => void>()
 const clock = (seconds: number) =>
   Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
 
-export function WebsiteLogin({
-  item,
-  answered,
-  en = false,
-}: {
+export type WebsiteLoginProps = {
   item: Question
   answered: (id: string, receipt?: string) => void
   en?: boolean
-}) {
-  const t = (fr: string, english: string) => (en ? english : fr)
+}
+
+export function useWebsiteRequest({
+  item,
+  answered,
+  en = false,
+}: WebsiteLoginProps) {
+  const desktop = !!item.spec.signIn?.desktop
+  const t = useCallback(
+    (fr: string, english: string) => (en ? english : fr),
+    [en],
+  )
   const [result, setResult] = useState<Result>({ state: "loading" })
   const [busy, setBusy] = useState("")
   const [now, setNow] = useState(Date.now)
   const sending = useRef(false)
+  const poll = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const done = useRef(answered)
-  const heading = useRef<HTMLHeadingElement>(null)
-  const dialog = useRef<HTMLDialogElement>(null)
   const interacted = useRef(false)
-  const [cursor, setCursor] = useState<{ x: number; y: number }>()
-  const [expanded, setExpanded] = useState(false)
-  const closeView = useCallback(() => {
-    dialog.current?.close()
-    setExpanded(false)
-  }, [])
-  const [otherAccount, setOtherAccount] = useState(false)
-  // A rejected saved login always starts with a blank form. Choose it again
-  // explicitly for this revision only, even after a reload or lost reply.
-  const [savedRetry, setSavedRetry] = useState<string>()
-  const [zoom, setZoom] = useState(false)
   done.current = answered
-  const { state, revision, saved, image } = result
   const left = Math.max(0, Math.ceil((item.expiresAt - now) / 1000))
   const live = left > 0
-  useOverlayA11y(expanded && live, closeView, dialog)
   const send = useCallback(
     async (
       action: string,
       revision?: string,
       data?: Record<string, unknown>,
     ) => {
-      if (sending.current && action !== "cancel") return
+      // A visibility change and a viewer reconnect can ask for status at
+      // once. Share that read, never an action or a one-use viewer ticket.
+      const current = inflight.get(item.id)
+      if (current && action !== "cancel") {
+        if (desktop && current.action === "status" && action === "status")
+          return current.response
+        // A sibling card may have started a read while the owner was
+        // waiting for the final frame. The explicit, revision-bound commit
+        // takes its place. Its late read cannot overwrite the outcome.
+        if (!desktop || action !== "commit" || current.action !== "status")
+          return
+      }
       if (!["observe", "status"].includes(action)) interacted.current = true
-      if (inflight.has(item.id) && action !== "cancel") return
-      const op = { action }
+      // The desktop card submits a viewer receipt, never website field values.
+      const body = !desktop
+        ? { action, revision, ...data }
+        : action === "commit"
+          ? { action, revision, epoch: data?.epoch, sequence: data?.sequence }
+          : action === "retry" || action === "refresh" || action === "finish"
+            ? { action, revision }
+            : { action }
+      const op: Pending = {
+        action,
+        response: request(item.id, body, desktop).then((next) =>
+          inflight.get(item.id) === op ? next : undefined,
+        ),
+      }
       inflight.set(item.id, op)
       for (const receive of updates) receive(item.id, action)
-      const next = await request(item.id, { action, revision, ...data })
-      if (inflight.get(item.id) !== op) return
+      const next = await op.response
+      if (!next || inflight.get(item.id) !== op) return
       inflight.delete(item.id)
       for (const receive of updates) receive(item.id, action, next)
+      if (desktop) {
+        if (["cancelled", "completed", "gone"].includes(next.state))
+          done.current(
+            item.id,
+            next.state === "completed"
+              ? t("Connexion réussie.", "Connected.")
+              : undefined,
+          )
+        return next
+      }
+      if (next.privateLogin && next.state === "stopped") {
+        const site = next.siteName || item.spec.signIn?.origin || "Chrome"
+        const reason = reasonText(next, site, en)
+        done.current(
+          item.id,
+          [
+            reason,
+            t(
+              "L’agent n’a pas accès à votre compte.",
+              "The agent has no access to your account.",
+            ),
+          ]
+            .filter(Boolean)
+            .join(" "),
+        )
+        return
+      }
       if (["cancelled", "shared", "gone"].includes(next.state)) {
         for (const sync of accessUpdates) sync()
         done.current(
@@ -136,7 +196,7 @@ export function WebsiteLogin({
         return
       }
     },
-    [item.id, en],
+    [item.id, item.spec.signIn?.origin, en, desktop, t],
   )
   useEffect(() => {
     const sync = () => {
@@ -144,9 +204,30 @@ export function WebsiteLogin({
     }
     const receive = (id: string, action: string, next?: Result) => {
       if (id !== item.id) return
+      // Both surfaces may have scheduled the same status check. Stop the
+      // second timer now, even if the first reply beats React's cleanup.
+      clearTimeout(poll.current)
       sending.current = !next
       setBusy(next ? "" : action)
-      if (next) setResult(next)
+      if (next)
+        setResult((prior) => {
+          // Once a request has selected the protected viewer, an interrupted
+          // response must never bring back the legacy dashboard form.
+          if (!prior.privateLogin || next.privateLogin) return next
+          return {
+            privateLogin: true,
+            state: [
+              "offline",
+              "busy",
+              "stale",
+              "forbidden",
+              "otherDevice",
+              "interrupted",
+            ].includes(next.state)
+              ? next.state
+              : "interrupted",
+          }
+        })
     }
     updates.add(receive)
     const current = inflight.get(item.id)
@@ -162,21 +243,88 @@ export function WebsiteLogin({
     }
   }, [send, item.id])
   useEffect(() => {
+    if (!desktop || !live || result.state !== "offline") return
+    const online = () => {
+      if (!document.hidden) void send("status")
+    }
+    window.addEventListener("online", online)
+    return () => window.removeEventListener("online", online)
+  }, [desktop, live, result.state, send])
+  useEffect(() => {
     if (busy || !live || document.hidden) return
     const { state, revision } = result
     const observe =
-      state === "device" || state === "checking" || result.watching
-    const recover = ["busy", "stale", "offline", "loading"].includes(state)
+      !desktop &&
+      (state === "device" || state === "checking" || result.watching)
+    const recover =
+      ["busy", "stale", "offline", "loading"].includes(state) ||
+      (desktop &&
+        (state === "opening" ||
+          state === "checking" ||
+          (state === "guided" && result.error === "stale")))
     if (!observe && !recover) return
-    const timer = setTimeout(
+    poll.current = setTimeout(
       () => {
         if (!document.hidden)
           void send(observe ? "observe" : "status", revision)
       },
-      state === "device" ? 2500 : state === "offline" ? 3000 : 850,
+      state === "device" || result.reason === "slow"
+        ? 2500
+        : state === "offline"
+          ? 3000
+          : 850,
     )
-    return () => clearTimeout(timer)
-  }, [result, busy, send, live])
+    return () => clearTimeout(poll.current)
+  }, [result, busy, send, live, desktop])
+  return {
+    result,
+    busy,
+    send,
+    sending,
+    interacted,
+    left,
+    live,
+    time: clock(left),
+    recover: async () => {
+      if (!desktop || !live || !result.revision) return false
+      const next = await send("status")
+      return (
+        next?.state === "guided" &&
+        next.revision === result.revision &&
+        next.stage === result.stage &&
+        next.attemptsUsed === result.attemptsUsed &&
+        next.error !== "stale"
+      )
+    },
+    attach: () =>
+      request(
+        item.id,
+        { action: "attach", revision: result.revision, en },
+        desktop,
+      ),
+  }
+}
+
+export function WebsiteLogin(props: WebsiteLoginProps) {
+  const { item, en = false } = props
+  const t = (fr: string, english: string) => (en ? english : fr)
+  const { result, busy, send, sending, interacted, left, live, attach } =
+    useWebsiteRequest(props)
+  const { state, revision, saved, image } = result
+  const heading = useRef<HTMLHeadingElement>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [cursor, setCursor] = useState<{ x: number; y: number }>()
+  const [expanded, setExpanded] = useState(false)
+  const closeView = useCallback(() => {
+    dialog.current?.close()
+    setExpanded(false)
+  }, [])
+  const [otherAccount, setOtherAccount] = useState(false)
+  // A rejected saved login always starts with a blank form. Choose it again
+  // explicitly for this revision only, even after a reload or lost reply.
+  const [savedRetry, setSavedRetry] = useState<string>()
+  const [zoom, setZoom] = useState(false)
+  useOverlayA11y(expanded && live, closeView, dialog)
   useEffect(() => {
     const view = dialog.current
     if (state !== "inspect") closeView()
@@ -194,7 +342,7 @@ export function WebsiteLogin({
     }
     setCursor(undefined)
     setZoom(false)
-  }, [state, closeView])
+  }, [state, closeView, interacted])
   const run = (action: string, data?: Record<string, unknown>) =>
     void send(action, revision, data)
   const inspect = state === "inspect"
@@ -217,7 +365,20 @@ export function WebsiteLogin({
       article
         .querySelector<HTMLInputElement>("form input:not([type=checkbox])")
         ?.focus({ preventScroll: true })
-  }, [form, firstLogin, busy])
+  }, [form, firstLogin, busy, interacted])
+  if (result.privateLogin)
+    return (
+      <PrivateWebsiteCard
+        item={item}
+        en={en}
+        result={result}
+        time={live ? clock(left) : ""}
+        busy={busy}
+        interacted={interacted.current}
+        run={run}
+        attach={attach}
+      />
+    )
   const stage = entry ? result.fields : state
   const identifier =
     result.identifier === "email"

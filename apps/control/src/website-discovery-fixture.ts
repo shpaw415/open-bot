@@ -5,7 +5,13 @@ import { join } from "node:path"
 import { opencodeImage } from "./env"
 import { websitePipe } from "./website-browser"
 
-export function isolatedLogin(pilot = true) {
+export function isolatedLogin(
+  pilot = true,
+  extraRoutes = "",
+  service:
+    | "https://business.example.org"
+    | "https://vault.example.org" = "https://business.example.org",
+) {
   const fixture = String.raw`
 const {execFileSync}=require("node:child_process")
 const {readFileSync}=require("node:fs")
@@ -14,7 +20,7 @@ execFileSync("openssl",["req","-x509","-newkey","rsa:2048","-nodes","-days","1",
 const cert=readFileSync("/tmp/cert")
 const pin=createHash("sha256").update(new X509Certificate(cert).publicKey.export({type:"spki",format:"der"})).digest("base64")
 
-const routeSpec={service:"https://business.example.org",provider:"https://vault.example.org",entry:"/login",posts:["/login","/verify"],callback:"/callback",cookie:"__Host-business",review:"/account"}
+const routeSpec={service:${JSON.stringify(service)},provider:"https://vault.example.org",entry:"/login",posts:["/login","/verify"],callback:"/callback",cookie:"__Host-business",review:"/account"}
 let visits=0, passwords=0, codes=0, after=0
 const stateToken="abcdefghijklmnop"
 require("node:https").createServer({cert,key:readFileSync("/tmp/key")},(req,res)=>{
@@ -24,7 +30,25 @@ require("node:https").createServer({cert,key:readFileSync("/tmp/key")},(req,res)
    res.setHeader("Content-Type","text/html")
    const form=new URLSearchParams(raw)
    const dest=new URL(req.url,"https://"+req.headers.host)
+   ${extraRoutes}
    if(dest.origin===routeSpec.service){
+     if(dest.pathname==="/login-split") {
+       if(req.method==="GET")return res.end('<form method=post action="/login-split"><label>Username<input name=username></label><button type=submit>Continue</button></form>')
+       if(form.has("username") && form.get("username")==="owner" && ++visits===1)
+         return res.end('<form method=post action="/login-split"><label>Password<input name=pass type=password></label><button type=submit>Sign in</button></form>')
+       if(visits!==1 || ++passwords!==1)return res.end('<div role=alert>Too many attempts</div>')
+       if(form.get("pass")!=="right")return res.end('<div id=login_error>Wrong password.</div>')
+       res.writeHead(303,{Location:"/account","Set-Cookie":"__Host-session=ok; Path=/; Secure; HttpOnly"})
+       return res.end()
+     }
+     if(dest.pathname==="/login-private") {
+       if(req.method==="GET")return res.end('<form method=post action="/login-private"><label>Email<input name=email></label><label>Password<input name=pass type=password></label><button type=submit>Sign in</button></form>')
+       if(++passwords!==1)return res.end('<div role=alert>Too many attempts</div>')
+       if(form.get("email")!=="owner" || form.get("pass")!=="right")return res.end('<div id=login_error>Wrong password.</div>')
+       res.writeHead(303,{Location:"/account","Set-Cookie":"__Host-session=ok; Path=/; Secure; HttpOnly"})
+       return res.end()
+     }
+     if(dest.pathname==="/account" && req.headers.cookie==="__Host-session=ok")return res.end('<a>Log out</a><span class=username>Private Owner</span>')
      if(dest.pathname==="/local")return res.end('<button onclick="setTimeout(()=>document.getElementById(&quot;delayed&quot;).hidden=false,700);this.hidden=true">Se connecter</button><form hidden id=delayed method=post action="/login"><label>Courriel<input name=email></label><input type=password><button>Connexion</button></form>')
      if(dest.pathname==="/replace")return res.end('<form method=post action="/login"><input name=email oninput="this.form.lastChild.replaceWith(this.form.lastChild.cloneNode())"><input type=password></form>')
      if(dest.pathname==="/change")return res.end('<form method=post action="/login"><input name=email><input type=password></form><script>setTimeout(()=>document.querySelector("form").replaceWith(document.querySelector("form").cloneNode(true)),1500)</script>')

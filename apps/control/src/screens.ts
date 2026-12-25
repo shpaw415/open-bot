@@ -295,7 +295,7 @@ export function capturePath(port: number) {
 }
 
 export function holdSystemLine() {
-  return "The user holds this screen. Do not click, type, or run ob-chrome, ob-nav, ob-page, or ob-vnc until they say they are done on the screen."
+  return "The user holds this screen. Do not click, type, or run ob-chrome, ob-nav, ob-page, or ob-vnc. During sign-in, wait for Open-Bot to resume the task automatically. Otherwise wait until the user says they are done on the screen."
 }
 
 export function vncSystemLine(sessionId: string, port: number) {
@@ -313,10 +313,9 @@ export function vncSystemLine(sessionId: string, port: number) {
     `Native apps: install with sudo apt-get and launch with ob-app --session ${sessionId}; a standalone Chrome window is ob-app launch chrome.`,
     "ob-vnc pixels are the last resort.",
     "Twenty fallback actions per task is the budget. Finish the task yourself from start to end; handing the screen over is the last resort, after your own tries fail, not the first response to a wall.",
-    "Login: use an existing authorized session if available. For a new login follow the vault instructions first. Never use a password from chat or ask for passwords or codes. If private Chrome cannot support the site, offer manual screen handoff with ![screen](open-bot://screen) and stop input.",
-    "Human check: a single I'm-not-a-robot or I-am-human checkbox or button is yours to click — click it, wait, continue when it clears, and if it still stands click it once more (two clicks at most). Only if it still will not clear, or it escalates into a puzzle, image-select, slider, type-the-characters, or audio captcha (never solve or bypass those), stop and end with ![screen](open-bot://screen).",
-    "If the user takes control, stop all input until they say they are done on the screen.",
-    "The chat embeds this live screen. Do not click or type again until they say they are done on the screen.",
+    `Use an existing authorized session if available. For new Facebook, Amazon or Google Account logins run ob-chrome --session ${sessionId} login SERVICE once with facebook, amazon (US default), amazon-us, amazon-ca (Canada) or google (Google Account only, never third-party OAuth). Never search for, navigate to or guess a login page for these services. No vault. When waiting=true, point to “Connect to [site]” in the user's language and end the turn. The owner submits each step in Open-Bot's connection modal. Never give browser instructions, request a follow-up message, inspect, record or operate the screen during sign-in. After the owner confirms the account, Open-Bot resumes the task automatically in this thread's regular Chrome. Leave the account signed in. For other sites follow the vault instructions first. Never use a password from chat or ask for passwords or codes. If blocked, stop without retrying or offering a shared screen for login.`,
+    "Outside sign-in, for a non-secret human check, a single I'm-not-a-robot or I-am-human checkbox or button is yours to click — click it, wait, continue when it clears, and if it still stands click it once more (two clicks at most). Only if it still will not clear, or it escalates into a puzzle, image-select, slider, type-the-characters, or audio captcha (never solve or bypass those), stop and end with ![screen](open-bot://screen).",
+    "Outside sign-in, if the user takes control of the screen embedded in chat, stop all input until they say they are done on the screen.",
   ].join(" ")
 }
 
@@ -829,7 +828,9 @@ export async function screenHeld(userId: string, sessionId: string) {
   const id = screenSessionId(sessionId)
   if (!id) return false
   try {
-    const result = await opencodeExec(userId, ["test", "-f", holdFile(id)])
+    const result = await opencodeExec(userId, [
+      "sh", "-c", 'test -f "$1.hold" || test -f "$1.login"', "sh", holdFile(id).slice(0, -5),
+    ])
     return result.code === 0
   } catch {
     return false
@@ -879,19 +880,13 @@ export async function setScreenHold(
 ) {
   const id = screenSessionId(sessionId)
   if (!id) throw new HttpError(400, "invalid thread id", "bad_session")
-  const file = holdFile(id)
-  const result = await opencodeExec(
-    userId,
-    held
-      ? [
-          "sh",
-          "-c",
-          'mkdir -p /home/agent/.open-bot/vnc && : > "$1"',
-          "sh",
-          file,
-        ]
-      : ["rm", "-f", file],
-  )
+  const base = holdFile(id).slice(0, -5)
+  const result = await opencodeExec(userId, [
+    "sh", "-c", 'mkdir -p /home/agent/.open-bot/vnc && exec flock -w 2 "$1.control-lock" sh -c "$2" sh "$1"',
+    "sh", base,
+    'test ! -f "$1.login" && test ! -s "$1.hold" && ' +
+      (held ? 'touch "$1.hold"' : 'rm -f "$1.hold"'),
+  ])
   if (result.code !== 0) {
     throw new HttpError(
       502,

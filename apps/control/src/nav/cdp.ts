@@ -122,6 +122,12 @@ function homeDir() {
   return process.env.HOME || "/home/agent"
 }
 
+export function screenHeld(session?: string) {
+  if (!session) return false
+  const file = join(homeDir(), ".open-bot/vnc", session)
+  return existsSync(`${file}.hold`) || existsSync(`${file}.login`)
+}
+
 // The active tab id lives beside the cdp port file. navigate/newtab/switch
 // write it, so ob-page and ob-nav follow the tab the agent last touched
 // instead of whichever page happens to sort first.
@@ -269,8 +275,7 @@ export async function connectCdp(
         : null,
     page.url,
   )
-  const isHeld = () =>
-    !!session && existsSync(join(homeDir(), ".open-bot/vnc", `${session}.hold`))
+  const isHeld = () => screenHeld(session)
   function checkBinding() {
     if (!session) return
     if (isHeld()) throw new Error("user has this screen")

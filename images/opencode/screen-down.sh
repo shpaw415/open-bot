@@ -76,6 +76,12 @@ if [ -n "$display" ]; then
   pkill -f "Xvfb :$display " 2>/dev/null || true
   rm -f "/tmp/.X11-unix/X$display"
 fi
+# Teardown may interrupt the sign-in owner. Keep the marker through the
+# profile sync and leave the replay cutoff writable by the desktop user.
+login=/home/agent/.open-bot/vnc/$session.login
+if [ -f "$login" ]; then
+  runuser -u agent -- touch "$login-ended" && rm -f "$login"
+fi
 rm -f "/home/agent/.open-bot/vnc/$session" "/home/agent/.open-bot/vnc/$session.hold" \
   "/home/agent/.open-bot/cdp/$session"
 if [ "$purge" -eq 1 ]; then

@@ -15,7 +15,7 @@ import { useState } from "react"
 import "../src/app.css"
 import { WebsiteLogin, WebsiteAccess } from "../src/WebsiteLogin"
 import { AccessibleDialog } from "../src/AccessibleDialog"
-const item={id:window.testID||"q1",label:"Review the account",spec:{signIn:{origin:window.testID?"https://business.example.org":"https://shop.example.org"}},expiresAt:Date.now()+900000}
+const item={id:window.testID||"q1",label:"Review the account",spec:{signIn:{origin:window.service||(window.testID?"https://business.example.org":"https://shop.example.org")}},expiresAt:Date.now()+900000}
 function App(){
   const [complete,setComplete]=useState(false)
   const [center,setCenter]=useState(false)
@@ -42,6 +42,7 @@ execFileSync("bun", [
 ;(async () => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+    headless: process.env.TEST_WEBSITE_HEADED !== "1",
   })
   try {
     if (process.argv[2] === "--integration") {
@@ -56,11 +57,12 @@ execFileSync("bun", [
         .context()
         .addCookies([{ url: base, name: "ob_session", value: "phone" }])
       await page.addInitScript(
-        ([id, fr]) => {
+        ([id, fr, service]) => {
+          window.service = service
           window.testID = id
           window.french = fr
         },
-        [id, fr],
+        [id, fr, process.argv[9]],
       )
       await page.route(base + "/", (r) =>
         r.fulfill({
@@ -72,6 +74,126 @@ execFileSync("bun", [
         await page.route(base + "/" + file, (r) =>
           r.fulfill({ path: path.join(dir, file) }),
         )
+      if (process.argv[7] === "private") {
+        const errors = []
+        const posted = []
+        page.on("request", (request) => {
+          if (new URL(request.url()).pathname.endsWith("/website")) {
+            const body = request.postDataJSON()
+            if (
+              Object.keys(body).some((k) =>
+                ["username", "password", "code"].includes(k),
+              )
+            )
+              errors.push("dashboard credentials")
+            posted.push(body.action)
+          }
+        })
+        page.on("pageerror", (error) => errors.push(error.name))
+        const action = (name) =>
+          page.locator('[data-private-action="' + name + '"]:visible').first()
+        const field = (name) =>
+          page.locator('[data-private-control="' + name + '"]:visible').first()
+        const enter = async (name, value) => {
+          await field(name).click()
+          await page
+            .locator('[data-private-control="' + name + '"][aria-pressed=true]')
+            .first()
+            .waitFor()
+          await page.keyboard.type(value)
+        }
+        const fill = async (password) => {
+          assert.equal(
+            await page
+              .locator("form input, input[type=password], input[name=username]")
+              .count(),
+            0,
+          )
+          await enter("username", "owner")
+          await enter("password", password)
+        }
+        // Use a real loopback document for local-network access checks on
+        // the viewer socket. Only the test UI bundle is fulfilled locally.
+        const mount = async () =>
+          page.setContent(
+            '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/wizard.css"></head><body><div id="root"></div><script src="/wizard.js"></script></body></html>',
+          )
+        await page.goto(base + "/api/health")
+        await mount()
+        const split = process.argv[8] === "saved-split"
+        const corrected = process.argv[8] === "corrected"
+        if (split) await action("open").click()
+        else if (corrected) {
+          // A local omission must name and focus the missing field, keep
+          // the draft in the remote editor and leave both real tries intact.
+          await enter("username", "owner")
+          await action("commit").click()
+          await page.getByText(/Entrez votre mot de passe/).waitFor()
+          assert.equal(await page.getByText(/reste un essai/i).count(), 0)
+          await page
+            .locator('[data-private-control="password"][aria-pressed=true]')
+            .waitFor()
+          await enter("password", "wrong")
+          await action("commit").click()
+        } else {
+          await fill("wrong")
+          await action("commit").click()
+        }
+        await page.getByText(fr ? /reste un essai/i : /one try left/i).waitFor()
+        await page.reload()
+        await mount()
+        await action("correct").click()
+        if (split) {
+          await enter("username", "owner")
+          await action("commit").click()
+          await enter("password", "wrong")
+        } else await fill(corrected ? "right" : "wrong")
+        await action("commit").click()
+        if (!corrected) {
+          await page
+            .getByText(
+              fr ? /a refusé ce mot de passe/i : /didn’t accept that password/i,
+            )
+            .first()
+            .waitFor()
+          assert.equal(await action("correct").count(), 0)
+          assert.equal(await action("commit").count(), 0)
+          await action("manual").click()
+          await page
+            .locator("dialog[open] [data-private-viewer=manual]")
+            .waitFor()
+          assert.equal(
+            await page
+              .locator("input, textarea, [contenteditable=true]")
+              .count(),
+            0,
+          )
+          if (split) {
+            await enter("username", "owner")
+            await field("button").click()
+            await enter("password", "right")
+          } else await fill("right")
+          await field("button").click()
+          await field("password").waitFor({ state: "hidden" })
+          await action("finish").click()
+        }
+        await page.getByText("Private Owner", { exact: true }).waitFor()
+        const saving = page.locator("input[type=checkbox]")
+        assert.equal(await saving.count(), corrected ? 1 : 0)
+        if (corrected) assert.equal(await saving.isChecked(), false)
+        await action("share").click()
+        await page.locator(".ob-web-login").waitFor({ state: "detached" })
+        assert.equal(
+          posted.filter((a) => a === "commit").length,
+          corrected ? 3 : 2,
+        )
+        assert.equal(
+          posted.filter((a) => a === "finish").length,
+          corrected ? 0 : 1,
+        )
+        assert.deepEqual(errors, [])
+        return
+      }
       await page.goto(base)
       await page
         .getByText("https://vault.example.org", { exact: true })

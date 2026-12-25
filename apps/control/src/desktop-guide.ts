@@ -1,0 +1,276 @@
+import { spawn } from "node:child_process"
+import type { Db } from "@open-bot/db"
+import { names } from "./env"
+import { matchesLoginRefusal } from "./nav/desktop-login-sites"
+import {
+  type WebsiteBrowser,
+  type WebsiteView,
+  websitePipe,
+} from "./website-browser"
+import { WebsiteViewer } from "./website-viewer"
+
+export function startDesktopGuide(
+  owner: string,
+  thread: string,
+  id: string,
+  origin: string,
+) {
+  const child = spawn(
+    "docker",
+    [
+      "exec",
+      "-i",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      names(owner).opencode,
+      "bun",
+      "/opt/open-bot/nav/desktop-guided.ts",
+      thread,
+      id,
+      origin,
+    ],
+    { stdio: ["pipe", "pipe", "ignore"] },
+  )
+  return websitePipe(child, () => child.kill())
+}
+
+type Step = {
+  state:
+    | "guided"
+    | "checking"
+    | "rejected"
+    | "unsupported"
+    | "review"
+    | "desktop"
+  stage?: string
+  reason?: string
+  image?: string
+  identifier?: WebsiteView["identifier"]
+  error?: string
+}
+
+const stopReasons = new Set([
+  "changed",
+  "correction_changed",
+  "destination",
+  "locked",
+  "limited",
+  "denied",
+  "recovery",
+  "timeout",
+  "unavailable",
+])
+
+// The owner can request a submit, never declare its outcome. Only a fresh
+// negative response following that submit consumes one of the two attempts.
+export class DesktopSteps {
+  private step: Step = { state: "checking", reason: "loading" }
+  private revision: string = crypto.randomUUID()
+  private viewer?: WebsiteViewer
+  private submitted?: string
+  private deadline = Date.now() + 30000
+  private failures = 0
+  private stamp?: string
+  private confirmAgain = false
+  private identifier?: WebsiteView["identifier"]
+  constructor(
+    private chrome: WebsiteBrowser,
+    private db: Db,
+    private owner: string,
+    private session: string,
+    private current: () => boolean,
+  ) {}
+
+  get reviewed() {
+    return this.step.state === "review" ? this.stamp : undefined
+  }
+  get fallback() {
+    return this.failures === 2 && this.step.state === "desktop"
+  }
+  get waitingForViewer() {
+    return this.step.state === "guided" && !!this.viewer
+  }
+  get result() {
+    return {
+      ...this.step,
+      revision: this.revision,
+      attemptsUsed: this.failures,
+    }
+  }
+  canFinish(revision: unknown) {
+    return (
+      (this.fallback || this.step.state === "review") &&
+      this.revision === revision
+    )
+  }
+  failedHandback(reason: string) {
+    if (this.fallback) this.set({ ...this.step, reason })
+  }
+  close() {
+    this.viewer?.close(true)
+    this.chrome.close()
+  }
+  private set(step: Step) {
+    if (step.state !== "checking") this.confirmAgain = false
+    this.viewer?.close(true)
+    this.revision = crypto.randomUUID()
+    this.step = step
+    return this.result
+  }
+  private stop(reason?: string) {
+    this.submitted = undefined
+    return this.set({
+      state: "unsupported",
+      reason: reason && stopReasons.has(reason) ? reason : "unknown",
+    })
+  }
+  private async run(command: Record<string, unknown>) {
+    const view = await this.chrome
+      .run(command)
+      .catch((): WebsiteView => ({ reason: "unavailable" }))
+    if (!this.current()) return this.stop("closed")
+    if (view.identifier) this.identifier = view.identifier
+    if (view.phase === "rejected") {
+      if (
+        !this.submitted ||
+        !view.reason ||
+        !matchesLoginRefusal(this.submitted, view.reason)
+      )
+        return this.stop(view.reason)
+      const submitted = this.submitted
+      this.submitted = undefined
+      if (++this.failures === 2) {
+        this.close()
+        return this.set({
+          state: "desktop",
+          reason: view.reason,
+          identifier: this.identifier,
+        })
+      }
+      // The browser verified that the same provider form is still editable.
+      // A retry must be a new user edit and a separate, explicit submission.
+      const stage = view.correctionStage
+      return this.set({
+        ...(stage === submitted
+          ? { state: "guided" as const, stage }
+          : { state: "rejected" as const }),
+        reason: view.reason,
+        identifier: this.identifier,
+      })
+    }
+    if (view.phase === "checking" || view.phase === "device") {
+      if (view.phase === "device") this.submitted = undefined
+      if (view.phase === "device" && this.step.reason !== "device")
+        this.deadline = Date.now() + 120000
+      // A slow response is inconclusive. Refresh can still observe the one
+      // outstanding submission without sending it again.
+      const overdue = Date.now() - this.deadline
+      if (overdue > 0) {
+        if (this.submitted && overdue <= 20000)
+          return this.set({ state: "checking", reason: "slow" })
+        return this.set({ state: "unsupported", reason: "timeout" })
+      }
+      return this.set({
+        state: "checking",
+        reason: view.phase === "device" ? "device" : "loading",
+      })
+    }
+    this.submitted = undefined
+    if (
+      view.phase === "account" &&
+      view.image &&
+      view.generation &&
+      /^[a-f0-9]{64}$/.test(view.generation)
+    ) {
+      this.stamp = view.generation
+      return this.set({
+        state: "review",
+        image: view.image,
+        ...(this.confirmAgain && { error: "review_again" }),
+      })
+    }
+    if (
+      view.phase &&
+      ["username", "credentials", "password", "code"].includes(view.phase)
+    )
+      return this.set({
+        state: "guided",
+        stage: view.phase,
+        identifier: view.identifier ?? this.identifier,
+        ...(view.error &&
+          this.step.stage === view.phase &&
+          this.step.reason && { reason: this.step.reason }),
+        error: view.error,
+      })
+    return this.stop(view.reason)
+  }
+
+  async handle(action: string, input: Record<string, unknown>) {
+    if (!this.current()) return { state: "interrupted" }
+    if (action === "status" || action === "open") {
+      if (this.step.state === "checking") return this.run({ action: "inspect" })
+      return this.result
+    }
+    if (
+      action === "recheck" ||
+      (action === "refresh" &&
+        input.revision === this.revision &&
+        (this.step.state === "review" ||
+          (this.step.state === "unsupported" &&
+            ["unknown", "changed", "timeout"].includes(
+              this.step.reason ?? "",
+            ))))
+    ) {
+      // Keep a failed confirmation distinct from a voluntary preview
+      // refresh, even if the updated account page is still loading.
+      this.confirmAgain = action === "recheck"
+      this.deadline = Date.now() + 30000
+      return this.run({ action: "inspect" })
+    }
+    if (input.revision !== this.revision) return this.result
+    if (action === "retry" && this.step.state === "rejected") {
+      this.deadline = Date.now() + 30000
+      return this.run({ action: "retry" })
+    }
+    const stage = this.step.stage
+    if (this.step.state !== "guided" || !stage) return this.result
+    if (action === "attach") {
+      // Only replace an unclaimed ticket. A reconnect or a second tab must
+      // never take the fields away from someone who is typing.
+      if (this.viewer?.connected) return { state: "busy" }
+      this.viewer?.close(true)
+      const revision = this.revision
+      const viewer: WebsiteViewer = new WebsiteViewer({
+        db: this.db,
+        owner: this.owner,
+        session: this.session,
+        chrome: this.chrome,
+        stage,
+        en: input.en === true,
+        readOnly: false,
+        current: () =>
+          this.viewer === viewer &&
+          this.current() &&
+          this.revision === revision,
+        blocked: (reason) => {
+          if (this.viewer === viewer) this.stop(reason)
+        },
+        disconnected: () => {
+          if (this.viewer === viewer) this.viewer = undefined
+        },
+      })
+      this.viewer = viewer
+      return { state: "ticket", ticket: viewer.ticket }
+    }
+    if (action === "commit") {
+      const generation = this.viewer?.take(input.epoch, input.sequence)
+      if (!generation) return { ...this.result, error: "stale" }
+      this.submitted = stage
+      this.deadline = Date.now() + 30000
+      return this.run({ action: "commit", generation })
+    }
+    return this.result
+  }
+}

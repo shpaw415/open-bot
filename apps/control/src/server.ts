@@ -306,7 +306,9 @@ import {
 import { chatModelRequests } from "./chat-model-request"
 import { providerSecretsFor } from "./provider-secret-store"
 import { secretRequests } from "./secret-requests"
+import { websiteViewerSocket } from "./website-viewer"
 import { websiteOwner } from "./website-login"
+import { desktopEditorPending, desktopLoginHeld, desktopViewerAllowed } from "./desktop-login"
 import { closeBrowserSignIns, handleSignIn } from "./secure-sign-in"
 import { handleSetup, initializeSetup, isSetupPath, setupMe } from "./setup"
 import { sh } from "./shell"
@@ -600,6 +602,7 @@ type LoginSocket = {
 type EventsSocket = Required<EventsSocketData>
 
 type SocketData =
+  | ReturnType<typeof websiteViewerSocket>
   | import("./nodes/screen-socket").ScreenSocket
   | RoomSocket
   | ProxySocket
@@ -1816,6 +1819,27 @@ export function createServer(
           const subpath = url.pathname.slice("/viking".length) || "/"
           return await handleVikingRestGateway(req, url, subpath, db)
         }
+        if (url.pathname === "/api/questions/website-viewer") {
+          const user = userFrom(rawReq, db)
+          const origin = rpInfoFor(rawReq, url, db).origin
+          if (
+            !user ||
+            (process.env.OPEN_BOT_PRIVATE_LOGIN === "0" && !desktopEditorPending(db, user.id, sha256(readCookie(rawReq)))) ||
+            user.disabled ||
+            user.mustChangePassword ||
+            rawReq.method !== "GET" ||
+            url.search ||
+            rawReq.headers.has("authorization") ||
+            rawReq.headers.get("origin") !== origin ||
+            !/^https:\/\/|^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin) ||
+            rawReq.headers.get("upgrade")?.toLowerCase() !== "websocket"
+          )
+            return json({ error: "forbidden" }, 403)
+          const data = websiteViewerSocket(db, user.id, sha256(readCookie(rawReq)))
+          return server.upgrade(rawReq, { data })
+            ? undefined
+            : json({ error: "upgrade" }, 400)
+        }
         if (
           rawReq.headers.get("upgrade")?.toLowerCase() === "websocket" &&
           url.pathname === "/api/events"
@@ -1975,6 +1999,7 @@ export function createServer(
     },
     websocket: {
       open(ws) {
+        if (ws.data.kind === "website-viewer") return ws.data.open(ws)
         if (ws.data.kind === "assigned-screen") return ws.data.open(ws)
         if (ws.data.kind === "worker-room") return ws.data.open(ws)
         if (ws.data.kind === "dictation") {
@@ -2120,6 +2145,7 @@ export function createServer(
         })
       },
       message(ws, message) {
+        if (ws.data.kind === "website-viewer") return ws.data.message(message)
         if (ws.data.kind === "assigned-screen") return ws.data.message(message)
         if (ws.data.kind === "worker-room") return ws.data.message(message)
         if (ws.data.kind === "dictation") {
@@ -2203,6 +2229,7 @@ export function createServer(
         }
       },
       close(ws) {
+        if (ws.data.kind === "website-viewer") return ws.data.close()
         if (ws.data.kind === "assigned-screen") return ws.data.close()
         if (ws.data.kind === "worker-room") return ws.data.close()
         if (ws.data.kind === "dictation") return ws.data.stream?.close()
@@ -4047,6 +4074,8 @@ async function api(
         "openai_key_required",
       )
     }
+    if (desktopLoginHeld(user.id, sessionId))
+      throw new HttpError(409, "Finish sign-in first", "login_in_progress")
     if ((await screenHeldBounded(user.id, sessionId)) !== "held")
       throw new HttpError(409, "Take control first", "screen_not_held")
     const form = new FormData()
@@ -4100,6 +4129,8 @@ async function api(
       String(body.sessionId ?? ""),
     )
     const screen = await ensureThreadScreen(db, user.id, root, undefined, hub)
+    if (desktopLoginHeld(user.id, root))
+      throw new HttpError(409, "Finish sign-in first", "login_in_progress")
     await setScreenHold(user.id, root, true)
     return json({
       sessionId: screen.sessionId,
@@ -4116,6 +4147,8 @@ async function api(
       basic(desktop.opencodePassword),
       String(body.sessionId ?? ""),
     )
+    if (desktopLoginHeld(user.id, root))
+      throw new HttpError(409, "Finish sign-in first", "login_in_progress")
     await setScreenHold(user.id, root, false, db, hub)
     return json({ sessionId: root, held: false })
   }
@@ -7557,22 +7590,40 @@ async function desktopProxy(
   const port = view ? 6080 : 7681
   const resolve = () =>
     desktopProxyTargets.get(user.id, role, port, () => ensure(user, db))
-  let base = await resolve()
   const targetPath = view
     ? url.pathname.replace("/desktop/view", "") || "/"
     : url.pathname
   if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
-    const wsBase = base.replace(/^http/, "ws")
+    let search = url.search
+    let onActivity: (() => boolean) | undefined
+    if (view) {
+      const thread = url.searchParams.get("token") ?? ""
+      const login = url.searchParams.get("login")
+      const browser = sha256(readCookie(req))
+      if (login !== null && (req.headers.has("authorization") || req.headers.get("origin") !== rpInfoFor(req, url, db).origin))
+        return json({ error: "forbidden" }, 403)
+      if (targetPath !== "/websockify" || !/^[\w-]{1,128}$/.test(thread) ||
+          url.searchParams.getAll("token").length !== 1)
+        return json({ error: "invalid_screen" }, 400)
+      // The upstream only needs the regular screen token. Keep the
+      // dashboard request binding on this side of the proxy.
+      search = "?token=" + thread
+      onActivity = () => desktopViewerAllowed(user.id, thread, login, browser)
+      if (!onActivity()) return json({ error: "login_in_progress" }, 403)
+    }
+    const wsBase = (await resolve()).replace(/^http/, "ws")
     const ok = server.upgrade(req, {
       data: {
         kind: "proxy",
-        target: `${wsBase}${targetPath}${url.search}`,
+        target: `${wsBase}${targetPath}${search}`,
+        onActivity,
         upstream: null,
         queue: [],
       },
     })
     return ok ? undefined : new Response("upgrade failed", { status: 400 })
   }
+  let base = await resolve()
   let response: Response
   try {
     response = await proxy(req, base, view ? "/desktop/view" : "")

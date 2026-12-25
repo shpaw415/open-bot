@@ -1,4 +1,4 @@
-import { expect, mock, setSystemTime, spyOn, test } from "bun:test"
+import { afterEach, expect, mock, setSystemTime, spyOn, test } from "bun:test"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
 import { reactBuilder } from "../../../packages/plugin-build/src/runtime"
@@ -27,6 +27,7 @@ import {
 } from "./thread-questions"
 import { flushThreadQueue } from "./thread-queue"
 import { cleanupDeletedThread } from "./threads"
+import type { WebsiteView } from "./website-browser"
 
 /**
  * A thread's agent asks its user with `ob-ask`, ends its turn, and the
@@ -111,12 +112,12 @@ function user(db: ReturnType<typeof openDatabase>, id: string) {
   })
 }
 
-function world(catalog?: () => Response) {
+function world(catalog?: () => Response, owner = "u") {
   const db = openDatabase(":memory:")
-  user(db, "u")
+  user(db, owner)
   user(db, "other")
   db.ensureDesktop({
-    userId: "u",
+    userId: owner,
     opencodePassword: "pw",
     llmToken: "agent",
     vikingKey: "unused",
@@ -128,7 +129,7 @@ function world(catalog?: () => Response) {
   for (const id of ["phone", "other-phone"])
     db.createSession({
       id,
-      userId: id === "other-phone" ? "other" : "u",
+      userId: id === "other-phone" ? "other" : owner,
       tokenHash: sha256(id),
       expiresAt: Date.now() + 60000,
     })
@@ -1601,7 +1602,14 @@ test("a request nobody answered is raised again after ten minutes, then hourly",
   }
 })
 
+const priorLoginMode = process.env.OPEN_BOT_PRIVATE_LOGIN
+afterEach(() => {
+  if (priorLoginMode === undefined) delete process.env.OPEN_BOT_PRIVATE_LOGIN
+  else process.env.OPEN_BOT_PRIVATE_LOGIN = priorLoginMode
+})
+
 test("website discovery fences stale turns, duplicate selections, replaced fields and interrupted sessions", async () => {
+  process.env.OPEN_BOT_PRIVATE_LOGIN = "0"
   const chrome = await import("./website-browser")
   const { protectedVault } = await import("./protected-vault")
   const vault = spyOn(protectedVault, "website").mockReturnValue(null)
@@ -1715,6 +1723,7 @@ test("website discovery fences stale turns, duplicate selections, replaced field
 })
 
 test("first website sign-in verifies the live form before asking and only accepts the current fields", async () => {
+  process.env.OPEN_BOT_PRIVATE_LOGIN = "0"
   const chrome = await import("./website-browser")
   const { protectedVault } = await import("./protected-vault")
   const website = spyOn(protectedVault, "website").mockReturnValue(null)
@@ -1976,6 +1985,7 @@ test("first website sign-in verifies the live form before asking and only accept
 })
 
 test("website vault defaults on without a site catalog, requires private owner review, isolates credentials and revokes access", async () => {
+  process.env.OPEN_BOT_PRIVATE_LOGIN = "0"
   const chrome = await import("./website-browser")
   const { protectedVault, ProtectedVault } = await import("./protected-vault")
   const { mkdtempSync, rmSync, readFileSync, readdirSync, chmodSync } =
@@ -3073,6 +3083,7 @@ for (const [route, language, width] of [
     "isolated provider sign-in through CLI, real control, wizard and private Chrome: " +
       [route, language, width].join(" "),
     async () => {
+      process.env.OPEN_BOT_PRIVATE_LOGIN = "0"
       const chrome = await import("./website-browser")
       const { isolatedLogin } = await import("./website-discovery-fixture")
       const { mkdtempSync, rmSync, chmodSync } = await import("node:fs")
@@ -3107,6 +3118,7 @@ for (const [route, language, width] of [
         const choice = await ask("discover", service)
         expect(choice.state).toBe("choice_required")
         expect(choice.choices[0].label).toBe("facebook")
+        expect(choice.choices[0].handle).toMatch(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)
         expect(w.db.threadQuestion("u", SESSION)).toBeFalsy()
         w.daemon.tail.push(step("msg_select", Date.now()))
         const form = await ask(
@@ -3205,3 +3217,1111 @@ for (const [route, language, width] of [
     75000,
   )
 }
+
+for (const mode of ["manual", "corrected", "saved-split"]) {
+  test.skipIf(process.env.TEST_WEBSITE_WIZARD !== "1")(
+    "private viewer signs in and grants access once via " + mode,
+    async () => {
+      const old = process.env.OPEN_BOT_PRIVATE_LOGIN
+      delete process.env.OPEN_BOT_PRIVATE_LOGIN
+      const chrome = await import("./website-browser")
+      const { isolatedLogin } = await import("./website-discovery-fixture")
+      const { protectedVault } = await import("./protected-vault")
+      const vault = spyOn(protectedVault, "website").mockReturnValue(
+        mode === "saved-split"
+          ? { username: "owner", password: "wrong", revision: "r1" }
+          : null,
+      )
+      const write = spyOn(protectedVault, "updateWebsite").mockReturnValue(
+        false,
+      )
+      // Exercise the split site in its own vault and throttle scope, just
+      // as it would run for two different services in the same process.
+      const service = mode === "saved-split"
+        ? "https://vault.example.org"
+        : "https://business.example.org"
+      const drivers: import("./website-browser").WebsiteBrowser[] = []
+      const operations: string[] = []
+      const launch = spyOn(chrome, "startWebsiteBrowser").mockImplementation(
+        () => {
+          const driver = isolatedLogin(false, "", service)
+          drivers.push(driver)
+          return {
+            ...driver,
+            run: (cmd) => {
+              operations.push(String(cmd.action))
+              return driver.run(cmd)
+            },
+          }
+        },
+      )
+      // Per-owner discovery quotas also apply to fixtures. Keep these
+      // requests independent of the earlier provider and refusal cases.
+      const owner = "viewer-" + mode
+      const w = world(undefined, owner)
+      const now = Date.now()
+      w.daemon.tail = [
+        said("msg_private_" + mode, now - 2000),
+        step("msg_ask", now - 1000),
+      ]
+      try {
+        const result = await w.ask([
+          "website",
+          "--session",
+          SESSION,
+          "--origin",
+          service,
+          "--path",
+          mode === "saved-split" ? "/login-split" : "/login-private",
+        ])
+        expect(result.code).toBe(0)
+        const issued = JSON.parse(result.stdout)
+        expect(issued.waiting, issued.reason).toBe(true)
+        expect(w.emit).toHaveBeenCalledTimes(1)
+        // Tabs from before the pilot must never get fields that trigger a
+        // dashboard password prompt or claim the browser without a viewer.
+        const legacy = await fetch(
+          w.base + "/api/questions/" + issued.question + "/website",
+          {
+            method: "POST",
+            headers: {
+              ...w.cookie("phone"),
+              origin: w.base,
+              "x-open-bot-sign-in": "1",
+              "sec-fetch-site": "same-origin",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ action: "status" }),
+          },
+        )
+        expect(legacy.status).toBe(409)
+        expect(await legacy.json()).toEqual({ state: "interrupted" })
+        const proc = Bun.spawn(
+          [
+            "node",
+            "scripts/verify-website-login.cjs",
+            "--integration",
+            w.base,
+            issued.question,
+            mode === "manual" ? "en" : "fr",
+            mode === "corrected" ? "1120" : "360",
+            "private",
+            mode,
+            service,
+          ],
+          {
+            cwd: join(import.meta.dir, "../../.."),
+            stderr: "inherit",
+            stdout: "inherit",
+          },
+        )
+        const code = await proc.exited
+        if (code) console.log(operations)
+        expect(code).toBe(0)
+        expect(operations.filter((x) => x === "login")).toHaveLength(2)
+        expect(operations.filter((x) => x === "username")).toHaveLength(
+          mode === "saved-split" ? 2 : 0,
+        )
+        expect(operations.filter((x) => x === "manualReview")).toHaveLength(
+          mode === "corrected" ? 0 : 1,
+        )
+        expect(operations.filter((x) => x === "review")).toHaveLength(
+          mode === "corrected" ? 1 : 0,
+        )
+        expect(write).not.toHaveBeenCalled()
+        expect(operations.filter((x) => x === "confirm")).toHaveLength(1)
+        expect(drivers).toHaveLength(mode === "corrected" ? 2 : 3)
+        const question = w.db.userQuestion(issued.question, owner)
+        expect(question?.state).toBe("answered")
+        expect(JSON.stringify(question)).not.toMatch(
+          /right|wrong|Private Owner|password|ticket/i,
+        )
+        w.daemon.busy = false
+        w.daemon.tail = [
+          said("msg_private_" + mode, now - 2000),
+          step("msg_ask", now - 1000, "stop"),
+        ]
+        resumeThreadAnswers(w.db, w.hub)
+        await until(
+          () => w.db.userQuestion(issued.question, owner)?.state === "resumed",
+        )
+        const action = async (verb: string) =>
+          fetch(w.base + "/api/ask", {
+            method: "POST",
+            headers: {
+              authorization: "Bearer agent",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              kind: "website-action",
+              id: issued.question,
+              session: SESSION,
+              args: [verb],
+            }),
+          })
+        expect((await (await action("read")).json()).text).toContain(
+          "Private Owner",
+        )
+        expect((await action("close")).ok).toBeTrue()
+        expect((await action("read")).status).toBe(403)
+      } finally {
+        launch.mockRestore()
+        vault.mockRestore()
+        write.mockRestore()
+        for (const driver of drivers) driver.close()
+        await w.close()
+        if (old === undefined) delete process.env.OPEN_BOT_PRIVATE_LOGIN
+        else process.env.OPEN_BOT_PRIVATE_LOGIN = old
+      }
+    },
+    80000,
+  )
+}
+
+test("private viewer upgrade requires dashboard cookie, exact Origin and no URL or bearer credentials", async () => {
+  const prior = process.env.OPEN_BOT_PRIVATE_LOGIN
+  const w = world()
+  try {
+    process.env.OPEN_BOT_PRIVATE_LOGIN = "1"
+    const url = w.base + "/api/questions/website-viewer"
+    const upgrade = (overrides: Record<string, string>, suffix = "") =>
+      fetch(url + suffix, {
+        headers: {
+          ...w.cookie("phone"),
+          origin: w.base,
+          connection: "Upgrade",
+          upgrade: "websocket",
+          "sec-websocket-version": "13",
+          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          ...overrides,
+        },
+        signal: AbortSignal.timeout(2000),
+      })
+    for (const headers of [
+      { cookie: "" },
+      { origin: "" },
+      { origin: "https://other.example.org" },
+      { authorization: "Bearer agent" },
+      { upgrade: "other" },
+    ] as Record<string, string>[])
+      expect((await upgrade(headers)).status).toBe(403)
+    expect((await upgrade({}, "?ticket=forbidden")).status).toBe(403)
+    process.env.OPEN_BOT_PRIVATE_LOGIN = "0"
+    expect((await upgrade({})).status).toBe(403)
+  } finally {
+    if (prior === undefined) delete process.env.OPEN_BOT_PRIVATE_LOGIN
+    else process.env.OPEN_BOT_PRIVATE_LOGIN = prior
+    await w.close()
+  }
+})
+
+// The desktop and Chrome pipe are stubbed. Owner actions, ticket claims, frames,
+// display acknowledgements and the desktop grant all go through control.
+async function mockDesktopGuide(...views: WebsiteView[]) {
+  let generation = ""
+  const run = mock(
+    async (command: Record<string, unknown>): Promise<WebsiteView> => {
+      if (command.action === "editor") generation = crypto.randomUUID()
+      if (["editor", "input", "frame"].includes(String(command.action)))
+        return { generation, image: "/9j/2Q==" }
+      if (command.action === "discardEditor") return {}
+      const view = views.shift()
+      if (!view) throw Error("unexpected guide command")
+      return view
+    },
+  )
+  const close = mock(() => {})
+  const start = spyOn(
+    await import("./desktop-guide"),
+    "startDesktopGuide",
+  ).mockReturnValue({ run, close })
+  return { start, run, close }
+}
+
+async function desktopLoginWorld(origin: string, ...views: WebsiteView[]) {
+  const { desktopLoginHeld, desktopViewerAllowed, logoutDesktopLogins } =
+    await import("./desktop-login")
+  const w = world()
+  const now = Date.now()
+  // The duplicate-request guard binds a provider to one user turn.
+  const turn = said(crypto.randomUUID(), now - 2000)
+  w.daemon.tail = [turn, step("request", now - 1000)]
+  w.db.createSession({
+    id: "second",
+    userId: "u",
+    tokenHash: sha256("second"),
+    expiresAt: now + 60000,
+  })
+  const guide = await mockDesktopGuide(...views)
+  const launch = spyOn(
+    await import("./website-browser"),
+    "startWebsiteBrowser",
+  ).mockImplementation(() => {
+    throw Error()
+  })
+  const ensure = spyOn(screens, "ensureThreadScreen").mockResolvedValue({
+    sessionId: SESSION,
+    display: 3,
+    host: "computer",
+    rfbPort: 5903,
+    path: screens.vncViewPath(SESSION),
+    system: "",
+  })
+  const actions: string[] = []
+  const reviews: string[] = []
+  const exec = spyOn(docker, "opencodeExec").mockImplementation(
+    async (owner, args) => {
+      const [action, session, id, destination] = args.slice(-4)
+      expect([owner, session, destination]).toEqual(["u", SESSION, origin])
+      expect(id).toMatch(/^[a-f0-9-]{36}$/)
+      actions.push(action!)
+      reviews.push(
+        ...args.filter((arg) => arg.startsWith("OPEN_BOT_LOGIN_REVIEW=")),
+      )
+      const stdout =
+        action === "open"
+          ? "desktop"
+          : action === "cancel"
+            ? "cancelled"
+            : actions.length === 2
+              ? "stillSigningIn"
+              : "completed"
+      return { code: 0, stdout, stderr: "" }
+    },
+  )
+  async function request() {
+    const filed = await w.ask([
+      "website",
+      "--session",
+      SESSION,
+      "--origin",
+      origin,
+    ])
+    expect(filed.code).toBe(0)
+    const { question: id, waiting } = JSON.parse(filed.stdout)
+    expect(waiting).toBe(true)
+    expect(launch).not.toHaveBeenCalled()
+    expect(guide.start).not.toHaveBeenCalled()
+    remindPendingQuestions(w.db, w.hub)
+    const owner = async (
+      action: string,
+      fields: object = {},
+      device = "phone",
+      header = "1",
+    ) => {
+      const response = await fetch(`${w.base}/api/questions/${id}/website`, {
+        method: "POST",
+        headers: {
+          ...w.cookie(device),
+          origin: w.base,
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/json",
+          "x-open-bot-sign-in": "1",
+          "x-open-bot-desktop-login": header,
+        },
+        body: JSON.stringify({ action, ...fields }),
+      })
+      expect(response.headers.get("cache-control")).toBe("no-store")
+      return response.json()
+    }
+    async function editor(revision: string) {
+      const ticket = await owner("attach", { revision, en: true })
+      expect(ticket.state).toBe("ticket")
+      const Socket = WebSocket as typeof WebSocket & {
+        new (
+          url: string,
+          options: { headers: Record<string, string> },
+        ): WebSocket
+      }
+      const socket = new Socket(
+        w.base.replace(/^http/, "ws") + "/api/questions/website-viewer",
+        {
+          headers: { ...w.cookie("phone"), origin: w.base },
+        },
+      )
+      socket.binaryType = "arraybuffer"
+      socket.onopen = () => socket.send(ticket.ticket)
+      const frames: { epoch: string; generation: string; sequence: number }[] =
+        []
+      let images = 0
+      let displayed = -1
+      socket.onmessage = ({ data }) => {
+        if (typeof data !== "string") {
+          images++
+          return
+        }
+        const message = JSON.parse(data)
+        if ("displayed" in message) displayed = message.displayed
+        else frames.push(message)
+      }
+      const paint = async (sequence: number) => {
+        await until(
+          () => images > sequence || socket.readyState === WebSocket.CLOSED,
+        )
+        const frame = frames[sequence]
+        expect(frame).toMatchObject({ sequence, width: 480, height: 216 })
+        socket.send(
+          JSON.stringify({
+            type: "displayed",
+            generation: frame.generation,
+            sequence,
+          }),
+        )
+        await until(() => displayed === sequence)
+        return frame
+      }
+      const first = await paint(0)
+      socket.send(
+        JSON.stringify({
+          type: "input",
+          generation: first.generation,
+          sequence: 1,
+          event: { type: "paste", text: "fixture-input" },
+        }),
+      )
+      const { epoch, sequence } = await paint(1)
+      expect(epoch).toBe(first.epoch)
+      return { revision, epoch, sequence }
+    }
+    const path = `${screens.vncViewPath(SESSION)}&login=${id}`
+    const allowed = (login: string | null = id, device = "phone") =>
+      desktopViewerAllowed("u", SESSION, login, sha256(device))
+    async function denyDesktop() {
+      expect(allowed()).toBe(false)
+      expect(allowed(null)).toBe(false)
+      const response = await fetch(`${w.base}/${path}`, {
+        headers: {
+          ...w.cookie("phone"),
+          origin: w.base,
+          connection: "Upgrade",
+          upgrade: "websocket",
+          "sec-websocket-version": "13",
+          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        },
+        signal: AbortSignal.timeout(2000),
+      })
+      expect(response.status).toBe(403)
+      expect(await response.json()).toEqual({ error: "login_in_progress" })
+    }
+    async function complete(fields: object = {}) {
+      expect(w.send).not.toHaveBeenCalled()
+      w.daemon.busy = false
+      w.daemon.tail = [turn, step("request", now - 1000, "stop")]
+      expect((await owner("finish", fields)).state).toBe("completed")
+      expect((await owner("status")).state).toBe("completed")
+      expect(actions).toEqual(["open", "finish", "finish"])
+      expect(allowed()).toBe(false)
+      expect(allowed(null)).toBe(true)
+      await until(() => w.db.userQuestion(id, "u")?.state === "resumed")
+      expect(w.send).toHaveBeenCalledTimes(1)
+      const text = JSON.stringify(w.send.mock.calls[0]?.[5])
+      expect(text).toContain("regular Chrome")
+      expect(text).toContain("ob-chrome --session " + SESSION)
+      expect(text).not.toContain("vault " + id)
+      expect(text + JSON.stringify(w.db.userQuestion(id, "u"))).not.toMatch(
+        /fixture-input|owner-preview|a{64}|b{64}/,
+      )
+      expect(launch).not.toHaveBeenCalled()
+    }
+    return { id, owner, editor, path, allowed, denyDesktop, complete }
+  }
+  return {
+    ...w,
+    request,
+    guide,
+    ensure,
+    actions,
+    reviews,
+    async close() {
+      logoutDesktopLogins(sha256("phone"))
+      await until(() => !desktopLoginHeld("u", SESSION))
+      exec.mockRestore()
+      ensure.mockRestore()
+      launch.mockRestore()
+      guide.start.mockRestore()
+      await w.close()
+    },
+  }
+}
+
+for (const [origin, name, mode, stages] of [
+  ["https://www.facebook.com", "Facebook", undefined, ["credentials"]],
+  ["https://www.amazon.com", "Amazon US", "1", ["username", "password"]],
+  [
+    "https://www.amazon.ca",
+    "Amazon Canada",
+    "0",
+    ["username", "password", "code"],
+  ],
+  [
+    "https://accounts.google.com",
+    "Google",
+    undefined,
+    ["username", "password"],
+  ],
+] as const) {
+  test(
+    "desktop login guides the owner without VNC and resumes regular Chrome once for " +
+      name,
+    async () => {
+      if (mode) process.env.OPEN_BOT_PRIVATE_LOGIN = mode
+      else delete process.env.OPEN_BOT_PRIVATE_LOGIN
+      const account = {
+        phase: "account",
+        image: "owner-preview",
+        generation: "a".repeat(64),
+      } as const
+      const w = await desktopLoginWorld(
+        origin,
+        ...stages.flatMap<WebsiteView>((phase) => [
+          { phase },
+          { phase: "checking" },
+        ]),
+        account,
+        { ...account, generation: "b".repeat(64) },
+      )
+      try {
+        expect(askLine(SESSION, true)).toContain("login SERVICE once")
+        const submit = (path = "/", extra: object = {}) =>
+          fetch(w.base + "/api/ask", {
+            method: "POST",
+            headers: {
+              authorization: "Bearer agent",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              kind: "website",
+              version: 2,
+              session: SESSION,
+              mode: "auto",
+              origin,
+              path,
+              operation: crypto.randomUUID(),
+              ...extra,
+            }),
+          }).then((r) => r.json())
+        expect(await submit("/arbitrary")).toMatchObject({ waiting: false })
+        expect(
+          await submit("/", { next: "https://other.example.org" }),
+        ).toMatchObject({ waiting: false })
+        if (name === "Google")
+          expect(await submit("/o/oauth2/v2/auth")).toMatchObject({
+            reason: "google_oauth_requires_external",
+          })
+        const { id, owner, editor, denyDesktop, complete } = await w.request()
+        expect(w.db.userQuestion(id, "u")?.spec.signIn).toMatchObject({
+          desktop: name,
+          chrome: true,
+          origin,
+        })
+        expect((await owner("open", {}, "phone", "0")).state).toBe("forbidden")
+        expect((await owner("status")).state).toBe("ready")
+        expect((await owner("finish")).state).toBe("interrupted")
+        expect(w.ensure).not.toHaveBeenCalled()
+        const opened = await owner("open")
+        expect(await owner("open")).toEqual(opened)
+        expect(await owner("status")).toEqual(opened)
+        expect(w.guide.start).toHaveBeenCalledTimes(1)
+        expect(w.guide.start).toHaveBeenCalledWith("u", SESSION, id, origin)
+        expect((await owner("finish", {}, "second")).state).toBe("otherDevice")
+        expect(
+          (await owner("attach", { revision: opened.revision }, "second"))
+            .state,
+        ).toBe("otherDevice")
+        expect(
+          (await owner("finish", { revision: opened.revision })).state,
+        ).toBe("interrupted")
+        let current = opened
+        for (const stage of stages) {
+          expect(current).toEqual({
+            state: "guided",
+            stage,
+            attemptsUsed: 0,
+            revision: expect.any(String),
+          })
+          await denyDesktop()
+          const submitStep = await editor(current.revision)
+          expect(await owner("commit", submitStep)).toMatchObject({
+            state: "checking",
+            attemptsUsed: 0,
+          })
+          current = await owner("status")
+          expect(await owner("commit", submitStep)).toEqual(current)
+        }
+        const review = current
+        expect(review).toEqual({
+          state: "review",
+          image: account.image,
+          revision: expect.any(String),
+          attemptsUsed: 0,
+        })
+        expect((await owner("finish")).state).toBe("interrupted")
+        expect(
+          (await owner("finish", { revision: opened.revision })).state,
+        ).toBe("interrupted")
+        expect(w.actions).toEqual(["open"])
+        await denyDesktop()
+        // A failed final tab check must refresh the account proof without
+        // granting desktop access or accepting the old confirmation.
+        const refreshed = await owner("finish", { revision: review.revision })
+        expect(refreshed).toEqual({
+          ...review,
+          revision: expect.any(String),
+          error: "review_again",
+        })
+        expect(await owner("status")).toEqual(refreshed)
+        expect(refreshed.revision).not.toBe(review.revision)
+        expect(
+          (await owner("finish", { revision: review.revision })).state,
+        ).toBe("interrupted")
+        await denyDesktop()
+        await complete({ revision: refreshed.revision })
+        expect(w.reviews).toEqual([
+          `OPEN_BOT_LOGIN_REVIEW=${account.generation}`,
+          `OPEN_BOT_LOGIN_REVIEW=${"b".repeat(64)}`,
+        ])
+        expect(w.guide.close).toHaveBeenCalledTimes(1)
+      } finally {
+        await w.close()
+      }
+    },
+  )
+}
+
+test("desktop login unlocks VNC only after two distinct owner submissions with confirmed refusals", async () => {
+  const fields = { phase: "credentials" } as const
+  const checking = { phase: "checking" } as const
+  const rejected = { phase: "rejected", reason: "credentials" } as const
+  const w = await desktopLoginWorld(
+    "https://www.facebook.com",
+    fields,
+    { ...fields, error: "invalid_username" },
+    checking,
+    checking,
+    rejected,
+    fields,
+    checking,
+    rejected,
+  )
+  try {
+    const { id, owner, editor, path, allowed, denyDesktop, complete } =
+      await w.request()
+    const opened = await owner("open")
+    expect((await owner("open", { attemptsUsed: 2 })).state).toBe("forbidden")
+    expect((await owner("manual")).state).toBe("forbidden")
+    const empty = await editor(opened.revision)
+    expect(
+      (await owner("commit", { ...empty, password: "fixture-input" })).state,
+    ).toBe("forbidden")
+    const incomplete = await owner("commit", empty)
+    expect(incomplete).toMatchObject({
+      state: "guided",
+      error: "invalid_username",
+      attemptsUsed: 0,
+    })
+    expect(await owner("attach", { revision: opened.revision })).toEqual(
+      incomplete,
+    )
+    await denyDesktop()
+
+    const first = await editor(incomplete.revision)
+    for (const stale of [{ epoch: empty.epoch }, { sequence: 0 }]) {
+      expect(await owner("commit", { ...first, ...stale })).toMatchObject({
+        state: "guided",
+        error: "stale",
+        attemptsUsed: 0,
+      })
+    }
+    const waiting = await owner("commit", first)
+    expect(waiting).toMatchObject({ state: "checking", attemptsUsed: 0 })
+    expect(await owner("commit", first)).toEqual(waiting)
+    expect(await owner("status")).toMatchObject({
+      state: "checking",
+      attemptsUsed: 0,
+    })
+    const refusal = await owner("status")
+    expect(refusal).toEqual({
+      state: "rejected",
+      reason: "credentials",
+      attemptsUsed: 1,
+      revision: expect.any(String),
+    })
+    expect(await owner("status")).toEqual(refusal)
+    expect(await owner("open")).toEqual(refusal)
+    expect(await owner("commit", first)).toEqual(refusal)
+    expect(await owner("retry", { revision: first.revision })).toEqual(refusal)
+    expect((await owner("finish")).state).toBe("interrupted")
+    await denyDesktop()
+
+    const retry = { revision: refusal.revision }
+    const correction = await owner("retry", retry)
+    expect(correction).toMatchObject({
+      state: "guided",
+      stage: "credentials",
+      attemptsUsed: 1,
+    })
+    expect(await owner("retry", retry)).toEqual(correction)
+    const second = await editor(correction.revision)
+    expect(await owner("commit", second)).toMatchObject({
+      state: "checking",
+      attemptsUsed: 1,
+    })
+    await denyDesktop()
+    const fallback = await owner("status")
+    expect(fallback).toMatchObject({
+      state: "desktop",
+      path,
+      attemptsUsed: 2,
+      reason: "credentials",
+    })
+    expect(await owner("open")).toEqual(fallback)
+    expect(await owner("status")).toEqual(fallback)
+    expect(allowed()).toBe(true)
+    expect(allowed(null)).toBe(false)
+    expect(allowed(id, "second")).toBe(false)
+    expect((await owner("status", {}, "second")).state).toBe("otherDevice")
+    expect((await owner("retry", { revision: fallback.revision })).state).toBe(
+      "interrupted",
+    )
+    expect(
+      w.guide.run.mock.calls.filter(([c]) => c.action === "retry"),
+    ).toHaveLength(1)
+    expect(
+      w.guide.run.mock.calls.filter(([c]) => c.action === "commit"),
+    ).toHaveLength(3)
+    expect(w.guide.close).toHaveBeenCalled()
+    expect((await owner("finish")).state).toBe("interrupted")
+    expect((await owner("finish", { revision: opened.revision })).state).toBe(
+      "interrupted",
+    )
+    const handback = await owner("finish", { revision: fallback.revision })
+    expect(handback).toEqual({
+      ...fallback,
+      revision: expect.any(String),
+      reason: "stillSigningIn",
+    })
+    expect(handback.revision).not.toBe(fallback.revision)
+    expect((await owner("finish", { revision: fallback.revision })).state).toBe(
+      "interrupted",
+    )
+    await complete({ revision: handback.revision })
+    expect(w.reviews).toEqual([])
+  } finally {
+    await w.close()
+  }
+})
+
+for (const [stage, reason] of [
+  ["username", "identifier"],
+  ["credentials", "credentials"],
+  ["password", "password"],
+  ["code", "invalid_code"],
+] as const) {
+  test(
+    "desktop login corrects a rejected " +
+      stage +
+      " in place without replay or displacing a live editor",
+    async () => {
+      const rejected = {
+        phase: "rejected",
+        reason,
+        correctionStage: stage,
+      } as const
+      const w = await desktopLoginWorld(
+        "https://www.amazon.ca",
+        { phase: stage },
+        { phase: "checking" },
+        rejected,
+        { phase: stage, error: "correction_required" },
+        { phase: "checking" },
+        rejected,
+      )
+      try {
+        const { owner, editor, denyDesktop } = await w.request()
+        const first = await editor((await owner("open")).revision)
+        expect((await owner("commit", first)).state).toBe("checking")
+        const correction = await owner("status")
+        expect(correction).toMatchObject({
+          state: "guided",
+          stage,
+          reason,
+          attemptsUsed: 1,
+        })
+        expect(await owner("commit", first)).toEqual(correction)
+        expect(await owner("retry", { revision: correction.revision })).toEqual(
+          correction,
+        )
+        const receipt = await editor(correction.revision)
+        expect(
+          await owner("attach", { revision: correction.revision }),
+        ).toEqual({ state: "busy" })
+        const unchanged = await owner("commit", receipt)
+        expect({ ...unchanged }).toMatchObject({
+          ...correction,
+          revision: expect.any(String),
+          error: "correction_required",
+        })
+        expect(unchanged.revision).not.toBe(correction.revision)
+        expect(await owner("status")).toEqual(unchanged)
+        await denyDesktop()
+        const revised = await editor(unchanged.revision)
+        expect((await owner("commit", revised)).state).toBe("checking")
+        expect((await owner("commit", revised)).attemptsUsed).toBe(1)
+        await denyDesktop()
+        expect(await owner("status")).toMatchObject({
+          state: "desktop",
+          reason,
+          attemptsUsed: 2,
+        })
+        expect(w.guide.run.mock.calls.some(([c]) => c.action === "retry")).toBe(
+          false,
+        )
+        await owner("cancel")
+      } finally {
+        await w.close()
+      }
+    },
+  )
+}
+
+test("desktop login never charges a code refusal against a password submission", async () => {
+  const w = await desktopLoginWorld(
+    "https://www.amazon.com",
+    { phase: "password" },
+    { phase: "checking" },
+    { phase: "rejected", reason: "invalid_code", correctionStage: "code" },
+  )
+  try {
+    const { owner, editor, denyDesktop } = await w.request()
+    const first = await editor((await owner("open")).revision)
+    expect((await owner("commit", first)).state).toBe("checking")
+    expect(await owner("status")).toMatchObject({
+      state: "unsupported",
+      reason: "unknown",
+      attemptsUsed: 0,
+    })
+    await denyDesktop()
+    await owner("cancel")
+  } finally {
+    await w.close()
+  }
+})
+
+test("desktop login counts a delayed refusal once after a timeout without replay", async () => {
+  const w = await desktopLoginWorld(
+    "https://www.facebook.com",
+    { phase: "credentials" },
+    { phase: "checking" },
+    { phase: "checking" },
+    { phase: "checking" },
+    { phase: "rejected", reason: "password" },
+  )
+  try {
+    const { owner, editor, denyDesktop } = await w.request()
+    const fields = await owner("open")
+    await owner("commit", await editor(fields.revision))
+    setSystemTime(Date.now() + 35000)
+    expect(await owner("status")).toMatchObject({
+      state: "checking",
+      reason: "slow",
+      attemptsUsed: 0,
+    })
+    setSystemTime(Date.now() + 20000)
+    const late = await owner("status")
+    expect(late).toMatchObject({
+      state: "unsupported",
+      reason: "timeout",
+      attemptsUsed: 0,
+    })
+    const refresh = { revision: late.revision }
+    const rejected = await owner("refresh", refresh)
+    expect(rejected).toMatchObject({
+      state: "rejected",
+      reason: "password",
+      attemptsUsed: 1,
+    })
+    expect(await owner("refresh", refresh)).toEqual(rejected)
+    expect(
+      w.guide.run.mock.calls.filter(([c]) => c.action === "commit"),
+    ).toHaveLength(1)
+    await denyDesktop()
+    await owner("cancel")
+  } finally {
+    setSystemTime()
+    await w.close()
+  }
+})
+
+for (const repeated of [true, false]) {
+  test(
+    "desktop login keeps VNC blocked on " +
+      (repeated
+        ? "a repeated rejection during correction"
+        : "a lockout after a retry"),
+    async () => {
+      const fields = { phase: "password" } as const
+      const refused = { phase: "rejected", reason: "password" } as const
+      const w = await desktopLoginWorld(
+        "https://www.amazon.ca",
+        fields,
+        refused,
+        repeated ? refused : fields,
+        { phase: "unsupported", reason: "locked" },
+      )
+      try {
+        const { owner, editor, denyDesktop } = await w.request()
+        const opened = await owner("open")
+        const first = await owner("commit", await editor(opened.revision))
+        expect(first).toMatchObject({ state: "rejected", attemptsUsed: 1 })
+        const retry = await owner("retry", { revision: first.revision })
+        const stopped = repeated
+          ? retry
+          : await owner("commit", await editor(retry.revision))
+        expect(stopped).toMatchObject({
+          state: "unsupported",
+          reason: repeated ? "unknown" : "locked",
+          attemptsUsed: 1,
+        })
+        expect(await owner("status")).toEqual(stopped)
+        expect((await owner("finish")).state).toBe("interrupted")
+        await denyDesktop()
+        expect((await owner("cancel")).state).toBe("cancelled")
+        expect(w.actions).toEqual(["open", "cancel"])
+        expect(w.send).not.toHaveBeenCalled()
+      } finally {
+        await w.close()
+      }
+    },
+  )
+}
+
+test("desktop login refuses missing and foreign viewer origins before a desktop wake", async () => {
+  const w = world()
+  try {
+    for (const origin of [undefined, "https://wrong.example.org"]) {
+      const response = await fetch(
+        w.base + "/desktop/view/websockify?token=ses_work&login=question",
+        {
+          headers: {
+            ...w.cookie("phone"),
+            ...(origin ? { origin } : {}),
+            connection: "Upgrade",
+            upgrade: "websocket",
+            "sec-websocket-version": "13",
+            "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          },
+        },
+      )
+      expect(response.status).toBe(403)
+      expect(await response.json()).toEqual({ error: "forbidden" })
+    }
+  } finally {
+    await w.close()
+  }
+})
+
+test("desktop login keeps a recoverable screen fence across a restart without a pending question", async () => {
+  const { desktopLoginHeld, desktopViewerAllowed, recoverDesktopLogins } =
+    await import("./desktop-login")
+  const w = world()
+  const id = crypto.randomUUID()
+  const claim = [id, "u", SESSION, "https://www.facebook.com"]
+  w.db.setSetting("desktop-login-holds-v1", JSON.stringify([claim]))
+  let finish!: () => void
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const exec = spyOn(docker, "opencodeExec").mockImplementation(
+    async (_owner, args) => {
+      expect(args.slice(-4)).toEqual(["cancel", SESSION, id, claim[3]])
+      await gate
+      return { code: 0, stdout: "cancelled", stderr: "" }
+    },
+  )
+  try {
+    recoverDesktopLogins(w.db, w.hub)
+    expect(desktopLoginHeld("u", SESSION)).toBe(true)
+    expect(desktopViewerAllowed("u", SESSION, null, sha256("phone"))).toBe(
+      false,
+    )
+    expect(desktopViewerAllowed("u", SESSION, id, sha256("phone"))).toBe(false)
+    finish()
+    await until(() => !desktopLoginHeld("u", SESSION))
+    expect(w.db.getSetting("desktop-login-holds-v1")).toBe("[]")
+    expect(w.send).not.toHaveBeenCalled()
+  } finally {
+    exec.mockRestore()
+    await w.close()
+  }
+})
+
+for (const failure of [false, true]) {
+  test(
+    "desktop login cancels once during " +
+      (failure ? "failed launch cleanup" : "a late open"),
+    async () => {
+      const { desktopLoginHeld, desktopOwner } = await import("./desktop-login")
+      const w = world()
+      const view = {
+        sessionId: SESSION,
+        display: 2,
+        host: "computer",
+        rfbPort: 5902,
+        path: screens.vncViewPath(SESSION),
+        system: "",
+      }
+      const ensure = spyOn(screens, "ensureThreadScreen")
+        .mockRejectedValueOnce(Error())
+        .mockResolvedValueOnce({ ...view, held: true })
+        .mockResolvedValue(view)
+      let finish!: () => void
+      const gate = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const actions: string[] = []
+      const exec = spyOn(docker, "opencodeExec").mockImplementation(
+        async (_, args) => {
+          const action = args.at(-4)!
+          actions.push(action)
+          if (action === (failure ? "cancel" : "open")) await gate
+          return {
+            code: 0,
+            stdout:
+              action === "open"
+                ? failure
+                  ? "unavailable"
+                  : "desktop"
+                : "cancelled",
+            stderr: "",
+          }
+        },
+      )
+      try {
+        const now = Date.now()
+        w.daemon.tail = [
+          said("user-late-open-" + failure, now - 2000),
+          step("request", now - 1000),
+        ]
+        const filed = await w.ask([
+          "website",
+          "--session",
+          SESSION,
+          "--origin",
+          "https://accounts.google.com",
+        ])
+        const id = JSON.parse(filed.stdout).question
+        const owner = async (action: string) =>
+          (
+            await desktopOwner(
+              w.db,
+              w.db.userQuestion(id, "u")!,
+              sha256("phone"),
+              action,
+              () => {
+                throw Error()
+              },
+            )
+          ).json()
+        expect((await owner("open")).state).toBe("unavailable")
+        expect((await owner("open")).state).toBe("held")
+        expect(actions).toEqual([])
+        expect(desktopLoginHeld("u", SESSION)).toBe(false)
+        const opening = owner("open")
+        await until(() => actions.length === (failure ? 2 : 1))
+        expect((await owner("status")).state).toBe("opening")
+        const cancel = owner("cancel")
+        finish()
+        expect((await opening).state).toBe("interrupted")
+        expect((await cancel).state).toBe("cancelled")
+        expect((await owner("status")).state).toBe("cancelled")
+        expect(actions).toEqual(["open", "cancel"])
+        expect(desktopLoginHeld("u", SESSION)).toBe(false)
+        expect(w.send).not.toHaveBeenCalled()
+      } finally {
+        finish()
+        exec.mockRestore()
+        ensure.mockRestore()
+        await w.close()
+      }
+    },
+  )
+}
+
+test("desktop login retains its hold across failed logout cleanup and retries once", async () => {
+  const {
+    desktopLoginHeld,
+    desktopOwner,
+    logoutDesktopLogins,
+    desktopViewerAllowed,
+  } = await import("./desktop-login")
+  const w = world()
+  const guide = await mockDesktopGuide({ phase: "credentials" })
+  const ensure = spyOn(screens, "ensureThreadScreen").mockResolvedValue({
+    sessionId: SESSION,
+    display: 2,
+    host: "computer",
+    rfbPort: 5902,
+    path: screens.vncViewPath(SESSION),
+    system: "",
+  })
+  const actions: string[] = []
+  const exec = spyOn(docker, "opencodeExec").mockImplementation(
+    async (_, args) => {
+      const action = args.at(-4)!
+      actions.push(action)
+      const stdout =
+        action === "open"
+          ? "desktop"
+          : actions.length === 2
+            ? "unavailable"
+            : "cancelled"
+      return { code: 0, stdout, stderr: "" }
+    },
+  )
+  try {
+    const now = Date.now()
+    w.daemon.tail = [
+      said("user-logout", now - 2000),
+      step("request", now - 1000),
+    ]
+    const request = await w.ask([
+      "website",
+      "--session",
+      SESSION,
+      "--origin",
+      "https://www.facebook.com",
+    ])
+    const { question } = JSON.parse(request.stdout)
+    const q = w.db.userQuestion(question, "u")!
+    const browser = sha256("phone")
+    expect(
+      (
+        await (
+          await desktopOwner(w.db, q, browser, "open", () => {
+            throw Error()
+          })
+        ).json()
+      ).state,
+    ).toBe("guided")
+    w.db.deleteSession("phone")
+    logoutDesktopLogins(browser)
+    await until(() => actions.length === 2)
+    expect(guide.close).toHaveBeenCalled()
+    // The expired-session watcher must not issue more cleanup work.
+    await Bun.sleep(1250)
+    expect(actions).toEqual(["open", "cancel"])
+    expect(desktopLoginHeld("u", SESSION)).toBe(true)
+    expect(desktopViewerAllowed("u", SESSION, question, browser)).toBe(false)
+    expect(desktopViewerAllowed("u", SESSION, null, browser)).toBe(false)
+    await Bun.sleep(3900)
+    await until(() => !desktopLoginHeld("u", SESSION))
+    expect(actions).toEqual(["open", "cancel", "cancel"])
+    expect(w.db.userQuestion(question, "u")?.state).toBe("rejected")
+    expect(w.send).not.toHaveBeenCalled()
+  } finally {
+    guide.start.mockRestore()
+    exec.mockRestore()
+    ensure.mockRestore()
+    await w.close()
+  }
+}, 12000)

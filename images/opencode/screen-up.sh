@@ -67,9 +67,24 @@ pid_alive() {
 
 fix_prefs() {
   prefs=$profile/Default/Preferences
-  [ -f "$prefs" ] || return 0
+  # The managed thread keeps its cookies. Keep new credentials out of
+  # Chrome's password store and suppress automatic sign-in and address/card
+  # suggestions here, without changing standalone app windows or old logins.
+  source_prefs=$prefs
+  if [ ! -f "$prefs" ]; then
+    runuser -u agent -- mkdir -p "$profile/Default"
+    source_prefs=/dev/null
+  fi
   tmp=$(mktemp)
-  if jq '.profile.exit_type = "Normal" | .profile.exited_cleanly = true' "$prefs" >"$tmp"; then
+  if jq -es '
+    (.[0] // {}) |
+    .profile.exit_type = "Normal" |
+    .profile.exited_cleanly = true |
+    .credentials_enable_service = false |
+    .credentials_enable_autosignin = false |
+    .autofill.profile_enabled = false |
+    .autofill.credit_card_enabled = false
+  ' "$source_prefs" >"$tmp"; then
     mv "$tmp" "$prefs"
     chown agent:agent "$prefs"
   else

@@ -1,5 +1,13 @@
 import { afterAll, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -28,6 +36,119 @@ import { findPreset, viewportSignature } from "./viewport"
 afterAll(() => {
   rmSync(join(tmpdir(), "ob-devtools-test"), { recursive: true, force: true })
 })
+
+test("sign-in detaches the recorder and skips cached CDP messages on resume", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-login-recorder-"))
+  const root = join(home, ".open-bot")
+  const marker = join(root, "vnc/thread.login")
+  const dir = join(root, "devtools/thread")
+  const file = join(dir, "events.jsonl")
+  mkdirSync(join(root, "vnc"), { recursive: true })
+  mkdirSync(join(root, "cdp"))
+  let closed = false
+  let loginTime = 0
+  let send = (_method: string, _params: unknown) => {}
+  const log = (text: string, timestamp = Date.now()) =>
+    send("Runtime.consoleAPICalled", { args: [{ value: text }], timestamp })
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return
+      if (req.url.endsWith("/json/version"))
+        return Response.json({
+          webSocketDebuggerUrl: "ws://fixture/devtools/browser/epoch",
+        })
+      return Response.json([
+        {
+          type: "page",
+          id: "fixture",
+          url: "https://fixture.test",
+          webSocketDebuggerUrl: `ws://127.0.0.1:${server.port}/socket`,
+        },
+      ])
+    },
+    websocket: {
+      open(ws) {
+        send = (method, params) => {
+          ws.send(JSON.stringify({ method, params }))
+        }
+      },
+      message(ws, message) {
+        const { id, method } = JSON.parse(String(message))
+        if (method === "Runtime.enable" && loginTime) {
+          log("PRIVATE-replay", loginTime)
+          send("Runtime.exceptionThrown", {
+            timestamp: loginTime,
+            exceptionDetails: { text: "PRIVATE-error" },
+          })
+          send("Log.entryAdded", {
+            entry: { timestamp: loginTime, text: "PRIVATE-log" },
+          })
+          send("Runtime.consoleAPICalled", {
+            args: [{ value: "PRIVATE-unknown-time" }],
+          })
+        }
+        ws.send(
+          JSON.stringify({
+            id,
+            result: { frameTree: { frame: { id: "main" } } },
+          }),
+        )
+        if (method === "Target.setAutoAttach")
+          log(loginTime ? "resumed" : "ready")
+      },
+      close() {
+        closed = true
+      },
+    },
+  })
+  writeFileSync(join(root, "cdp/thread"), String(server.port))
+  const recorder = Bun.spawn(
+    [process.execPath, join(import.meta.dir, "devtools.ts"), "thread"],
+    {
+      env: { ...process.env, HOME: home },
+    },
+  )
+  const waitFor = async (check: () => boolean) => {
+    const deadline = Date.now() + 4000
+    while (!check() && Date.now() < deadline) await Bun.sleep(20)
+    expect(check()).toBe(true)
+  }
+  try {
+    await waitFor(() => existsSync(join(dir, "document.json")))
+    writeFileSync(marker, "")
+    loginTime = Date.now()
+    log("PRIVATE-live")
+    send("Page.frameNavigated", {
+      frame: { id: "main", url: "https://fixture.test/PRIVATE" },
+    })
+    send("Network.requestWillBeSent", {
+      requestId: "x",
+      request: { url: "https://fixture.test/PRIVATE" },
+    })
+    send("Network.loadingFinished", { requestId: "x" })
+    await waitFor(() => closed)
+    expect(readFileSync(join(dir, "document.json"), "utf8")).not.toContain(
+      "PRIVATE",
+    )
+    writeFileSync(`${marker}-ended`, "")
+    unlinkSync(marker)
+    await waitFor(() =>
+      readConsole(file, "", 10).some((row) => row.text === "resumed"),
+    )
+    expect(readConsole(file, "", 10).map((row) => row.text)).toEqual([
+      "ready",
+      "resumed",
+    ])
+    expect(readFileSync(file, "utf8")).not.toContain("PRIVATE")
+  } finally {
+    recorder.kill()
+    await recorder.exited
+    server.stop(true)
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 12000)
 
 // ---- console shaping ----
 

@@ -18,19 +18,23 @@ case "$session" in
     ;;
 esac
 file=/home/agent/.open-bot/vnc/$session
-if [ -f "${file}.hold" ]; then
-  echo "The user has this screen. Stop input until they say they are done on the screen." >&2
-  exit 1
-fi
+check_screen_access() {
+  if [ -f "${file}.login" ]; then
+    echo "Sign-in is in progress. Wait for Open-Bot to resume the task." >&2
+    exit 1
+  fi
+  if [ -f "${file}.hold" ]; then
+    echo "The user has this screen. Stop input until they say they are done on the screen." >&2
+    exit 1
+  fi
+}
+check_screen_access
 /opt/open-bot/screen-heal.sh "$session" >&2 || exit $?
 if [ ! -s "$file" ]; then
   echo "no screen for $session. Do not try port 5900 or another host." >&2
   exit 1
 fi
-if [ -f "${file}.hold" ]; then
-  echo "The user has this screen. Stop input until they say they are done on the screen." >&2
-  exit 1
-fi
+check_screen_access
 host=$(cat "$file")
 case "$host" in
   computer::590[2-9]) ;;
@@ -53,7 +57,7 @@ require_owner() {
   if ! binding_matches "$file" "$host" ||
     ! binding_matches "/home/agent/.open-bot/cdp/$session" "$cdp" ||
     ! binding_matches "/run/open-bot/screens/$session/display" "$display" ||
-    [ -f "${file}.hold" ]; then
+    [ -f "${file}.hold" ] || [ -f "${file}.login" ]; then
     echo 'ob-vnc: screen held or binding changed; stopping input' >&2
     exit 1
   fi
@@ -759,6 +763,7 @@ if [ "${1:-}" = "focus" ]; then
   exit 0
 fi
 if [ "${1:-}" = "capture" ]; then
+  require_owner
   shift
   if [ "${1:-}" = "--content" ]; then
     # Content-only capture (#256): the CDP viewport clip frames exactly the
@@ -787,6 +792,7 @@ if [ "${1:-}" = "capture" ]; then
   if DISPLAY=:$display python3 /opt/open-bot/xcap.py "$out"; then
     exit 0
   fi
+  require_owner
   exec vncdo -s "$host" capture "$out"
 fi
 # vncdotool only knows lowercase key aliases; 'Return' or 'Escape' crash with

@@ -96,6 +96,7 @@ import {
   watchdogProviderById,
   watchdogProviderPublic,
 } from "./watchdog-catalog"
+import { loginTotals } from "./website-routes/metrics"
 import {
   deleteUserMedia,
   MAX_MEDIA_CAP_MB,
@@ -350,6 +351,13 @@ export async function handleAdmin(
   if (actor.role !== "admin" || actor.disabled || actor.mustChangePassword)
     return json({ error: "admin only" }, 403)
   const retired = () => req.signal.aborted || (currentAdmin && !currentAdmin())
+  if (url.pathname === "/api/admin/website-login" && req.method === "GET") {
+    if (retired() || req.headers.has("authorization"))
+      return json({ error: "admin only" }, 403)
+    if (process.env.OPEN_BOT_PRIVATE_LOGIN === "0")
+      return json({ error: "disabled" }, 404)
+    return report({ totals: loginTotals() })
+  }
   if (url.pathname === "/api/admin/updates") return handleUpdates(req, url)
   if (url.pathname === "/api/admin/settings" && req.method === "GET") {
     return json({

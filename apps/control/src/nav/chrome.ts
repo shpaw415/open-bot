@@ -16,6 +16,7 @@ import {
   readActiveTabId,
   recordBrowserEpoch,
   resolveChildFrame,
+  screenHeld,
   writeActiveTabId,
 } from "./cdp"
 import {
@@ -2131,14 +2132,24 @@ export async function withHeal<T>(
   session: string | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
+  // The shell check can predate a handover, especially after a slow heal.
+  const checkScreen = () => {
+    if (screenHeld(session)) throw new Error("The user has this screen.")
+  }
+  checkScreen()
+  let result: T
   try {
-    return await run()
+    result = await run()
   } catch (error) {
+    checkScreen()
     const message = error instanceof Error ? error.message : String(error)
     if (!UNREACHABLE.test(message)) throw error
     heal(session)
-    return run()
+    checkScreen()
+    result = await run()
   }
+  checkScreen()
+  return result
 }
 
 async function main() {

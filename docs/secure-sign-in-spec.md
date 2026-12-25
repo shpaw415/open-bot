@@ -2,7 +2,17 @@
 
 See the [discovery plan](website-login-discovery-plan.md) and [review record](website-login-discovery-reviews.md) for design decisions and the separate live provider release gate.
 
-## Interactive website login
+## Default sign-in
+
+[Facebook, Amazon US and Canada, and Google Account](desktop-platform-login.md) use one Open-Bot connection modal. Before **Connect to [site]**, explain that the conversation's regular Chrome profile is shared with desktop agents and apps. They can see the screen and may use the account while it stays signed in. The owner submits each step in the site's own fields. The dashboard has no local credential fields for autofill. Open-Bot never saves a password to the vault or retries a submission for these services.
+
+After the site checks pass, **Use this account** confirms the owner's choice and resumes the task automatically in the same Chrome profile. Closing or minimizing the modal pauses the view. **Resume sign-in** reopens it from the card. **Cancel** ends the request without signing out.
+
+On the first confirmed refusal the modal explains the problem and focuses the field for correction when the same form is still available. The owner must edit and submit it. If the site requires a fresh form, choose **Try again**. A brief interruption triggers a status check and an attempt to reconnect to the same step without replaying input. Only a second distinct, confirmed refusal in this request unlocks **Continue on [site]**. It embeds the full desktop viewer in the same modal, where the owner checks the account and selects **I’m signed in** to finish. Empty fields, interruptions, redirects, unclear results, unsupported steps, lockouts and recovery never count.
+
+[Other supported sites](website-login-pilot.md) use a separate, disposable Chrome by default. Their guided attempts, manual completion inside the private viewer and optional vault saving are independent of desktop sign-in. The configured one-time report is unchanged.
+
+## Legacy wizard for other sites with `OPEN_BOT_PRIVATE_LOGIN=0`
 
 The agent uses an existing authorized session when available. A new website login defaults to `ob-chrome --session SESSION login https://accounts.example.org/login`. The agent finds the login page on the intended site and includes its path. Use a public HTTPS origin on port 443 and a plain path without a query, credentials, tokens or fragment. An origin alone opens `/`. Control keeps the path with the live request. Saved credentials remain scoped to the exact origin. No site catalog is required. Private Chrome starts before any question or alert. Control binds discovery to the current user turn, limits it to 60 seconds and three entry clicks, and checks the actual form again before handing the same browser to the owner. The agent ends the turn only on `waiting=true`.
 
