@@ -486,12 +486,62 @@ export type SubscriptionUsageSnapshot = {
   source: "passive" | "poll"
   stale?: boolean
   error?: string | null
+  accountId?: string | null
+  accountRevision?: string | null
+  accountLabel?: string | null
 }
 
 export type SubscriptionUsageResponse = {
   items: SubscriptionUsageSnapshot[]
   thresholdPercent: number
   refreshedAt: number
+}
+
+export type ProviderAccountStatus =
+  | "ok"
+  | "warning"
+  | "critical"
+  | "exhausted"
+  | "reauth_required"
+  | "rate_limited"
+  | "error"
+  | "unknown"
+
+export type ProviderAccountSummary = {
+  accountId: string
+  label: string
+  provider: SubscriptionProviderId
+  scope: "personal" | "team"
+  active: boolean
+  planType: string | null
+  accountHint: string | null
+  weeklyRemainingPct: number | null
+  shortWindowRemainingPct: number | null
+  resetAt: number | null
+  weeklyResetAt: number | null
+  shortWindowResetAt: number | null
+  status: ProviderAccountStatus
+  fiveHour: SubscriptionWindow | null
+  weekly: SubscriptionWindow | null
+  observedAt: number | null
+  stale: boolean
+  lastErrorCode: string | null
+  createdAt: number
+  lastUsedAt: number | null
+}
+
+export type ProviderAccountsResponse = {
+  accounts: ProviderAccountSummary[]
+  pendingSwitches: Record<string, string>
+  thresholdPercent: number
+  refreshedAt: number
+}
+
+export type AccountSwitchResult = {
+  status: "completed" | "pending_drain" | "queued_for_boot"
+  account: ProviderAccountSummary
+  pendingSwitchAccountId?: string
+  note?: string
 }
 
 export function fetchQuota(): Promise<QuotaState> {
@@ -506,6 +556,102 @@ export function refreshSubscriptionUsage(signal?: AbortSignal): Promise<Subscrip
   return api<SubscriptionUsageResponse>("/api/subscription-usage/refresh", {
     method: "POST",
     signal,
+  })
+}
+
+export function fetchProviderAccounts(
+  provider?: SubscriptionProviderId,
+): Promise<ProviderAccountsResponse> {
+  const qs = provider ? `?provider=${encodeURIComponent(provider)}` : ""
+  return api<ProviderAccountsResponse>(`/api/providers/accounts${qs}`)
+}
+
+export function refreshProviderAccounts(opts?: {
+  provider?: SubscriptionProviderId
+  accountId?: string
+}): Promise<ProviderAccountsResponse> {
+  return api<ProviderAccountsResponse>("/api/providers/accounts/refresh", {
+    method: "POST",
+    body: JSON.stringify(opts ?? {}),
+  })
+}
+
+export function startProviderAccountLogin(input: {
+  provider: SubscriptionProviderId
+  scope?: "personal" | "team"
+  label?: string
+  replaceAccountId?: string
+  activateOnSuccess?: boolean
+  method?: string
+}): Promise<{ id: string }> {
+  return api<{ id: string }>("/api/providers/accounts/login", {
+    method: "POST",
+    body: JSON.stringify(input),
+  })
+}
+
+export function activateProviderAccount(
+  accountId: string,
+  opts?: { force?: boolean; approvalToken?: string },
+): Promise<AccountSwitchResult> {
+  const headers: Record<string, string> = {}
+  if (opts?.approvalToken !== undefined) {
+    headers["x-ob-account-switch-approval"] = opts.approvalToken
+  }
+  return api<AccountSwitchResult>(
+    `/api/providers/accounts/${encodeURIComponent(accountId)}/activate`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ...(opts?.force ? { force: true } : {}) }),
+    },
+  )
+}
+
+export function renameProviderAccount(
+  accountId: string,
+  label: string,
+): Promise<{ account: ProviderAccountSummary }> {
+  return api<{ account: ProviderAccountSummary }>(
+    `/api/providers/accounts/${encodeURIComponent(accountId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ label }),
+    },
+  )
+}
+
+export function deleteProviderAccount(
+  accountId: string,
+): Promise<{ deleted: true; wasActive: boolean }> {
+  return api<{ deleted: true; wasActive: boolean }>(
+    `/api/providers/accounts/${encodeURIComponent(accountId)}`,
+    {
+      method: "DELETE",
+    },
+  )
+}
+
+export function mintAccountSwitchApproval(input: {
+  pluginId: string
+  installId: string
+  revision: string
+  provider: SubscriptionProviderId
+  accountId: string
+}): Promise<{ token: string; expiresAt: number }> {
+  return api<{ token: string; expiresAt: number }>(
+    "/api/providers/accounts/approval",
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  )
+}
+
+export function releaseAccountSwitchApproval(token: string): Promise<{ ok: true }> {
+  return api<{ ok: true }>("/api/providers/accounts/approval", {
+    method: "POST",
+    body: JSON.stringify({ op: "release", token }),
   })
 }
 

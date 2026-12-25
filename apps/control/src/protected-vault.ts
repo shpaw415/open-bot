@@ -99,6 +99,60 @@ function filename(slot: StorageSlot) {
     : slot.provider
 }
 
+export type OauthProviderId = "openai" | "codex" | "claude-code" | "antigravity"
+export type OauthAccountScope = "personal" | "team"
+
+export type ProviderOauthVaultRecord = {
+  format: "provider-oauth-v1"
+  provider: OauthProviderId
+  revision: string
+  oauth?: {
+    access: string
+    refresh?: string
+    expires?: number
+    accountId?: string
+    idToken?: string
+    scopes?: string[]
+    subscriptionType?: string
+    rateLimitTier?: string
+  }
+  files: Record<string, string>
+  claudeOauthAccount?: Record<string, unknown>
+  openaiEntry?: {
+    type: "oauth"
+    refresh: string
+    access: string
+    expires: number
+    accountId?: string
+  }
+  updatedAt: number
+}
+
+const OAUTH_PROVIDERS = new Set<string>([
+  "openai",
+  "codex",
+  "claude-code",
+  "antigravity",
+])
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function oauthOwnerKey(scope: OauthAccountScope, userId: string): string {
+  if (scope === "team") return "scope:team"
+  if (scope !== "personal") throw new Error("invalid oauth scope")
+  if (!userId || !userId.trim()) throw new Error("invalid oauth owner")
+  return `user:${userId}`
+}
+
+function assertOauthKey(provider: string, accountId: string): void {
+  if (!OAUTH_PROVIDERS.has(provider)) throw new Error("invalid oauth provider")
+  if (!UUID_RE.test(accountId)) throw new Error("invalid oauth accountId")
+}
+
+function oauthFilename(provider: OauthProviderId, accountId: string): string {
+  return `oauth.${Buffer.from(`${provider}:${accountId}`).toString("base64url")}`
+}
+
 // One encrypted record per owner and provider. The authenticated payload also
 // covers link state; replacing or revoking invalidates outstanding approvals.
 export class ProtectedVault {
@@ -111,10 +165,12 @@ export class ProtectedVault {
     return join(this.root, createHash("sha256").update(owner).digest("hex"))
   }
   clear(owner?: string) {
-    rmSync(owner ? this.dir(owner) : this.root, {
-      recursive: true,
-      force: true,
-    })
+    if (!owner) {
+      rmSync(this.root, { recursive: true, force: true })
+      return
+    }
+    rmSync(this.dir(owner), { recursive: true, force: true })
+    rmSync(this.dir(`user:${owner}`), { recursive: true, force: true })
   }
   private key(create = false) {
     const path = join(this.keys, "protected-v1.key")
@@ -302,6 +358,113 @@ export class ProtectedVault {
     })
     return true
   }
+  // Isolated multi-account OAuth namespace: 4-element AAD + disjoint `oauth.*`
+  // filenames keep OAuth bundles unreachable from slots, apps, and websites.
+  readOauthAccount(
+    scope: OauthAccountScope,
+    userId: string,
+    provider: OauthProviderId,
+    accountId: string,
+  ): ProviderOauthVaultRecord | null {
+    assertOauthKey(provider, accountId)
+    const ownerKey = oauthOwnerKey(scope, userId)
+    const file = join(this.dir(ownerKey), oauthFilename(provider, accountId))
+    if (!existsSync(file)) return null
+    const bytes = readFileSync(file)
+    if (bytes.length < 29) throw new Error("corrupt oauth vault entry")
+    const cipher = createDecipheriv(
+      "aes-256-gcm",
+      this.key(),
+      bytes.subarray(0, 12),
+    )
+    cipher.setAAD(
+      Buffer.from(
+        JSON.stringify([ownerKey, "provider-oauth", provider, accountId]),
+      ),
+    )
+    cipher.setAuthTag(bytes.subarray(12, 28))
+    const parsed = JSON.parse(
+      Buffer.concat([
+        cipher.update(bytes.subarray(28)),
+        cipher.final(),
+      ]).toString(),
+    ) as ProviderOauthVaultRecord
+    if (
+      !parsed ||
+      parsed.format !== "provider-oauth-v1" ||
+      parsed.provider !== provider
+    ) {
+      throw new Error("invalid oauth vault payload")
+    }
+    return parsed
+  }
+
+  writeOauthAccount(
+    scope: OauthAccountScope,
+    userId: string,
+    provider: OauthProviderId,
+    accountId: string,
+    record: ProviderOauthVaultRecord,
+  ): void {
+    assertOauthKey(provider, accountId)
+    const ownerKey = oauthOwnerKey(scope, userId)
+    const dir = this.dir(ownerKey)
+    const file = join(dir, oauthFilename(provider, accountId))
+    const iv = randomBytes(12)
+    const cipher = createCipheriv("aes-256-gcm", this.key(true), iv)
+    cipher.setAAD(
+      Buffer.from(
+        JSON.stringify([ownerKey, "provider-oauth", provider, accountId]),
+      ),
+    )
+    const payload = Buffer.concat([
+      cipher.update(JSON.stringify(record)),
+      cipher.final(),
+    ])
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const temp = `${file}.${crypto.randomUUID()}`
+    writeFileSync(temp, Buffer.concat([iv, cipher.getAuthTag(), payload]), {
+      flag: "wx",
+      mode: 0o600,
+    })
+    renameSync(temp, file)
+  }
+
+  deleteOauthAccount(
+    scope: OauthAccountScope,
+    userId: string,
+    provider: OauthProviderId,
+    accountId: string,
+  ): void {
+    assertOauthKey(provider, accountId)
+    const ownerKey = oauthOwnerKey(scope, userId)
+    rmSync(join(this.dir(ownerKey), oauthFilename(provider, accountId)), {
+      force: true,
+    })
+  }
+
+  listOauthAccountIds(
+    scope: OauthAccountScope,
+    userId: string,
+  ): { provider: OauthProviderId; accountId: string }[] {
+    const ownerKey = oauthOwnerKey(scope, userId)
+    const dir = this.dir(ownerKey)
+    if (!existsSync(dir)) return []
+    const out: { provider: OauthProviderId; accountId: string }[] = []
+    for (const f of readdirSync(dir)) {
+      if (!/^oauth\.[\w-]+$/.test(f)) continue
+      const decoded = Buffer.from(f.slice(6), "base64url").toString()
+      const idx = decoded.indexOf(":")
+      if (idx <= 0) continue
+      const provider = decoded.slice(0, idx)
+      const accountId = decoded.slice(idx + 1)
+      if (OAUTH_PROVIDERS.has(provider) && UUID_RE.test(accountId)) {
+        out.push({ provider: provider as OauthProviderId, accountId })
+      }
+    }
+    return out
+  }
+
   private write(owner: string, slot: StorageSlot, entry: Entry) {
     const dir = this.dir(owner),
       file = join(dir, filename(slot))

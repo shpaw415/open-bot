@@ -1985,6 +1985,21 @@ async function startDesktopInner(
     () => startingWarm.delete(userId),
   )
   if (opencodeReady.healed) createdOpencode = true
+  // Reconcile active multi-account OAuth credentials (queued-for-boot switches,
+  // pending wipes, resetDesktop restoration) BEFORE syncing Viking Codex auth,
+  // CLI auth, or Team overlays.
+  let accountSyncChanged = false
+  if (desktopAccountSyncHook) {
+    const synced = await desktopAccountSyncHook(userId).catch((error: unknown) => {
+      console.error(
+        `desktop account sync failed for ${n.key}: ${
+          error instanceof Error ? error.message : error
+        }`,
+      )
+      return { changed: false }
+    })
+    accountSyncChanged = synced.changed === true
+  }
   // OpenCode may have refreshed its Codex OAuth tokens while booting —
   // push the fresh bootstrap to Viking (it stays the refresh owner).
   if (resolvedVlm.current?.backend === "openai-codex") {
@@ -2060,13 +2075,25 @@ async function startDesktopInner(
     // CLI subscription providers: reflect each CLI's real login state in
     // opencode's auth.json (dummy bridge key), so a logged-in CLI shows
     // as connected and a logged-out one drops out of the model picker.
+    let cliApplied = false
     try {
       const cli = await syncCliAuth(userId, auth)
-      if (cli.applied) await restartOpencode(userId, { desktop })
+      cliApplied = cli.applied
     } catch (error) {
       const message = error instanceof Error ? error.message : ""
       if (!message.includes("missing chat setup")) throw error
     }
+    if (cliApplied || accountSyncChanged) {
+      await restartOpencode(userId, { desktop })
+    }
+  } else if (accountSyncChanged) {
+    try {
+      await syncCliAuth(userId, auth)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ""
+      if (!message.includes("missing chat setup")) throw error
+    }
+    await restartOpencode(userId, { desktop })
   }
   if (createdOpencode && desktopReadyHook) {
     const job = desktopReadyHook(userId)
@@ -2378,19 +2405,37 @@ export async function endpoint(
   return `http://${ip}:${port}`
 }
 
+const OAUTH_STAGING_RE =
+  /^\/tmp\/ob-oauth-login-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export function spawnLogin(
   userId: string,
-  opts: PtyOptions & { provider?: string; method?: string },
+  opts: PtyOptions & { provider?: string; method?: string; stagingHome?: string },
 ) {
   const env: string[] = []
+  const staging =
+    opts.stagingHome && OAUTH_STAGING_RE.test(opts.stagingHome)
+      ? opts.stagingHome
+      : null
+  if (staging) {
+    env.push(
+      `HOME=${staging}`,
+      `XDG_CONFIG_HOME=${staging}/.config`,
+      `XDG_DATA_HOME=${staging}/.local/share`,
+      "OPEN_BOT_OAUTH_STAGING=1",
+    )
+  }
   if (opts.provider) env.push(`OB_AUTH_PROVIDER=${opts.provider}`)
   if (opts.method) env.push(`OB_AUTH_METHOD=${opts.method}`)
-  return spawnDesktopPty(
-    userId,
-    opts,
-    ["/opt/open-bot/opencode-auth.sh", "login"],
-    env,
-  )
+  const command: [string, ...string[]] = staging
+    ? [
+        "/usr/bin/env",
+        `HOME=${staging}`,
+        "/opt/open-bot/opencode-auth.sh",
+        "login",
+      ]
+    : ["/opt/open-bot/opencode-auth.sh", "login"]
+  return spawnDesktopPty(userId, opts, command, env)
 }
 
 export const RESTART_DRAIN_MAX_MS = 600_000
@@ -3407,11 +3452,28 @@ export async function syncCliAuth(
 export function spawnCliLogin(
   userId: string,
   providerId: CliId,
-  opts: PtyOptions,
+  opts: PtyOptions & { stagingHome?: string },
 ) {
   const provider = cliProviderById(providerId)
   if (!provider) throw new Error("unknown CLI provider")
-  return spawnDesktopPty(userId, opts, [provider.bin, ...provider.loginArgs])
+  const env: string[] = []
+  const staging =
+    opts.stagingHome && OAUTH_STAGING_RE.test(opts.stagingHome)
+      ? opts.stagingHome
+      : null
+  if (staging) {
+    env.push(
+      `HOME=${staging}`,
+      `XDG_CONFIG_HOME=${staging}/.config`,
+      `XDG_DATA_HOME=${staging}/.local/share`,
+      `CODEX_HOME=${staging}/.codex`,
+      "OPEN_BOT_OAUTH_STAGING=1",
+    )
+  }
+  const command: [string, ...string[]] = staging
+    ? ["/usr/bin/env", `HOME=${staging}`, provider.bin, ...provider.loginArgs]
+    : [provider.bin, ...provider.loginArgs]
+  return spawnDesktopPty(userId, opts, command, env)
 }
 
 /**
@@ -3721,6 +3783,9 @@ export function onDesktopStopping(hook: (userId: string) => Promise<void>) {
 // ready hook above which only fires on a recreate. Used for deferred
 // re-syncs that could not reach a sleeping desktop.
 let desktopUpHook: ((userId: string) => Promise<void>) | null = null
+let desktopAccountSyncHook:
+  | ((userId: string) => Promise<{ changed: boolean }>)
+  | null = null
 
 // Tracks the in-flight boot re-apply per user so callers that own the process
 // lifetime (recycle) can wait for it instead of killing it on exit.
@@ -3732,6 +3797,372 @@ export function onDesktopReady(hook: (userId: string) => Promise<void>) {
 
 export function onDesktopUp(hook: (userId: string) => Promise<void>) {
   desktopUpHook = hook
+}
+
+export function onDesktopAccountSync(
+  hook: (userId: string) => Promise<{ changed: boolean }>,
+) {
+  desktopAccountSyncHook = hook
+}
+
+/**
+ * Create an isolated `0700` staging HOME inside the user's desktop container
+ * pre-seeded with minimal provider config so adding or re-authenticating an
+ * OAuth account never touches live `/home/agent` credentials or stalls on
+ * onboarding prompts.
+ */
+export async function prepareOauthStagingHome(
+  userId: string,
+  provider: string,
+  stagingHome: string,
+): Promise<void> {
+  if (!OAUTH_STAGING_RE.test(stagingHome)) {
+    throw new Error("invalid oauth staging directory")
+  }
+  const n = names(userId)
+  if (!(await isRunning(n.opencode))) throw new Error("desktop unavailable")
+  const script = `
+set -eu
+umask 077
+d="$1"
+p="$2"
+rm -rf "$d"
+mkdir -p "$d/.config/opencode" "$d/.local/share/opencode" "$d/.codex" "$d/.claude" "$d/.gemini/antigravity-cli"
+chmod 700 "$d"
+if [ "$p" = "openai" ]; then
+  printf '{}\\n' > "$d/.config/opencode/opencode.json"
+  chmod 600 "$d/.config/opencode/opencode.json"
+elif [ "$p" = "codex" ]; then
+  printf 'cli_auth_credentials_store = "file"\\n' > "$d/.codex/config.toml"
+  chmod 600 "$d/.codex/config.toml"
+elif [ "$p" = "claude-code" ]; then
+  printf '{"hasCompletedOnboarding":true}\\n' > "$d/.claude.json"
+  chmod 600 "$d/.claude.json"
+fi
+`
+  const res = await sh(
+    [
+      "docker",
+      "exec",
+      "-u",
+      "agent",
+      n.opencode,
+      "sh",
+      "-c",
+      script,
+      "_",
+      stagingHome,
+      provider,
+    ],
+    undefined,
+    15_000,
+  )
+  if (res.code !== 0) {
+    throw new Error(res.stderr.trim() || "could not prepare oauth staging dir")
+  }
+}
+
+export async function cleanupOauthStagingHome(
+  userId: string,
+  stagingHome: string,
+): Promise<void> {
+  if (!OAUTH_STAGING_RE.test(stagingHome)) return
+  const n = names(userId)
+  if (!(await isRunning(n.opencode))) return
+  await sh(
+    ["docker", "exec", "-u", "agent", n.opencode, "rm", "-rf", "--", stagingHome],
+    undefined,
+    10_000,
+  ).catch(() => {})
+}
+
+export async function captureDesktopProviderOauth(
+  userId: string,
+  provider: "openai" | "codex" | "claude-code" | "antigravity",
+  root?: string,
+): Promise<{
+  files: Record<string, string>
+  claudeOauthAccount?: Record<string, unknown> | null
+  openaiEntry?: Record<string, unknown> | null
+} | null> {
+  if (root && !OAUTH_STAGING_RE.test(root)) {
+    throw new Error("invalid oauth capture root")
+  }
+  const n = names(userId)
+  if (!(await isRunning(n.opencode))) return null
+  const res = await sh(
+    [
+      "docker",
+      "exec",
+      "-i",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      n.opencode,
+      "/opt/open-bot/apply-provider-oauth.sh",
+    ],
+    JSON.stringify({ op: "capture", provider, ...(root ? { root } : {}) }),
+    15_000,
+  )
+  if (res.code !== 0 || !res.stdout.trim()) return null
+  try {
+    return JSON.parse(res.stdout) as {
+      files: Record<string, string>
+      claudeOauthAccount?: Record<string, unknown> | null
+      openaiEntry?: Record<string, unknown> | null
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function applyDesktopProviderOauth(
+  userId: string,
+  provider: "openai" | "codex" | "claude-code" | "antigravity",
+  payload: {
+    files: Record<string, string>
+    claudeOauthAccount?: Record<string, unknown>
+    openaiEntry?: {
+      type: "oauth"
+      refresh: string
+      access: string
+      expires: number
+      accountId?: string
+    }
+    marker: { accountId: string; revision: string }
+    preserveCaches?: boolean
+  },
+): Promise<boolean> {
+  const n = names(userId)
+  if (!(await isRunning(n.opencode))) return false
+  const res = await sh(
+    [
+      "docker",
+      "exec",
+      "-i",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      n.opencode,
+      "/opt/open-bot/apply-provider-oauth.sh",
+    ],
+    JSON.stringify({ op: "apply", provider, ...payload }),
+    20_000,
+  )
+  return res.code === 0
+}
+
+export async function clearDesktopProviderOauth(
+  userId: string,
+  provider: "openai" | "codex" | "claude-code" | "antigravity",
+): Promise<boolean> {
+  const n = names(userId)
+  if (!(await isRunning(n.opencode))) return false
+  const res = await sh(
+    [
+      "docker",
+      "exec",
+      "-i",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      n.opencode,
+      "/opt/open-bot/apply-provider-oauth.sh",
+    ],
+    JSON.stringify({ op: "clear", provider }),
+    15_000,
+  )
+  return res.code === 0
+}
+
+export async function cleanupStaleOauthStagingDirs(
+  userId: string,
+): Promise<void> {
+  const n = names(userId)
+  if (!(await isRunning(n.opencode))) return
+  await sh(
+    [
+      "docker",
+      "exec",
+      "-u",
+      "agent",
+      n.opencode,
+      "sh",
+      "-c",
+      "rm -rf /tmp/ob-oauth-login-* 2>/dev/null || true",
+    ],
+    undefined,
+    10_000,
+  ).catch(() => {})
+}
+
+export async function readDesktopActiveAccountMarkers(
+  userId: string,
+): Promise<
+  Record<
+    string,
+    { accountId: string; revision: string; hasCredentialFile?: boolean }
+  >
+> {
+  const n = names(userId)
+  if (!(await isRunning(n.opencode))) return {}
+  const res = await sh(
+    [
+      "docker",
+      "exec",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      n.opencode,
+      "python3",
+      "-c",
+      `import json, os, re
+home = os.environ.get("HOME", "/home/agent")
+f = os.path.join(home, ".open-bot/cli-bridge/active-accounts.json")
+markers = {}
+if os.path.isfile(f) and not os.path.islink(f):
+  try:
+    raw = json.load(open(f, "r", encoding="utf-8"))
+    if isinstance(raw, dict): markers = raw
+  except Exception:
+    markers = {}
+def has_file(p):
+  if p == "codex":
+    t = os.path.join(home, ".codex/auth.json")
+    return os.path.isfile(t) and not os.path.islink(t)
+  if p == "claude-code":
+    t = os.path.join(home, ".claude/.credentials.json")
+    return os.path.isfile(t) and not os.path.islink(t)
+  if p == "openai":
+    t = os.path.join(home, ".local/share/opencode/auth.json")
+    if not (os.path.isfile(t) and not os.path.islink(t)): return False
+    try:
+      doc = json.load(open(t, "r", encoding="utf-8"))
+      return isinstance(doc, dict) and isinstance(doc.get("openai"), dict) and doc["openai"].get("type") == "oauth"
+    except Exception:
+      return False
+  if p == "antigravity":
+    d = os.path.join(home, ".gemini/antigravity-cli")
+    if not os.path.isdir(d) or os.path.islink(d): return False
+    pat = re.compile(r"^antigravity-oauth-token[A-Za-z0-9._-]{0,64}$")
+    return any(pat.match(x) and os.path.isfile(os.path.join(d, x)) and not os.path.islink(os.path.join(d, x)) for x in os.listdir(d))
+  return False
+out = {}
+for provider, val in markers.items():
+  if isinstance(val, dict) and isinstance(val.get("accountId"), str) and isinstance(val.get("revision"), str):
+    out[provider] = {"accountId": val["accountId"], "revision": val["revision"], "hasCredentialFile": has_file(provider)}
+print(json.dumps(out))`,
+    ],
+    undefined,
+    10_000,
+  )
+  if (res.code !== 0 || !res.stdout.trim()) return {}
+  try {
+    const parsed = JSON.parse(res.stdout) as Record<string, unknown>
+    const out: Record<
+      string,
+      { accountId: string; revision: string; hasCredentialFile?: boolean }
+    > = {}
+    for (const [k, v] of Object.entries(parsed ?? {})) {
+      if (
+        v &&
+        typeof v === "object" &&
+        typeof (v as { accountId?: unknown }).accountId === "string" &&
+        typeof (v as { revision?: unknown }).revision === "string"
+      ) {
+        out[k] = {
+          accountId: (v as { accountId: string }).accountId,
+          revision: (v as { revision: string }).revision,
+          hasCredentialFile:
+            typeof (v as { hasCredentialFile?: unknown }).hasCredentialFile ===
+            "boolean"
+              ? (v as { hasCredentialFile: boolean }).hasCredentialFile
+              : undefined,
+        }
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export async function fenceCliBridgeProvider(
+  userId: string,
+  provider: "codex" | "claude-code" | "antigravity",
+  op: "begin" | "end",
+  force = false,
+): Promise<{ ok: boolean; busy?: boolean; activeCount?: number }> {
+  const n = names(userId)
+  if (!(await isRunning(n.opencode))) return { ok: true }
+  const url = `http://127.0.0.1:4760/v1/sessions/fence?provider=${encodeURIComponent(provider)}&op=${op}${force ? "&force=1" : ""}`
+  const res = await sh(
+    [
+      "docker",
+      "exec",
+      "-u",
+      "agent",
+      n.opencode,
+      "curl",
+      "-sS",
+      "-w",
+      "\n%{http_code}",
+      "--max-time",
+      "10",
+      "-X",
+      "POST",
+      url,
+    ],
+    undefined,
+    15_000,
+  )
+  if (res.code !== 0) {
+    // Fail closed unless the desktop container actually stopped in the meantime.
+    if (!(await isRunning(n.opencode))) return { ok: true }
+    return { ok: false, busy: false }
+  }
+  const lines = res.stdout.trim().split("\n")
+  const status = Number(lines.pop() ?? 0)
+  const bodyText = lines.join("\n")
+  if (status === 409) {
+    try {
+      const parsed = JSON.parse(bodyText) as { activeCount?: number }
+      return { ok: false, busy: true, activeCount: parsed.activeCount ?? 1 }
+    } catch {
+      return { ok: false, busy: true, activeCount: 1 }
+    }
+  }
+  return { ok: (status >= 200 && status < 300) || status === 404 }
+}
+
+export async function refreshCliProviderModels(
+  userId: string,
+  provider: "codex" | "claude-code" | "antigravity",
+): Promise<boolean> {
+  const n = names(userId)
+  if (!(await isRunning(n.opencode))) return false
+  const res = await sh(
+    [
+      "docker",
+      "exec",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      n.opencode,
+      "bun",
+      "/opt/open-bot/cli-bridge/apply-config.ts",
+      "--provider",
+      provider,
+    ],
+    undefined,
+    45_000,
+  )
+  return res.code === 0
 }
 
 // Resolves when the plugin boot re-apply started by the last desktop (re)create

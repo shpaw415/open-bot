@@ -295,6 +295,41 @@ describe("assessPluginRisk", () => {
       expect(risk.reasons).toContain("chat.renderers")
     }
   })
+
+  test("providerAccounts always requires at least medium review even on small diffs and desktop credential files emit static signals", () => {
+    for (const isDiffReview of [false, true]) {
+      const risk = assessPluginRisk(
+        {
+          ...MANIFEST,
+          permissions: { providerAccounts: ["read", "switch"] },
+        } as unknown as typeof MANIFEST,
+        {
+          reviewedPayloadChars: 20,
+          staticSignalsCount: 0,
+          isDiffReview,
+          securitySurfaceChanged: false,
+        },
+      )
+      expect(risk.tier).toBe("medium")
+      expect(risk.reasons.some((r) => r.includes("providerAccounts"))).toBe(true)
+    }
+
+    const scan = staticPreScan({
+      manifest: MANIFEST,
+      payloads: new Map([
+        [
+          "server.ts",
+          `const p = "~/.codex/auth.json"; const q = ".claude/.credentials.json";`,
+        ],
+      ]),
+      configGuide: "",
+      readme: null,
+      sources: "",
+    })
+    expect(
+      scan.signals.some((s) => s.includes("OAuth credential") || s.includes(".codex/auth.json")),
+    ).toBe(true)
+  })
   test("assigns low effort to simple declarative plugins and small non-executable diffs", () => {
     expect(
       assessPluginRisk(MANIFEST, {

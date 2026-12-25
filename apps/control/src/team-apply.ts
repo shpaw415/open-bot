@@ -48,6 +48,8 @@ import {
   setTeamOpenAiOauth,
   teamOpenAiOauthPublic,
 } from "./openai-oauth-broker"
+import { restorePersonalOpenAiAfterBrokerCleanup } from "./provider-accounts/service"
+import { TEAM_OWNER_USER_ID } from "./provider-accounts/types"
 import {
   resolveUserSharedProjectMounts,
   sharedProjectMountsMatch,
@@ -361,8 +363,19 @@ export function ingestAdminOpenAiOauth(
   if (isBrokerOpenAiEntry(db, captured.openai, adminLlmToken)) {
     return
   }
-  if (getTeamOpenAiOauth(db) && (!adminId || db.getSetting(ownerKey) === adminId) &&
-      !db.getTeamKey?.("openai")?.apiKey) {
+  // If the admin explicitly replaced OpenAI with a direct non-broker API key
+  // in OpenCode auth, deactivate the OAuth broker in favor of the API key.
+  // Absent `captured.openai` (e.g. after admin personal OpenAI logout) never
+  // clears managed team OAuth accounts — explicit team disconnect/delete does.
+  if (
+    captured.openai &&
+    typeof captured.openai === "object" &&
+    !Array.isArray(captured.openai) &&
+    (captured.openai as { type?: unknown }).type === "api" &&
+    getTeamOpenAiOauth(db) &&
+    (!adminId || db.getSetting(ownerKey) === adminId) &&
+    !db.getTeamKey?.("openai")?.apiKey
+  ) {
     clearTeamOpenAiOauth(db)
   }
 }
@@ -399,23 +412,16 @@ async function cleanupBroker(
   db.setSetting(debt, "1")
   let authChanged = false
   if (desktop?.llmToken) {
-    const savedOauth =
-      teamMode(db) === "personal" && ownsGrant(db, userId)
-        ? getTeamOpenAiOauth(db)
-        : null
-    if (savedOauth) {
-      const restored = await restoreOpenAiOauthAuth(
+    const removed = await removeBrokerOpenAiAuth(userId, desktop.llmToken)
+    authChanged = removed
+    if (teamMode(db) === "personal") {
+      // Restore the user's own active personal OpenAI OAuth account (never
+      // copy a team account onto a personal desktop).
+      const restored = await restorePersonalOpenAiAfterBrokerCleanup(
+        db,
         userId,
-        savedOauth,
-        desktop.llmToken,
-      )
-      if (restored && teamMode(db) === "personal" && ownsGrant(db, userId) &&
-          getTeamOpenAiOauth(db)?.refresh === savedOauth.refresh) {
-        clearTeamOpenAiOauth(db)
-        authChanged = true
-      } else throw new Error("OAuth restoration unconfirmed")
-    } else {
-      authChanged = await removeBrokerOpenAiAuth(userId, desktop.llmToken)
+      ).catch(() => false)
+      if (restored) authChanged = true
     }
   }
   const configChanged = await syncOpenAiBrokerConfig(userId, false)
@@ -510,9 +516,14 @@ async function reconcileAuth(
     configChanged = await syncOpenAiBrokerConfig(userId, false) || configChanged
   }
   if (!team && keys.length) {
-    const restoring = ownsGrant(db, userId) && getTeamOpenAiOauth(db)
-    const personal = await syncChatAuth(userId, basic(desktop.opencodePassword).authorization,
-      keys.filter(({slug}) => !restoring || slug !== "openai"))
+    const hasPersonalOauth = Boolean(
+      db.getActiveProviderOauthAccount(userId, "personal", "openai"),
+    )
+    const personal = await syncChatAuth(
+      userId,
+      basic(desktop.opencodePassword).authorization,
+      keys.filter(({ slug }) => !hasPersonalOauth || slug !== "openai"),
+    )
     result.changed.push(...personal.changed)
   }
   if (result.changed.length > 0 || configChanged || retry) {
@@ -530,6 +541,12 @@ export async function captureAdminOpenAiOauthIfNeeded(
   if (teamMode(db) !== "team") return false
   if (getTeamOpenAiOauth(db) || hasDirectTeamOpenAiKey(db)) return false
   if (db.getSetting("team_oauth_disconnected") === "1") return false
+  if (
+    db.getSetting(`provider_accounts_managed:${TEAM_OWNER_USER_ID}:openai`) ===
+    "1"
+  ) {
+    return false
+  }
   const version = captureVersion.get(db)
   const captured = await captureOpencodeAuth(adminUserId).catch(() => null)
   if (!captured || version !== captureVersion.get(db) || teamMode(db) !== "team" ||

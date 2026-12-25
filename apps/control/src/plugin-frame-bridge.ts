@@ -415,6 +415,7 @@ if (deskPort) localCapabilities = localCapabilities.filter(function (name) { ret
 if (boot.db && !isEmbedded) localCapabilities.push("db", "db.status", "db.get", "db.all", "db.run", "db.tx", "db.sync", "db.onChange");
 var hostCapabilities = new Set([
   ...${JSON.stringify(dashboardCapabilities(DASHBOARD_ACTIONS))},
+  "accounts", "accounts.list", "accounts.requestSwitch",
   "floating", "floating.expand", "floating.collapse", "floating.resize", "floating.hide",
   "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange",
   "modal", "modal.open", "modal.getData", "modal.submit", "modal.close",
@@ -1278,11 +1279,64 @@ function dashboardCall(method, request) {
     }
   });
 }
+function accountsCall(method, request) {
+  if (!capabilities.has(method) || isEmbedded)
+    return Promise.reject(failure("unsupported", "Provider accounts method unavailable"));
+  if (!request || typeof request !== "object" || Array.isArray(request))
+    return Promise.reject(failure("invalid_request", "Invalid provider accounts request"));
+  if (deskPort) return call("ob-accounts-request", { request: request, frame: voiceFrame }, 90000);
+  if (typeof MessageChannel === "undefined") return Promise.reject(failure("unsupported"));
+  return new Promise(function (resolve, reject) {
+    var channel = new MessageChannel();
+    var id = "ob" + ++seq + "." + Math.random().toString(36).slice(2);
+    var timer = setTimeout(function () { finish(failure("timeout")); }, 90000);
+    function close() { finish(failure("stale_context")); }
+    function finish(err, value) {
+      clearTimeout(timer);
+      window.removeEventListener("pagehide", close);
+      channel.port1.close();
+      if (err) reject(err);
+      else resolve(value);
+    }
+    window.addEventListener("pagehide", close);
+    channel.port1.onmessage = function (event) {
+      var data = event.data;
+      if (data?.source !== "open-bot-shell" || data.id !== id) return;
+      if (data.ok === true) finish(null, data.value);
+      else finish(failure(data.error?.code || "unavailable"));
+    };
+    try {
+      sendParent({ source: "open-bot-frame", type: "ob-accounts-request", id: id,
+        request: request, frame: voiceFrame }, [channel.port2]);
+    } catch (_) {
+      channel.port2.close();
+      finish(failure("unavailable"));
+    }
+  });
+}
 function exactOptions(value, keys) {
   return !!value && typeof value === "object" && !Array.isArray(value) &&
     Object.keys(value).every(function (key) { return keys.includes(key); });
 }
 var api = {
+  accounts: {
+    list: function (opts) {
+      if (opts !== undefined && !exactOptions(opts, ["provider"]))
+        return Promise.reject(failure("invalid_request", "Expected optional provider filter"));
+      var req = { op: "list" };
+      if (opts && opts.provider !== undefined) {
+        if (typeof opts.provider !== "string")
+          return Promise.reject(failure("invalid_request", "Invalid provider"));
+        req.provider = opts.provider;
+      }
+      return accountsCall("accounts.list", req);
+    },
+    requestSwitch: function (opts) {
+      if (!exactOptions(opts, ["provider", "accountId"]) || typeof opts.provider !== "string" || typeof opts.accountId !== "string" || !opts.accountId)
+        return Promise.reject(failure("invalid_request", "Expected provider and accountId"));
+      return accountsCall("accounts.requestSwitch", { op: "switch", provider: opts.provider, accountId: opts.accountId });
+    },
+  },
   navigation: {
     open: function (opts) {
       if (!exactOptions(opts, ["destination", "target", "pick"]) || typeof opts.destination !== "string")

@@ -1498,3 +1498,47 @@ export const scalingNodes = sqliteTable(
       .where(sql`${t.phase} <> 'removed'`),
   ],
 )
+
+// Non-secret metadata and cached quota snapshots for multi-account OAuth
+// profiles. Encrypted OAuth tokens live exclusively in ProtectedVault.
+export const providerOauthAccounts = sqliteTable(
+  "provider_oauth_accounts",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    scope: text("scope", { enum: ["personal", "team"] }).notNull(),
+    provider: text("provider", {
+      enum: ["openai", "codex", "claude-code", "antigravity"],
+    }).notNull(),
+    label: text("label").notNull(),
+    accountHint: text("account_hint"),
+    identityHash: text("identity_hash").notNull(),
+    planType: text("plan_type"),
+    active: integer("active", { mode: "boolean" }).notNull().default(false),
+    revision: text("revision").notNull(),
+    status: text("status").notNull().default("unknown"),
+    usageJson: text("usage_json"),
+    lastPollAt: integer("last_poll_at"),
+    backoffUntil: integer("backoff_until"),
+    lastErrorCode: text("last_error_code"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    lastUsedAt: integer("last_used_at"),
+  },
+  (table) => [
+    uniqueIndex("provider_oauth_accounts_one_active")
+      .on(table.userId, table.scope, table.provider)
+      .where(sql`${table.active} = 1`),
+    index("provider_oauth_accounts_owner_provider").on(
+      table.userId,
+      table.scope,
+      table.provider,
+    ),
+    uniqueIndex("provider_oauth_accounts_identity").on(
+      table.userId,
+      table.scope,
+      table.provider,
+      table.identityHash,
+    ),
+  ],
+)

@@ -50,6 +50,7 @@ import {
 import {
   parseClaudeRateLimitPayload,
   parseCodexAppServerRateLimits,
+  readActiveAccountMarker,
   recordDesktopUsageSnapshot,
 } from "./subscription-usage"
 
@@ -160,6 +161,8 @@ async function openClaudeSession(
   const cleanup = () => {
     for (const file of temps) rmSync(file, { force: true })
   }
+  const spawnHome = opts.env.HOME || homedir()
+  const spawnMarker = readActiveAccountMarker(spawnHome, "claude-code")
   let proc: Bun.Subprocess<"pipe", "pipe", "pipe">
   try {
     proc = Bun.spawn({
@@ -214,7 +217,18 @@ async function openClaudeSession(
       raw?.rate_limits
     ) {
       const snap = parseClaudeRateLimitPayload(raw, Date.now(), "passive")
-      if (snap) recordDesktopUsageSnapshot(opts.env.HOME || homedir(), snap)
+      if (snap) {
+        recordDesktopUsageSnapshot(
+          spawnHome,
+          spawnMarker
+            ? {
+                ...snap,
+                accountId: spawnMarker.accountId,
+                accountRevision: spawnMarker.revision,
+              }
+            : snap,
+        )
+      }
       if (raw?.type === "rate_limit_event") return
     }
     // A tool call is reported when the agent makes it, before its
@@ -869,14 +883,23 @@ export async function discoverHarnessModels(opts: {
   env: Record<string, string | undefined>
   cwd?: string
   preferCached?: boolean
+  onlyProvider?: "codex" | "muse-code"
 }): Promise<DiscoveredModels> {
-  const cached: DiscoveredModels = opts.preferCached
-    ? rememberedHarnessModels(opts.home)
-    : {}
+  const cached: DiscoveredModels =
+    opts.preferCached || opts.onlyProvider
+      ? rememberedHarnessModels(opts.home)
+      : {}
+  const probeMuse = !opts.onlyProvider || opts.onlyProvider === "muse-code"
+  const probeCodex = !opts.onlyProvider || opts.onlyProvider === "codex"
   const [muse, codex] = await Promise.all([
-    cached["muse-code"] ??
-      discoverHarness("muse-code", opts, () => askMuse(opts)),
-    cached.codex ?? discoverHarness("codex", opts, () => askCodex(opts)),
+    probeMuse
+      ? (opts.preferCached ? cached["muse-code"] : undefined) ??
+        discoverHarness("muse-code", opts, () => askMuse(opts))
+      : cached["muse-code"],
+    probeCodex
+      ? (opts.preferCached ? cached.codex : undefined) ??
+        discoverHarness("codex", opts, () => askCodex(opts))
+      : cached.codex,
   ])
   return {
     ...(muse ? { "muse-code": muse } : {}),
@@ -918,6 +941,8 @@ async function openCodexSession(
   const state = { live: true, slot: null as CodexSlot | null }
   let threadId: string | null = null
   const temps: string[] = []
+  const spawnHome = opts.env.HOME || homedir()
+  const spawnMarker = readActiveAccountMarker(spawnHome, "codex")
   const client = await AcpClient.spawn({
     argv: [bin, "app-server"],
     cwd: opts.cwd,
@@ -941,7 +966,18 @@ async function openCodexSession(
           Date.now(),
           "passive",
         )
-        if (snap) recordDesktopUsageSnapshot(opts.env.HOME || homedir(), snap)
+        if (snap) {
+          recordDesktopUsageSnapshot(
+            spawnHome,
+            spawnMarker
+              ? {
+                  ...snap,
+                  accountId: spawnMarker.accountId,
+                  accountRevision: spawnMarker.revision,
+                }
+              : snap,
+          )
+        }
         return
       }
       const slot = state.slot

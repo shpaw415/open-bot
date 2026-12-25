@@ -1060,3 +1060,60 @@ test("the headless transport can be forced", async () => {
   expect(rows(log)).toEqual([])
   expect(readFileSync(capture, "utf8")).toContain("hello")
 })
+
+test("inFlightByProvider returns 409 busy during an active headless runOnce turn and releases after completion", async () => {
+  const slowClaude = captureStub(
+    "claude-slow-fence",
+    `#!/bin/sh
+cat >/dev/null
+sleep 0.25
+printf '%s\\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
+printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"done","usage":{"input_tokens":1,"output_tokens":1}}'
+`,
+  )
+  chmodSync(slowClaude, 0o755)
+  const slowBridge = createBridgeFetch({
+    workspace: dir,
+    env: { ...baseEnv, OPEN_BOT_CLAUDE_BIN: slowClaude },
+    logPath: null,
+  })
+  const inflight = slowBridge(
+    req("/v1/chat/completions", {
+      model: "haiku",
+      messages: [user("slow-turn")],
+    }),
+  )
+  await Bun.sleep(40)
+  const fenceBusy = await slowBridge(
+    new Request(
+      "http://bridge.local/v1/sessions/fence?provider=claude-code&op=begin",
+      { method: "POST" },
+    ),
+  )
+  expect(fenceBusy.status).toBe(409)
+  const busyBody = (await fenceBusy.json()) as {
+    busy: boolean
+    activeCount: number
+  }
+  expect(busyBody.busy).toBe(true)
+  expect(busyBody.activeCount).toBeGreaterThanOrEqual(1)
+
+  const doneRes = await inflight
+  expect(doneRes.status).toBe(200)
+
+  // Once the headless turn completes, fence succeeds and releases cleanly
+  const fenceOk = await slowBridge(
+    new Request(
+      "http://bridge.local/v1/sessions/fence?provider=claude-code&op=begin",
+      { method: "POST" },
+    ),
+  )
+  expect(fenceOk.status).toBe(200)
+  const fenceEnd = await slowBridge(
+    new Request(
+      "http://bridge.local/v1/sessions/fence?provider=claude-code&op=end",
+      { method: "POST" },
+    ),
+  )
+  expect(fenceEnd.status).toBe(200)
+})

@@ -159,6 +159,7 @@ export type InstalledPluginInfo = {
     }[]
     permissions?: {
       dashboardActions?: import("../../../packages/plugin-kit/src/dashboard-actions").DashboardActionName[]
+      providerAccounts?: ("read" | "switch")[]
       voice?: boolean
       uiControl?: false | "read" | "act"
       messages?: { read?: boolean }

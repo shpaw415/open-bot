@@ -17,6 +17,7 @@ import {
   desktopBusy,
   desktopPhase,
   isRunning,
+  onDesktopAccountSync,
   onDesktopReady,
   onDesktopStopping,
   onDesktopUp,
@@ -46,7 +47,15 @@ import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
 import { accountSweep, backgroundInventory } from "./maintenance"
 import { startModelCatalogRefresh } from "./model-refresh"
 import { startInventoryRefresh } from "./model-inventory-refresh"
-import { openaiOauthBrokerActive } from "./openai-oauth-broker"
+import {
+  invalidateCodexCatalog,
+  openaiOauthBrokerActive,
+} from "./openai-oauth-broker"
+import {
+  configureProviderAccountTeamHooks,
+  migrateLegacyTeamOpenAiOauth,
+  reconcileDesktopAccountsOnBoot,
+} from "./provider-accounts/service"
 import { bootstrapEmail, bootstrapPending } from "./admin-bootstrap"
 import { randomToken } from "./passwords"
 import { schedulePluginCompatSweep } from "./plugin-compat"
@@ -99,6 +108,7 @@ import {
 import {
   ensureManagedSharedViking,
   resolveDesktopSharedVikingMode,
+  syncManagedSharedViking,
 } from "./viking-shared"
 import { resolveWatchdogConfig, watchdogContainerPayload } from "./watchdog"
 import { onUpstreamEvent } from "./workspace-snapshots"
@@ -113,6 +123,20 @@ if (!loaded.default) {
 const ai = defineAi(loaded.default as AiConfigInput)
 
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
+// Eagerly migrate any legacy plaintext `app_settings.team_openai_oauth` into
+// ProtectedVault before serving HTTP requests or creating control DB backups.
+migrateLegacyTeamOpenAiOauth(db)
+configureProviderAccountTeamHooks({
+  isTeamBrokerActive: (database) => openaiOauthBrokerActive(database),
+  invalidateCodexCatalog: (database) => invalidateCodexCatalog(database),
+  applyTeamOpencodeAuth: async (database, eventHub) => {
+    await applyTeamChange(database, eventHub, { opencodeAuth: true })
+  },
+  syncSharedViking: async (database) => {
+    await syncManagedSharedViking(database)
+  },
+})
+onDesktopAccountSync((userId) => reconcileDesktopAccountsOnBoot(db, userId))
 let sites: SiteService | undefined
 let servers: ReturnType<typeof createServer>[] = []
 let exiting: Promise<never> | undefined

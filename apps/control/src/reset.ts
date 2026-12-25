@@ -34,6 +34,10 @@ import {
   deleteUserPluginDatabases,
 } from "./plugin-db"
 import { protectedVault } from "./protected-vault"
+import {
+  cancelPendingSwitchesForUser,
+  resetProviderAccountRuntimeForTests,
+} from "./provider-accounts/service"
 import { destroyUserSandboxes } from "./sandbox"
 import { secretRequests } from "./secret-requests"
 import { resolveUserSharedProjectMounts } from "./shared-projects"
@@ -126,6 +130,7 @@ export async function resetDesktop(
   }
   const wasRunning = (await desktopPhase(userId)) === "running"
   db.assertLocalBackup()
+  cancelPendingSwitchesForUser(userId)
   await destroyUserSandboxes(db, userId)
   await withDesktopDestroyed(userId, async (destroy) => {
     db.assertLocalBackup()
@@ -210,6 +215,7 @@ export async function restoreDesktopVolumes(
     const passphrase =
       options.passphrase ?? loadBackupConfig(db).encryptionPassphrase ?? null
     const wasRunning = (await desktopPhase(userId)) === "running"
+    cancelPendingSwitchesForUser(userId)
     // Hold the desktop lifecycle lock across stop + extraction + plugin-db swap
     // so no concurrent startDesktop can boot containers mid-extraction.
     const restored = await serializePlugins(userId, () =>
@@ -453,6 +459,7 @@ export async function factoryResetControl(db: Db): Promise<string> {
   invalidateVikingIndexCache()
   deleteAllPluginDatabases()
   secretRequests.clear()
+  resetProviderAccountRuntimeForTests()
   protectedVault.clear()
   rmSync(join(dataDir, "workspace-media"), { force: true, recursive: true })
   rmSync(join(dataDir, "workspace-media.restore"), {

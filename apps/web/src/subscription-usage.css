@@ -559,3 +559,62 @@ html[data-theme="light"] {
     transition: none !important;
   }
 }
+
+/* Multi-account switcher rows inside composer popover & dashboard cards */
+.ob-sub-account-switcher {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ob-border-subtle, rgba(128, 128, 128, 0.2));
+}
+
+.ob-sub-switcher-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  opacity: 0.75;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.ob-sub-switcher-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--ob-surface-subtle, rgba(128, 128, 128, 0.06));
+}
+
+.ob-sub-switcher-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 0.82rem;
+}
+
+.ob-sub-switch-btn {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ob-accent, #2563eb);
+  background: var(--ob-accent, #2563eb);
+  color: #fff;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ob-sub-switch-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ob-sub-notice-note {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  background: rgba(37, 99, 235, 0.1);
+  border: 1px solid rgba(37, 99, 235, 0.25);
+}

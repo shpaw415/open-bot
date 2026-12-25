@@ -258,6 +258,7 @@ RUN ln -sf /opt/open-bot/gen-3d.ts /usr/local/bin/gen-3d \
 COPY images/opencode/apply-system1.sh /opt/open-bot/apply-system1.sh
 COPY images/opencode/apply-chat-auth.sh /opt/open-bot/apply-chat-auth.sh
 COPY images/opencode/apply-opencode-auth.sh /opt/open-bot/apply-opencode-auth.sh
+COPY --chmod=755 images/opencode/apply-provider-oauth.sh /opt/open-bot/apply-provider-oauth.sh
 COPY images/opencode/apply-watchdog.sh /opt/open-bot/apply-watchdog.sh
 COPY images/opencode/apply-agent-cap.sh /opt/open-bot/apply-agent-cap.sh
 COPY images/opencode/watchdog-daemon.ts /opt/open-bot/watchdog-daemon.ts

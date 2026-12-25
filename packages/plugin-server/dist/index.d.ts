@@ -508,11 +508,41 @@ export type PluginWsHub = {
   size(topic?: string): number
 }
 
+export type PluginProviderAccount = {
+  accountId: string
+  label: string
+  provider: "openai" | "codex" | "claude-code" | "antigravity"
+  active: boolean
+  weeklyRemainingPct: number | null
+  shortWindowRemainingPct: number | null
+  resetAt: number | null
+  weeklyResetAt: number | null
+  shortWindowResetAt: number | null
+  status:
+    | "ok"
+    | "warning"
+    | "critical"
+    | "exhausted"
+    | "reauth_required"
+    | "rate_limited"
+    | "error"
+    | "unknown"
+  observedAt: number | null
+  stale: boolean
+}
+
+export interface PluginAccounts {
+  list(options?: {
+    provider?: "openai" | "codex" | "claude-code" | "antigravity"
+  }): Promise<{ accounts: PluginProviderAccount[] }>
+}
+
 export type PluginRuntime = {
   readonly pluginId: string | null
   readonly db: PluginDbClient
   readonly services: PluginServices
   readonly ai: PluginAi
+  readonly accounts: PluginAccounts
   readonly packDb: PackDbClient
   readonly openbot: OpenBotInteractionsClient
   readonly config: PluginConfigStore
@@ -618,6 +648,7 @@ export type PluginHandler = {
   readonly db: PluginDbClient
   readonly services: PluginServices
   readonly ai: PluginAi
+  readonly accounts: PluginAccounts
   readonly packDb: PackDbClient
   readonly config: PluginConfigStore
   readonly hub: PluginWsHub

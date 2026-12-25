@@ -26,6 +26,7 @@ import { desktopAppCatalog, launchDesktopApp } from "./apps"
 import { csrfErrorForCookieMutation, handleBackupApi } from "./backup-api"
 import { handleCatalogDirs } from "./catalog-dirs"
 import {
+  type CliId,
   cliProviderById,
   cliProviders,
   filterCliModels,
@@ -62,6 +63,7 @@ import { type ScalingAdmin, scalingAdmin } from "./nodes/scaling-admin"
 import { DesktopProxyTargets } from "./desktop-proxy-target"
 import {
   type ChatKeyEntry,
+  cleanupOauthStagingHome,
   currentStart,
   desktopPhase,
   disconnectOpencodeProvider,
@@ -72,9 +74,12 @@ import {
   opencodeDisabledProviders,
   opencodeExec,
   pendingRestart,
+  prepareOauthStagingHome,
   probeCliProviders,
   probeCliProvidersCached,
   restartOpencode,
+  spawnCliLogin,
+  spawnLogin,
   startDesktop,
   startError,
   stopDesktop,
@@ -149,8 +154,14 @@ import {
 import { oauthCallback } from "./connector-oauth"
 import { gatewayBase, grantPath, grantSettings, handleGateway } from "./ai-gateway"
 import { handleLlm } from "./llm"
-import { ProviderLogins, providerLoginAccess } from "./provider-login"
-import { parseLocalCallbackUrl } from "./login-urls"
+import { providerLoginAccess } from "./provider-login"
+import { startLoginBrowser } from "./login-browser"
+import {
+  createLoginUrlScanner,
+  desktopLoginLinks,
+  isLocalUrl,
+  parseLocalCallbackUrl,
+} from "./login-urls"
 import { searchSettings, webSearch } from "./web-search"
 import { managedModels, managedSettings } from "./managed-ai"
 import { handleMcp } from "./mcp"
@@ -166,7 +177,13 @@ import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { serveMessageSync } from "./messages-sync"
 import { trimDashboardMessages } from "./messages-trim"
 import { RetiredModelError, retiredModel, retiredChatModel } from "./model-lifecycle"
-import { dashboardApproval, checkSpeechApproval } from "./dashboard-approval"
+import {
+  checkSpeechApproval,
+  consumeAccountSwitchApproval,
+  dashboardApproval,
+  mintAccountSwitchApproval,
+  releaseAccountSwitchApproval,
+} from "./dashboard-approval"
 import { effectiveSpeech } from "./speech-auto"
 import { queueInventoryRefresh } from "./model-inventory-refresh"
 import { incompatibleModel, isRetired, markRetired } from "./model-inventory-service"
@@ -179,7 +196,6 @@ import {
   model3dProviders,
 } from "./model3d-providers"
 import {
-  clearTeamOpenAiOauth,
   codexCatalog,
   modelEfforts,
   openaiOauthBrokerActive,
@@ -216,6 +232,8 @@ import {
   handlePluginPagesStatus,
   mintPageEmbedTicket,
   mintPageFrameToken,
+  pageServerByToken,
+  pageStateFor,
   proxyPluginPage,
   proxyPluginPageFrame,
   redeemPluginPageEmbed,
@@ -320,9 +338,30 @@ import {
 import { hardwareStats } from "./stats"
 import {
   captureTeamOpenAiRateLimitHeaders,
+  LOW_REMAINING_THRESHOLD,
   readSubscriptionUsage,
   refreshSubscriptionUsage,
 } from "./subscription-usage"
+import {
+  activateProviderAccount,
+  adoptDesktopOauthAccounts,
+  captureAndStoreStagedLogin,
+  captureLegacyLoginIntoAccount,
+  deleteProviderAccount,
+  getPendingSwitchesForUser,
+  handleLegacyPersonalLogout,
+  listVisibleProviderAccounts,
+  refreshAccountsQuota,
+  renameProviderAccount,
+} from "./provider-accounts/service"
+import {
+  isOauthProviderId,
+  type OauthAccountScope,
+  type OauthProviderId,
+  sanitizeAccountLabel,
+  TEAM_OWNER_USER_ID,
+  toPluginProviderAccount,
+} from "./provider-accounts/types"
 import {
   system1EndpointError,
   system1FieldError,
@@ -393,7 +432,7 @@ import {
   UiControlHub,
 } from "./ui-control-hub"
 import { projectTerminal } from "./project-terminal"
-import { ttySizeOr } from "./tty"
+import { parseTtyControl, ttyExitFrame, ttySizeOr } from "./tty"
 import {
   handleTwoFactor,
   handleTwoFactorLogin,
@@ -611,6 +650,438 @@ type SocketData =
   | EventsSocket
   | DictationSocket
   | CompanionSocket
+
+type LoginSocketRef = Pick<
+  Bun.ServerWebSocket<unknown>,
+  "send" | "getBufferedAmount" | "close"
+>
+
+type AccountLoginConfig = {
+  scope: OauthAccountScope
+  provider: OauthProviderId
+  stagingHome: string
+  label: string | null
+  replaceAccountId: string | null
+  activateOnSuccess?: boolean
+  cleaned: boolean
+}
+
+type ManagedLogin = {
+  id: string
+  userId: string
+  hash: string
+  current: () => boolean
+  provider?: string
+  method?: string
+  cli?: CliId
+  // Present for isolated multi-account staged logins (`POST /api/providers/accounts/login`).
+  accountLogin?: AccountLoginConfig
+  socket?: LoginSocketRef
+  proc?: ReturnType<typeof spawnLogin>
+  finishing?: boolean
+  capturing?: boolean
+  stopBrowser?: () => void
+  urls: string[]
+  flush?: ReturnType<typeof setTimeout>
+  timer?: ReturnType<typeof setTimeout>
+}
+
+function usesPort1455(provider?: string): boolean {
+  return provider === "openai" || provider === "codex"
+}
+
+function sendLoginFrame(ws: LoginSocketRef, data: string | Uint8Array) {
+  try {
+    return (
+      ws.getBufferedAmount() + data.length <= 2 * 1024 * 1024 &&
+      ws.send(data) !== 0
+    )
+  } catch {
+    return false
+  }
+}
+
+function closeLoginSocket(ws: LoginSocketRef, code: number) {
+  try {
+    ws.close(code)
+  } catch {}
+}
+
+class AccountProviderLogins {
+  private logins = new Map<string, ManagedLogin>()
+  private pendingReservations = new Map<
+    string,
+    { userId: string; provider?: string; scope: OauthAccountScope }
+  >()
+  private browsers = new Set<string>()
+  constructor(
+    private db: Db,
+    private hub: EventHub,
+  ) {}
+
+  hasConflictingActiveLogin(
+    userId: string,
+    provider: string | undefined,
+    scope: OauthAccountScope = "personal",
+  ): boolean {
+    for (const r of this.pendingReservations.values()) {
+      if (r.userId !== userId) continue
+      if (provider && r.provider === provider && r.scope === scope) return true
+      if (usesPort1455(provider) && usesPort1455(r.provider)) return true
+    }
+    for (const s of this.logins.values()) {
+      if (s.userId !== userId) continue
+      if (s.finishing && !s.capturing) continue
+      const sScope = s.accountLogin?.scope ?? "personal"
+      if (provider && s.provider === provider && sScope === scope) return true
+      if (usesPort1455(provider) && usesPort1455(s.provider)) return true
+    }
+    return false
+  }
+
+  reserve(
+    id: string,
+    userId: string,
+    provider: string | undefined,
+    scope: OauthAccountScope,
+  ) {
+    this.pendingReservations.set(id, { userId, provider, scope })
+  }
+
+  releaseReservation(id: string) {
+    this.pendingReservations.delete(id)
+  }
+
+  private cleanupStaging(login: ManagedLogin): void {
+    const staged = login.accountLogin
+    if (!staged || staged.cleaned) return
+    staged.cleaned = true
+    void cleanupOauthStagingHome(login.userId, staged.stagingHome).catch(
+      () => {},
+    )
+  }
+
+  create(
+    userId: string,
+    hash: string,
+    current: () => boolean,
+    provider?: string,
+    method?: string,
+    options?: {
+      id?: string
+      accountLogin?: AccountLoginConfig
+    },
+  ) {
+    const id = options?.id ?? crypto.randomUUID()
+    const login: ManagedLogin = {
+      id,
+      userId,
+      hash,
+      current,
+      provider,
+      method,
+      cli: isCliProviderId(provider) ? provider : undefined,
+      accountLogin: options?.accountLogin,
+      urls: [],
+    }
+    login.timer = setTimeout(() => this.retire(login), 30_000)
+    login.timer.unref()
+    this.logins.set(id, login)
+    return id
+  }
+
+  shutdown() {
+    for (const login of this.logins.values()) this.retire(login, 1001)
+  }
+
+  find(id: string, userId: string, hash: string) {
+    const login = this.logins.get(id)
+    if (
+      !login ||
+      login.userId !== userId ||
+      login.hash !== hash ||
+      !this.live(login)
+    )
+      return
+    return login
+  }
+
+  private live(login: ManagedLogin) {
+    if (this.logins.get(login.id) !== login) return false
+    if (login.current()) return true
+    this.retire(login, 1008)
+    return false
+  }
+
+  private retire(login: ManagedLogin, code = 1000) {
+    if (!this.logins.delete(login.id)) return
+    clearTimeout(login.timer)
+    clearTimeout(login.flush)
+    login.stopBrowser?.()
+    login.proc?.close()
+    if (!login.capturing) this.cleanupStaging(login)
+    if (login.socket) closeLoginSocket(login.socket, code)
+  }
+
+  private publish(login: ManagedLogin, data: string | Uint8Array) {
+    if (login.socket && !sendLoginFrame(login.socket, data))
+      this.retire(login, 1013)
+  }
+
+  open(ws: LoginSocketRef, id: string, cols: number, rows: number) {
+    const login = this.logins.get(id)
+    if (!login || !this.live(login)) return closeLoginSocket(ws, 1008)
+    if (login.socket) return closeLoginSocket(ws, 1008)
+    login.socket = ws
+    clearTimeout(login.timer)
+    // The terminal and its viewer can both be quiet while waiting for approval.
+    login.timer = setInterval(() => {
+      if (!login.capturing) this.live(login)
+    }, 2000)
+    login.timer.unref()
+    const scanner = createLoginUrlScanner()
+    const links = (fresh: string[]) => {
+      if (fresh.every(isLocalUrl)) return
+      login.urls = scanner.urls().filter((u) => !isLocalUrl(u))
+      this.publish(
+        login,
+        JSON.stringify({
+          op: "urls",
+          urls: login.urls,
+          desktop: desktopLoginLinks(login.urls, login.method, login.provider),
+        }),
+      )
+    }
+    const onData = (data: Uint8Array) => {
+      if (login.finishing || !this.live(login)) return
+      clearTimeout(login.flush)
+      links(scanner.push(data))
+      if (!this.logins.has(id)) return
+      login.flush = setTimeout(() => {
+        if (!login.finishing && this.live(login)) links(scanner.flush())
+      }, 350)
+      login.flush.unref()
+      this.publish(login, data)
+    }
+    const stagingHome = login.accountLogin?.stagingHome
+    try {
+      const proc = login.cli
+        ? spawnCliLogin(login.userId, login.cli, {
+            ...(stagingHome ? { stagingHome } : {}),
+            cols,
+            rows,
+            onData,
+          })
+        : spawnLogin(login.userId, {
+            provider: login.provider,
+            method: login.method,
+            ...(stagingHome ? { stagingHome } : {}),
+            cols,
+            rows,
+            onData,
+          })
+      if (!this.logins.has(id)) {
+        proc.close()
+        return
+      }
+      login.proc = proc
+      void proc.exited
+        .then((code) => this.finish(login, code))
+        .catch(() => this.failed(login))
+    } catch {
+      this.failed(login)
+    }
+  }
+
+  private failed(login: ManagedLogin) {
+    if (!this.live(login)) return
+    this.publish(login, ttyExitFrame(1, "login unavailable"))
+    this.retire(login, 1011)
+  }
+
+  write(ws: LoginSocketRef, id: string, message: string | Buffer) {
+    const login = this.logins.get(id)
+    if (
+      !login?.proc ||
+      login.socket !== ws ||
+      login.finishing ||
+      !this.live(login)
+    )
+      return
+    try {
+      if (typeof message !== "string") return login.proc.write(message)
+      if (message.length > 256) return this.retire(login, 1009)
+      const size = parseTtyControl(message)
+      if (size) login.proc.resize(size.cols, size.rows)
+    } catch {
+      this.failed(login)
+    }
+  }
+
+  disconnect(ws: LoginSocketRef, id: string) {
+    const login = this.logins.get(id)
+    if (login?.socket !== ws) return
+    if (login.capturing) {
+      login.socket = undefined
+      return
+    }
+    this.retire(login)
+  }
+
+  async browser(
+    login: ManagedLogin,
+    key: string,
+    req: Request,
+    upgrade: (
+      target: string,
+      active: () => boolean,
+      stop: () => void,
+    ) => boolean,
+  ) {
+    const { userId } = login
+    const links = desktopLoginLinks(login.urls, login.method, login.provider)
+    const link = Object.keys(links).find((url) => links[url] === key)
+    if (!link || !login.socket || login.finishing || !this.live(login))
+      return Response.json({ error: "inactive login link" }, { status: 404 })
+    const notify = () => {
+      if (this.live(login) && !login.finishing)
+        this.publish(login, JSON.stringify({ op: "browser-error" }))
+    }
+    if (this.browsers.has(userId)) {
+      notify()
+      return Response.json(
+        { error: "sign-in browser already open" },
+        { status: 409 },
+      )
+    }
+    this.browsers.add(userId)
+    const starting = startLoginBrowser(userId, link)
+    const stop = () => {
+      if (login.stopBrowser !== stop) return
+      login.stopBrowser = undefined
+      void starting
+        .then((view) => view.close())
+        .catch(() => {})
+        .finally(() => this.browsers.delete(userId))
+    }
+    login.stopBrowser = stop
+    const active = () => {
+      if (login.stopBrowser !== stop) return false
+      if (!this.live(login)) return false
+      if (login.accountLogin?.scope === "team") {
+        const owner = this.db.userById(userId)
+        if (!owner || owner.role !== "admin" || teamMode(this.db) !== "team") {
+          this.retire(login, 1008)
+          return false
+        }
+      }
+      return true
+    }
+    try {
+      const { target } = await starting
+      if (!req.signal.aborted && active() && upgrade(target, active, stop))
+        return
+    } catch {
+      // A browser launch error may contain private desktop details.
+    }
+    stop()
+    notify()
+    return Response.json(
+      { error: "sign-in browser unavailable" },
+      { status: 503 },
+    )
+  }
+
+  private async finish(login: ManagedLogin, code: number) {
+    if (!this.live(login)) return
+    login.finishing = true
+    login.capturing = true
+    clearTimeout(login.flush)
+    login.stopBrowser?.()
+    let finalCode = code
+    let note: string | undefined
+    try {
+      if (login.accountLogin) {
+        if (code === 0) {
+          const owner = this.db.userById(login.userId)
+          const authOk =
+            Boolean(owner) &&
+            !owner!.disabled &&
+            !owner!.mustChangePassword &&
+            !teamWriteLocked(this.db, owner!.role) &&
+            (login.accountLogin.scope !== "team" ||
+              (owner!.role === "admin" && teamMode(this.db) === "team")) &&
+            login.current()
+          if (!authOk) {
+            finalCode = 1
+            note = "Sign-in rejected: account permissions changed during login."
+          } else {
+            const captured = await captureAndStoreStagedLogin(
+              this.db,
+              {
+                userId: login.userId,
+                scope: login.accountLogin.scope,
+                provider: login.accountLogin.provider,
+                stagingHome: login.accountLogin.stagingHome,
+                label: login.accountLogin.label,
+                replaceAccountId: login.accountLogin.replaceAccountId,
+                activateOnSuccess: login.accountLogin.activateOnSuccess,
+              },
+              this.hub,
+            )
+            if (!captured.ok) {
+              finalCode = 1
+              note = captured.message
+            } else if (captured.note) {
+              note = captured.note
+            }
+          }
+        }
+      } else if (code === 0) {
+        const { userId, current } = login
+        if (login.cli) {
+          const row = this.db.desktop(userId)
+          if (row)
+            await syncCliAuth(
+              userId,
+              basic(row.opencodePassword).authorization,
+              current,
+            ).catch(() => null)
+          if (!this.live(login)) return
+        }
+        if (isOauthProviderId(login.provider)) {
+          await captureLegacyLoginIntoAccount(
+            this.db,
+            userId,
+            login.provider,
+            this.hub,
+          ).catch(() => null)
+          if (!this.live(login)) return
+        }
+        if (!login.cli && teamMode(this.db) === "team") {
+          // Team writes require a live admin even if the desktop capture
+          // has to wait behind another configuration change.
+          void refreshTeamOpencodeAuth(this.db, userId, this.hub, {
+            authorized: current,
+          }).catch(() =>
+            console.warn("Team authentication refresh after login failed"),
+          )
+        }
+        try {
+          await restartOpencode(userId, { db: this.db, hub: this.hub, current })
+        } catch {
+          note = "provider saved, but OpenCode did not restart"
+        }
+      }
+      if (!this.live(login)) return
+      this.publish(login, ttyExitFrame(finalCode, note))
+    } finally {
+      login.capturing = false
+      this.cleanupStaging(login)
+      this.retire(login)
+    }
+  }
+}
 
 const approvals = new ResetApprovals()
 setInterval(() => approvals.sweep(), 60_000).unref?.()
@@ -1699,7 +2170,7 @@ export function createServer(
     throw new Error("Desktop history requires its own loopback pilot server")
   const workers = options.workerPilot && workerHttp(db, hub, options.workerPilot)
   bindInferenceHub(db, hub)
-  const logins = new ProviderLogins(db, hub)
+  const logins = new AccountProviderLogins(db, hub)
   const uiControl = options.uiControl ?? new UiControlHub()
   const unregisterUiControl = registerUiControlHub(uiControl)
   const uiSessionLookup =
@@ -1763,7 +2234,7 @@ export function createServer(
         rawReq,
         bodyLimit,
       )
-      const holdOpen = () => server.timeout(rawReq, 0)
+      const holdOpen = () => server?.timeout(rawReq, 0)
       const dispatch = async (): Promise<Response | undefined> => {
         if (url.pathname==="/api/providers/connector-callback" && req.method==="GET") return oauthCallback(url)
         if (url.pathname.startsWith(gatewayBase+"/") && (req.headers.has("authorization") || req.headers.has("x-open-bot-page-token"))) {
@@ -1773,8 +2244,17 @@ export function createServer(
         if (url.pathname.startsWith("/llm/")) {
           holdOpen()
           return await handleLlm(req, url, ai, db, {
-            onRateLimitHeaders: (headers) =>
-              captureTeamOpenAiRateLimitHeaders(db, headers, hub),
+            onRateLimitHeaders: (
+              headers: Headers,
+              meta?: { accountId?: string; revision?: string },
+            ) =>
+              captureTeamOpenAiRateLimitHeaders(
+                db,
+                headers,
+                hub,
+                Date.now(),
+                meta,
+              ),
           })
         }
         if (url.pathname === "/api/admin/scaling" || url.pathname === "/api/admin/scaling/pause") {
@@ -2519,7 +2999,7 @@ async function api(
   url: URL,
   db: Db,
   hub: EventHub,
-  logins: ProviderLogins,
+  logins: AccountProviderLogins,
   holdOpen?: () => void,
   server?: Bun.Server<SocketData>,
   uiControl?: UiControlHub,
@@ -2673,6 +3153,61 @@ async function api(
   if (url.pathname === "/api/plugins/services/call") {
     holdOpen?.()
     return invokeService(req, db, undefined, uid => allowPushRate("service-call:" + uid, 60, 60_000))
+  }
+  // Plugin page-server read-only quota metadata (Plugin API 1.8.0).
+  // Strictly page-token authenticated; cookie and bearer headers rejected.
+  if (
+    url.pathname === "/api/plugins/provider-accounts" &&
+    req.method === "GET"
+  ) {
+    if (req.headers.has("cookie") || req.headers.has("authorization")) {
+      return json({ error: "unauthorized" }, 401)
+    }
+    const token = (req.headers.get("x-open-bot-page-token") ?? "").trim()
+    if (!token) return json({ error: "unauthorized" }, 401)
+    const caller = pageServerByToken(token)
+    if (!caller) return json({ error: "unauthorized" }, 401)
+    const owner = db.userById(caller.userId)
+    if (!owner || owner.disabled || owner.mustChangePassword) {
+      return json({ error: "forbidden" }, 403)
+    }
+    const installed = db.installedPlugin(caller.userId, caller.pluginId)
+    const page = pageStateFor(caller.userId, caller.pluginId)
+    const grants = (
+      installed?.manifest.permissions as
+        | { providerAccounts?: unknown }
+        | undefined
+    )?.providerAccounts
+    if (
+      !installed?.enabled ||
+      !installed.frameRevision ||
+      !page ||
+      page.token !== token ||
+      page.revision !== installed.frameRevision ||
+      !Array.isArray(grants) ||
+      !grants.includes("read")
+    ) {
+      return json({ error: "forbidden" }, 403)
+    }
+    if (!allowPushRate(`plugin-accounts:${caller.userId}`, 60, 60_000)) {
+      return json({ error: "rate_limited" }, 429)
+    }
+    const providerParam = url.searchParams.get("provider")
+    const provider = providerParam
+      ? isOauthProviderId(providerParam)
+        ? providerParam
+        : null
+      : undefined
+    if (provider === null) {
+      return json({ error: "invalid provider" }, 400)
+    }
+    // Personal scope only; omit accountHint/email and team accounts.
+    const list = listVisibleProviderAccounts(
+      db,
+      { id: owner.id, role: "user" },
+      { ...(provider ? { provider } : {}) },
+    ).map(toPluginProviderAccount)
+    return json({ accounts: list }, 200, { "cache-control": "no-store" })
   }
   if (isPluginDbPagePath(url.pathname)) {
     if (url.pathname.endsWith("/events")) holdOpen?.()
@@ -5729,7 +6264,390 @@ async function api(
         : null,
     })
   }
+  if (url.pathname === "/api/providers/accounts" && req.method === "GET") {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    await adoptDesktopOauthAccounts(db, user.id).catch(() => false)
+    const providerParam = url.searchParams.get("provider")
+    const provider = providerParam
+      ? isOauthProviderId(providerParam)
+        ? providerParam
+        : null
+      : undefined
+    if (provider === null) return json({ error: "invalid provider" }, 400)
+    const now = Date.now()
+    const accounts = listVisibleProviderAccounts(db, user, {
+      ...(provider ? { provider } : {}),
+      now,
+    })
+    return json(
+      {
+        accounts,
+        pendingSwitches: getPendingSwitchesForUser(
+          user.id,
+          user.role === "admin" && teamMode(db) === "team",
+        ),
+        thresholdPercent: LOW_REMAINING_THRESHOLD,
+        refreshedAt: now,
+      },
+      200,
+      { "cache-control": "no-store" },
+    )
+  }
+  if (
+    url.pathname === "/api/providers/accounts/refresh" &&
+    req.method === "POST"
+  ) {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    if (
+      csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+    ) {
+      return json({ error: "csrf" }, 403)
+    }
+    holdOpen?.()
+    const body = await readJson(req)
+    const provider =
+      typeof body.provider === "string" && body.provider
+        ? isOauthProviderId(body.provider)
+          ? body.provider
+          : null
+        : undefined
+    if (provider === null) return json({ error: "invalid provider" }, 400)
+    const accountId =
+      typeof body.accountId === "string" && body.accountId
+        ? body.accountId
+        : undefined
+    if (accountId) {
+      const target = db.getProviderOauthAccount(accountId)
+      const allowedOwner =
+        target &&
+        ((target.scope === "personal" && target.userId === user.id) ||
+          (target.scope === "team" &&
+            user.role === "admin" &&
+            teamMode(db) === "team"))
+      if (!allowedOwner) return json({ error: "not found" }, 404)
+    }
+    await refreshAccountsQuota(
+      db,
+      {
+        userId: user.id,
+        includeTeam: user.role === "admin" && teamMode(db) === "team",
+        ...(provider ? { provider } : {}),
+        ...(accountId ? { accountId } : {}),
+        force: true,
+      },
+      hub,
+    )
+    const now = Date.now()
+    return json(
+      {
+        accounts: listVisibleProviderAccounts(db, user, {
+          ...(provider ? { provider } : {}),
+          now,
+        }),
+        pendingSwitches: getPendingSwitchesForUser(
+          user.id,
+          user.role === "admin" && teamMode(db) === "team",
+        ),
+        thresholdPercent: LOW_REMAINING_THRESHOLD,
+        refreshedAt: now,
+      },
+      200,
+      { "cache-control": "no-store" },
+    )
+  }
+  if (
+    url.pathname === "/api/providers/accounts/approval" &&
+    req.method === "POST"
+  ) {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    if (
+      csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+    ) {
+      return json({ error: "csrf" }, 403)
+    }
+    const body = await readJson(req)
+    if (body.op === "release") {
+      if (typeof body.token === "string" && body.token.trim()) {
+        releaseAccountSwitchApproval(db, user.id, body.token.trim())
+      }
+      return json({ ok: true }, 200, { "cache-control": "no-store" })
+    }
+    const minted = mintAccountSwitchApproval(db, user.id, body)
+    if (!minted) return json({ error: "forbidden" }, 403)
+    return json(minted, 200, { "cache-control": "no-store" })
+  }
+  if (
+    url.pathname === "/api/providers/accounts/login" &&
+    req.method === "POST"
+  ) {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    if (
+      csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+    ) {
+      return json({ error: "csrf" }, 403)
+    }
+    if (teamWriteLocked(db, user.role)) {
+      return json(
+        {
+          error:
+            "team_locked: providers are managed by the team admin in team mode",
+        },
+        403,
+      )
+    }
+    const denied = () => json({ error: "login no longer available" }, 403)
+    const hash = sha256(readCookie(req))
+    const token = db.desktop(user.id)?.llmToken
+    if (!token) return denied()
+    const baseCurrent = providerLoginAccess(db, user.id, hash, token)
+    if (req.signal.aborted || !baseCurrent()) return denied()
+    const body = await readJson(req, AUTH_BODY_MAX)
+    if (req.signal.aborted || !baseCurrent()) return denied()
+    const provider = body.provider
+    if (!isOauthProviderId(provider)) {
+      return json({ error: "unsupported OAuth provider" }, 400)
+    }
+    const scope: OauthAccountScope =
+      body.scope === "team" ? "team" : "personal"
+    if (scope === "team") {
+      if (user.role !== "admin") return json({ error: "admin only" }, 403)
+      if (teamMode(db) !== "team")
+        return json({ error: "team mode is not active" }, 409)
+      if (provider !== "openai")
+        return json({ error: "team scope supports OpenAI only" }, 400)
+    }
+    const current =
+      scope === "team"
+        ? () =>
+            baseCurrent() &&
+            db.userById(user.id)?.role === "admin" &&
+            teamMode(db) === "team"
+        : baseCurrent
+    const active = () => !req.signal.aborted && current()
+    if (!active()) return denied()
+    const labelRaw =
+      typeof body.label === "string" && body.label.trim() ? body.label : null
+    const label = labelRaw ? sanitizeAccountLabel(labelRaw) : null
+    if (labelRaw && !label) {
+      return json({ error: "Label must be 1–64 valid characters." }, 400)
+    }
+    const methodRaw =
+      typeof body.method === "string" ? body.method.trim() : ""
+    if (
+      body.method !== undefined &&
+      body.method !== null &&
+      (typeof body.method !== "string" ||
+        methodRaw.length > 128 ||
+        /[\x00-\x1f\x7f]/.test(methodRaw))
+    ) {
+      return json({ error: "invalid login method" }, 400)
+    }
+    const replaceAccountId =
+      typeof body.replaceAccountId === "string" && body.replaceAccountId.trim()
+        ? body.replaceAccountId.trim()
+        : null
+    if (replaceAccountId) {
+      const ownerId = scope === "team" ? TEAM_OWNER_USER_ID : user.id
+      const existing = db.getProviderOauthAccount(replaceAccountId)
+      if (
+        !existing ||
+        existing.userId !== ownerId ||
+        existing.scope !== scope ||
+        existing.provider !== provider
+      ) {
+        return json({ error: "account not found" }, 404)
+      }
+    }
+    if (logins.hasConflictingActiveLogin(user.id, provider, scope)) {
+      return json(
+        {
+          error: "login_in_progress",
+          message:
+            "Another sign-in for this provider (or loopback port) is already active.",
+        },
+        409,
+      )
+    }
+    const id = crypto.randomUUID()
+    logins.reserve(id, user.id, provider, scope)
+    const stagingHome = `/tmp/ob-oauth-login-${id}`
+    try {
+      await ensure(user, db)
+      if (!active()) return denied()
+      await prepareOauthStagingHome(user.id, provider, stagingHome)
+      if (!active()) {
+        void cleanupOauthStagingHome(user.id, stagingHome).catch(() => {})
+        return denied()
+      }
+      logins.create(
+        user.id,
+        hash,
+        current,
+        provider,
+        methodRaw ||
+          (provider === "openai" ? "ChatGPT Pro/Plus (headless)" : undefined),
+        {
+          id,
+          accountLogin: {
+            scope,
+            provider,
+            stagingHome,
+            label,
+            replaceAccountId,
+            activateOnSuccess:
+              typeof body.activateOnSuccess === "boolean"
+                ? body.activateOnSuccess
+                : undefined,
+            cleaned: false,
+          },
+        },
+      )
+      return json({ id })
+    } catch (err) {
+      void cleanupOauthStagingHome(user.id, stagingHome).catch(() => {})
+      throw err
+    } finally {
+      logins.releaseReservation(id)
+    }
+  }
+  const accountActionMatch =
+    /^\/api\/providers\/accounts\/([^/]+)(?:\/(activate))?$/.exec(url.pathname)
+  if (accountActionMatch) {
+    const accountId = decodeURIComponent(accountActionMatch[1] ?? "")
+    const action = accountActionMatch[2] ?? ""
+    const isPatch = req.method === "PATCH" && !action
+    const isDelete = req.method === "DELETE" && !action
+    const isActivate = req.method === "POST" && action === "activate"
+    if (!isPatch && !isDelete && !isActivate) {
+      return json({ error: "method not allowed" }, 405)
+    }
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    if (
+      csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+    ) {
+      return json({ error: "csrf" }, 403)
+    }
+    if (teamWriteLocked(db, user.role)) {
+      return json(
+        {
+          error:
+            "team_locked: providers are managed by the team admin in team mode",
+        },
+        403,
+      )
+    }
+
+    const isPluginApproval =
+      isActivate && req.headers.has("x-ob-account-switch-approval")
+    let pluginApprovalValid = false
+    if (isPluginApproval) {
+      // Unconditionally consume the single-use token on every plugin-approved
+      // activation attempt (even if force=true, missing, or team-scoped).
+      const token = (
+        req.headers.get("x-ob-account-switch-approval") ?? ""
+      ).trim()
+      pluginApprovalValid = consumeAccountSwitchApproval(
+        db,
+        user.id,
+        token,
+        accountId,
+      )
+    }
+
+    if (isActivate) {
+      holdOpen?.()
+      const body = await readJson(req)
+      if (isPluginApproval) {
+        if (body.force === true) {
+          return json(
+            { error: "Plugin switches cannot force-interrupt active turns." },
+            400,
+          )
+        }
+        if (!pluginApprovalValid) {
+          return json({ error: "stale_context" }, 409)
+        }
+      }
+      const existing = db.getProviderOauthAccount(accountId)
+      if (!existing) {
+        return json(
+          { error: isPluginApproval ? "stale_context" : "not found" },
+          isPluginApproval ? 409 : 404,
+        )
+      }
+      const scope = existing.scope as OauthAccountScope
+      if (isPluginApproval && scope !== "personal") {
+        return json({ error: "stale_context" }, 409)
+      }
+      if (scope === "team") {
+        if (user.role !== "admin") return json({ error: "not found" }, 404)
+        if (teamMode(db) !== "team")
+          return json({ error: "team mode is not active" }, 409)
+      } else if (existing.userId !== user.id) {
+        return json(
+          { error: isPluginApproval ? "stale_context" : "not found" },
+          isPluginApproval ? 409 : 404,
+        )
+      }
+      const res = await activateProviderAccount(
+        db,
+        {
+          userId: user.id,
+          scope,
+          accountId,
+          force: body.force === true && !isPluginApproval,
+        },
+        hub,
+      )
+      return json(res, 200, { "cache-control": "no-store" })
+    }
+
+    const existing = db.getProviderOauthAccount(accountId)
+    if (!existing) return json({ error: "not found" }, 404)
+    const scope = existing.scope as OauthAccountScope
+    if (scope === "team") {
+      // Uniform 404 for non-admins so team account UUIDs cannot be probed.
+      if (user.role !== "admin") return json({ error: "not found" }, 404)
+      if (teamMode(db) !== "team")
+        return json({ error: "team mode is not active" }, 409)
+    } else if (existing.userId !== user.id) {
+      return json({ error: "not found" }, 404)
+    }
+
+    if (isPatch) {
+      const body = await readJson(req)
+      if (typeof body.label !== "string") {
+        return json({ error: "Label must be a string." }, 400)
+      }
+      const updated = renameProviderAccount(
+        db,
+        {
+          userId: user.id,
+          scope,
+          accountId,
+          label: body.label,
+        },
+        hub,
+      )
+      return json({ account: updated }, 200, { "cache-control": "no-store" })
+    }
+    if (isDelete) {
+      holdOpen?.()
+      const res = await deleteProviderAccount(
+        db,
+        { userId: user.id, scope, accountId },
+        hub,
+      )
+      return json(res, 200, { "cache-control": "no-store" })
+    }
+  }
   if (url.pathname === "/api/providers/login" && req.method === "POST") {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    if (
+      csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+    ) {
+      return json({ error: "csrf" }, 403)
+    }
     if (teamWriteLocked(db, user.role)) {
       return json(
         {
@@ -5762,28 +6680,62 @@ async function api(
     const method = body.method || undefined
     if (provider?.startsWith(pluginPrefix))
       return json({ error: "plugin managed" }, 409)
-    await ensure(user, db)
-    if (!active()) return denied()
-    // A disconnected provider is excluded by the daemon until re-enabled.
-    if (provider && !isCliProviderId(provider)) {
-      await enableOpencodeProvider(user.id, provider, active).catch(() => false)
-      if (!active()) return denied()
-      if (provider === "openai" && teamMode(db) === "team") {
-        await syncOpenAiBrokerConfig(user.id, false, active).catch(() => false)
-        if (!active()) return denied()
-      }
+    if (logins.hasConflictingActiveLogin(user.id, provider, "personal")) {
+      return json(
+        {
+          error: "login_in_progress",
+          message:
+            "Another sign-in for this provider (or loopback port) is already active.",
+        },
+        409,
+      )
     }
-    const id = logins.create(user.id, hash, current, provider, method)
-    return json({ id })
+    const reservationId = crypto.randomUUID()
+    logins.reserve(reservationId, user.id, provider, "personal")
+    try {
+      await ensure(user, db)
+      if (!active()) return denied()
+      // A disconnected provider is excluded by the daemon until re-enabled.
+      if (provider && !isCliProviderId(provider)) {
+        await enableOpencodeProvider(user.id, provider, active).catch(
+          () => false,
+        )
+        if (!active()) return denied()
+        if (provider === "openai" && teamMode(db) === "team") {
+          await syncOpenAiBrokerConfig(user.id, false, active).catch(
+            () => false,
+          )
+          if (!active()) return denied()
+        }
+      }
+      const id = logins.create(user.id, hash, current, provider, method, {
+        id: reservationId,
+      })
+      return json({ id })
+    } finally {
+      logins.releaseReservation(reservationId)
+    }
   }
   if (
     /^\/api\/providers\/login\/[^/]+\/callback$/.test(url.pathname) &&
     req.method === "POST"
   ) {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    if (
+      csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+    ) {
+      return json({ error: "csrf" }, 403)
+    }
     const id = decodeURIComponent(url.pathname.split("/")[4] ?? "")
     const hash = sha256(readCookie(req))
     const session = logins.find(id, user.id, hash)
     if (!session) return json({ error: "not found" }, 404)
+    if (
+      session.accountLogin?.scope === "team" &&
+      (user.role !== "admin" || teamMode(db) !== "team")
+    ) {
+      return json({ error: "forbidden" }, 403)
+    }
     if (!session.socket || session.finishing)
       return json({ error: "login is not active — start the login again" }, 409)
     const body = await readJson(req, AUTH_BODY_MAX)
@@ -5826,6 +6778,7 @@ async function api(
       return json(
         {
           error:
+            relay.stderr.trim().slice(0, 200) ||
             "could not reach the login server inside the desktop",
         },
         502,
@@ -5834,6 +6787,12 @@ async function api(
     return json({ delivered: true, status })
   }
   if (url.pathname === "/api/providers/logout" && req.method === "POST") {
+    if (user.disabled) return json({ error: "account disabled" }, 403)
+    if (
+      csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+    ) {
+      return json({ error: "csrf" }, 403)
+    }
     if (teamWriteLocked(db, user.role)) {
       return json(
         {
@@ -5858,6 +6817,14 @@ async function api(
         ...provider.logoutArgs,
       ])
       if (result.code === 0) {
+        if (isOauthProviderId(body.provider)) {
+          await handleLegacyPersonalLogout(
+            db,
+            user.id,
+            body.provider,
+            hub,
+          ).catch(() => {})
+        }
         const synced = await syncCliAuth(
           user.id,
           basic(desktop.opencodePassword).authorization,
@@ -5893,6 +6860,11 @@ async function api(
           output: result.stdout || result.stderr,
         })
       }
+      if (isOauthProviderId(providerId)) {
+        await handleLegacyPersonalLogout(db, user.id, providerId, hub).catch(
+          () => {},
+        )
+      }
       let note: string | undefined
       try {
         await restartOpencode(user.id, { db, desktop, hub })
@@ -5906,8 +6878,12 @@ async function api(
       return json({ ok: true, output: result.stdout || result.stderr, note })
     }
     let note: string | undefined
+    if (isOauthProviderId(providerId)) {
+      await handleLegacyPersonalLogout(db, user.id, providerId, hub).catch(
+        () => {},
+      )
+    }
     if (user.role === "admin" && teamMode(db) === "team") {
-      if (providerId === "openai") clearTeamOpenAiOauth(db)
       await refreshTeamOpencodeAuth(db, user.id, hub).catch(
         (error: unknown) => {
           console.error(
@@ -7385,7 +8361,7 @@ async function loginTtyUpgrade(
   url: URL,
   db: Db,
   server: Bun.Server<SocketData>,
-  logins: ProviderLogins,
+  logins: AccountProviderLogins,
 ): Promise<Response | undefined> {
   const match = url.pathname.match(
     /^\/api\/providers\/login\/([^/]+)\/(?:tty|browser\/([a-f0-9]{64}))$/,
@@ -7393,10 +8369,20 @@ async function loginTtyUpgrade(
   if (!match) return json({ error: "not found" }, 404)
   const user = userFrom(req, db)
   if (!user) return json({ error: "unauthorized" }, 401)
-  if (!sameOriginWebSocketAllowed(req, url, instancePublicOrigin(db)))
+  if (
+    user.disabled ||
+    user.mustChangePassword ||
+    teamWriteLocked(db, user.role) ||
+    !sameOriginWebSocketAllowed(req, url, instancePublicOrigin(db))
+  )
     return json({ error: "forbidden" }, 403)
   const session = logins.find(match[1] ?? "", user.id, sha256(readCookie(req)))
   if (!session) return json({ error: "not found" }, 404)
+  if (
+    session.accountLogin?.scope === "team" &&
+    (user.role !== "admin" || teamMode(db) !== "team")
+  )
+    return json({ error: "forbidden" }, 403)
   if (match[2]) {
     server.timeout(req, 60)
     return logins.browser(session, match[2], req, (target, onActivity, onClose) =>

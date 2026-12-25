@@ -44,7 +44,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.7.0"
+export const PLUGIN_API_VERSION = "1.8.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -805,9 +805,10 @@ const messageFlags = ["modify", "cancel", "stream"] as const
 const uiControlRank = (v: unknown) => (v === "act" ? 2 : v === "read" ? 1 : 0)
 
 export function needsMessageConsent(previous: PluginManifest | undefined, next: PluginManifest) {
-  // Shared install/auto-update gate: a new live transcript or dashboard UI
-  // control grant also requires explicit review, independently of per-session consent.
+  // Shared install/auto-update gate: a new live transcript, dashboard action,
+  // providerAccounts grant, or UI control grant requires explicit review.
   if (next.permissions?.dashboardActions?.some(action => !previous?.permissions?.dashboardActions?.includes(action))) return true
+  if (next.permissions?.providerAccounts?.some(scope => !previous?.permissions?.providerAccounts?.includes(scope))) return true
   if (next.permissions?.voice === true && previous?.permissions?.voice !== true) return true
   if (uiControlRank(next.permissions?.uiControl) > uiControlRank(previous?.permissions?.uiControl)) return true
   const before = previous?.permissions?.messages
@@ -829,8 +830,11 @@ export function messagePermissionSummary(messages: MessagePermissions) {
 export type PluginUiControlPermission = false | "read" | "act"
 
 export type AiPermission = "models" | "chat" | "embeddings" | "media" | "sandbox" | "desktop" | "usage"
+export type ProviderAccountPermission = "read" | "switch"
+export const PROVIDER_ACCOUNT_PERMISSIONS = ["read", "switch"] as const
 export type PluginPermissions = {
   ai?: AiPermission[]
+  providerAccounts?: ProviderAccountPermission[]
   voice?: boolean
   dashboardActions?: DashboardActionName[]
   uiControl?: PluginUiControlPermission
@@ -1171,6 +1175,12 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
       summary.push("Microphone recordings or reply text may go to your selected speech provider and incur charges. The requesting app receives status only.")
     if (perms.dashboardActions.includes("chat.insertDraft"))
       summary.push("Can propose text to append to a draft after your review. Cannot send it.")
+  }
+  if (perms.providerAccounts?.includes("read")) {
+    summary.push("Views safe quota percentages and reset times for your connected AI accounts (never receives tokens or email addresses).")
+  }
+  if (perms.providerAccounts?.includes("switch")) {
+    summary.push("Can request switching your active AI chat account after your explicit confirmation.")
   }
   if (manifest.dashboard?.nativeCommands?.some(command => command.shortcut))
     summary.push("Adds navigation keyboard shortcuts")
@@ -1769,6 +1779,57 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
     if (!isRecord(dashboard.pages) || !dashboard.pages.entry || !Array.isArray(dashboard.tabs) ||
         !dashboard.tabs.some(tab => tab?.kind === "app"))
       issues.push({path: "permissions.dashboardActions", message: "Dashboard actions require a page server and an app tab"})
+  }
+  const requestedProviderAccounts = isRecord(permissions)
+    ? permissions.providerAccounts
+    : undefined
+  let providerAccounts: ProviderAccountPermission[] | undefined
+  if (requestedProviderAccounts !== undefined) {
+    const min = isRecord(input.compatibility) && input.compatibility.minApiVersion
+    if (typeof min !== "string" || compareApiVersion(min, "1.8.0") < 0) {
+      issues.push({
+        path: "compatibility.minApiVersion",
+        message: "permissions.providerAccounts requires plugin API 1.8.0 or later",
+      })
+    }
+    if (
+      !Array.isArray(requestedProviderAccounts) ||
+      !requestedProviderAccounts.length ||
+      requestedProviderAccounts.length > PROVIDER_ACCOUNT_PERMISSIONS.length ||
+      new Set(requestedProviderAccounts).size !==
+        requestedProviderAccounts.length ||
+      !requestedProviderAccounts.every((scope) =>
+        (PROVIDER_ACCOUNT_PERMISSIONS as readonly string[]).includes(scope),
+      )
+    ) {
+      issues.push({
+        path: "permissions.providerAccounts",
+        message: 'Expected a non-empty unique list of "read" and/or "switch"',
+      })
+    } else if (
+      requestedProviderAccounts.includes("switch") &&
+      !requestedProviderAccounts.includes("read")
+    ) {
+      issues.push({
+        path: "permissions.providerAccounts",
+        message: '"switch" requires "read" in permissions.providerAccounts',
+      })
+    } else {
+      providerAccounts =
+        requestedProviderAccounts as ProviderAccountPermission[]
+    }
+    if (
+      !isRecord(dashboard.pages) ||
+      !dashboard.pages.entry ||
+      !Array.isArray(dashboard.tabs) ||
+      !dashboard.tabs.some((tab) => tab?.kind === "app")
+    ) {
+      issues.push({
+        path: "permissions.providerAccounts",
+        message:
+          "permissions.providerAccounts requires a page server and an app tab",
+      })
+    }
   }
   const ai = isRecord(permissions) ? permissions.ai : undefined
   if (ai !== undefined && (!Array.isArray(ai) || !ai.length || new Set(ai).size !== ai.length ||
@@ -3040,6 +3101,7 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
     pricing,
     permissions: {
       ...(Array.isArray(ai) && { ai }),
+      ...(providerAccounts ? { providerAccounts } : {}),
       vaultRead: vaultRead ?? [],
       vaultCreate: vaultCreate ?? [],
       desktopTools: isRecord(permissions) && permissions.desktopTools === true,

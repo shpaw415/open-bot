@@ -1,6 +1,7 @@
 import Popover from "@shpaw415/mui-lite/Popover"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import type {
+  ProviderAccountSummary,
   SubscriptionUsageSnapshot,
   SubscriptionWindow,
   SubscriptionWindowId,
@@ -18,6 +19,7 @@ import {
   loadSubscriptionUsage,
   mostUrgentWindow,
   planBadgeLabel,
+  providerDisplayLabel,
   snapshotTone,
   type UsageTone,
   useNow,
@@ -27,7 +29,7 @@ import {
 import "./subscription-usage.css"
 
 /** Non-color status glyph so warning & critical never rely on color alone (WCAG 1.4.1). */
-function StatusGlyph({
+export function StatusGlyph({
   tone,
   size = 13,
 }: {
@@ -232,6 +234,11 @@ function FreshnessText({
  */
 export function SubscriptionUsagePill({
   item,
+  accounts,
+  pendingSwitchId = null,
+  switchingId = null,
+  notice = "",
+  switchError = "",
   threshold = DEFAULT_ALERT_THRESHOLD,
   refreshing = false,
   error = "",
@@ -239,11 +246,18 @@ export function SubscriptionUsagePill({
   disabled = false,
   onRefresh,
   onManage,
+  onSwitchAccount,
   fr = true,
   defaultOpen = false,
   now: fixedNow,
 }: {
   item: SubscriptionUsageSnapshot | null
+  /** Multi-account profiles for the active provider (enables quick-switch in popover). */
+  accounts?: readonly ProviderAccountSummary[]
+  pendingSwitchId?: string | null
+  switchingId?: string | null
+  notice?: string
+  switchError?: string
   threshold?: number
   refreshing?: boolean
   error?: string
@@ -253,6 +267,7 @@ export function SubscriptionUsagePill({
   disabled?: boolean
   onRefresh?: () => void
   onManage?: () => void
+  onSwitchAccount?: (accountId: string) => void
   fr?: boolean
   /** For tests or controlled previews. */
   defaultOpen?: boolean
@@ -263,7 +278,16 @@ export function SubscriptionUsagePill({
   const closeBtnRef = useRef<HTMLButtonElement | null>(null)
   const resetReloadedRef = useRef<string>("")
   const dialogId = useId()
-  const liveNow = useNow(30_000, fixedNow === undefined && Boolean(item))
+  const providerAccounts = accounts ?? []
+  const activeAccount = providerAccounts.find((a) => a.active) ?? null
+  const standbyAccounts = providerAccounts.filter((a) => !a.active)
+  const hasMultiAccounts =
+    providerAccounts.length >= 2 ||
+    (activeAccount?.status === "reauth_required" && standbyAccounts.length > 0)
+  const liveNow = useNow(
+    30_000,
+    fixedNow === undefined && Boolean(item || hasMultiAccounts),
+  )
   const now = fixedNow ?? liveNow
 
   const closePopover = useCallback(() => {
@@ -302,29 +326,72 @@ export function SubscriptionUsagePill({
     }
   }, [item, now, fixedNow])
 
-  if (!item || (!item.fiveHour && !item.weekly)) return null
+  const effectiveItem: SubscriptionUsageSnapshot | null =
+    item && (item.fiveHour || item.weekly)
+      ? item
+      : activeAccount
+        ? {
+            provider: activeAccount.provider,
+            label: providerDisplayLabel(activeAccount.provider),
+            scope: activeAccount.scope,
+            fiveHour: activeAccount.fiveHour,
+            weekly: activeAccount.weekly,
+            planType: activeAccount.planType,
+            observedAt: activeAccount.observedAt ?? activeAccount.createdAt,
+            source: "poll",
+            stale: activeAccount.stale,
+            accountId: activeAccount.accountId,
+            accountLabel: activeAccount.label,
+          }
+        : null
 
-  const tone = snapshotTone(item, threshold, now)
-  const badge = planBadgeLabel(item, fr)
+  if (!effectiveItem && !hasMultiAccounts) return null
+  if (!effectiveItem && providerAccounts.length === 0) return null
+
+  const displayItem: SubscriptionUsageSnapshot = effectiveItem ?? {
+    provider: providerAccounts[0]!.provider,
+    label: providerDisplayLabel(providerAccounts[0]!.provider),
+    scope: providerAccounts[0]!.scope,
+    fiveHour: null,
+    weekly: null,
+    planType: providerAccounts[0]!.planType,
+    observedAt: providerAccounts[0]!.observedAt ?? now,
+    source: "poll",
+    stale: true,
+    accountId: activeAccount?.accountId ?? null,
+    accountLabel: activeAccount?.label ?? null,
+  }
+
+  const tone =
+    activeAccount?.status === "reauth_required"
+      ? "critical"
+      : snapshotTone(displayItem, threshold, now)
+  const badge = planBadgeLabel(displayItem, fr)
   const lowAlert = tone === "critical"
-  const activeError = error || item.error || ""
+  const activeError = error || displayItem.error || ""
+  const activeLabel = activeAccount?.label ?? displayItem.accountLabel ?? null
+  const displayTitle = activeLabel
+    ? `${displayItem.label} · ${activeLabel}`
+    : displayItem.label
 
-  const urgent = mostUrgentWindow(item, now)
-  const showFiveHour = Boolean(item.fiveHour) && (!compact || urgent?.id === "five_hour")
-  const showWeekly = Boolean(item.weekly) && (!compact || urgent?.id === "weekly")
+  const urgent = mostUrgentWindow(displayItem, now)
+  const showFiveHour =
+    Boolean(displayItem.fiveHour) && (!compact || urgent?.id === "five_hour")
+  const showWeekly =
+    Boolean(displayItem.weekly) && (!compact || urgent?.id === "weekly")
 
-  const fiveHourTone = windowTone(item.fiveHour, threshold, now)
-  const weeklyTone = windowTone(item.weekly, threshold, now)
+  const fiveHourTone = windowTone(displayItem.fiveHour, threshold, now)
+  const weeklyTone = windowTone(displayItem.weekly, threshold, now)
 
   const summaryParts: string[] = []
   const ariaParts: string[] = []
-  if (item.fiveHour) {
-    const reset = isWindowReset(item.fiveHour, now)
+  if (displayItem.fiveHour) {
+    const reset = isWindowReset(displayItem.fiveHour, now)
     const val = reset
       ? fr
         ? "réinit."
         : "reset"
-      : formatPercent(item.fiveHour.remainingPercent, fr)
+      : formatPercent(displayItem.fiveHour.remainingPercent, fr)
     const w = windowLabel("five_hour", fr, true)
     summaryParts.push(`${w} ${val}`)
     ariaParts.push(
@@ -333,13 +400,13 @@ export function SubscriptionUsagePill({
         : `${w} ${val} ${fr ? "restant" : "remaining"}`,
     )
   }
-  if (item.weekly) {
-    const reset = isWindowReset(item.weekly, now)
+  if (displayItem.weekly) {
+    const reset = isWindowReset(displayItem.weekly, now)
     const val = reset
       ? fr
         ? "réinit."
         : "reset"
-      : formatPercent(item.weekly.remainingPercent, fr)
+      : formatPercent(displayItem.weekly.remainingPercent, fr)
     const w = windowLabel("weekly", fr, true)
     summaryParts.push(`${w} ${val}`)
     ariaParts.push(
@@ -349,11 +416,11 @@ export function SubscriptionUsagePill({
     )
   }
   const ariaLabel = fr
-    ? `Limites d’abonnement ${item.label} : ${ariaParts.join(", ")}${lowAlert ? " — seuil d’alerte atteint" : ""}`
-    : `${item.label} subscription limits: ${ariaParts.join(", ")}${lowAlert ? " — alert threshold reached" : ""}`
+    ? `Limites d’abonnement ${displayTitle} : ${ariaParts.join(", ") || "comptes connectés"}${lowAlert ? " — seuil d’alerte atteint" : ""}`
+    : `${displayTitle} subscription limits: ${ariaParts.join(", ") || "connected accounts"}${lowAlert ? " — alert threshold reached" : ""}`
   const tooltip = fr
-    ? `${item.label} · ${summaryParts.join(" · ")} — cliquer pour les détails`
-    : `${item.label} · ${summaryParts.join(" · ")} — click for details`
+    ? `${displayTitle}${summaryParts.length ? ` · ${summaryParts.join(" · ")}` : ""} — cliquer pour les détails`
+    : `${displayTitle}${summaryParts.length ? ` · ${summaryParts.join(" · ")}` : ""} — click for details`
 
   const popoverBody = (
     <div
@@ -361,21 +428,26 @@ export function SubscriptionUsagePill({
       role="dialog"
       aria-label={
         fr
-          ? `Utilisation de l’abonnement ${item.label}`
-          : `${item.label} subscription usage`
+          ? `Utilisation de l’abonnement ${displayTitle}`
+          : `${displayTitle} subscription usage`
       }
       className="ob-sub-popover"
     >
       <div className="ob-sub-pop-head">
-        {hasProviderLogo(item.provider) ? (
-          <ProviderLogo id={item.provider} size={20} />
+        {hasProviderLogo(displayItem.provider) ? (
+          <ProviderLogo id={displayItem.provider} size={20} />
         ) : null}
         <div className="ob-sub-pop-title">
-          <strong>{item.label}</strong>
+          <strong>{displayTitle}</strong>
           {badge || lowAlert ? (
             <div className="ob-sub-badges">
               {badge ? <span className="ob-sub-badge">{badge}</span> : null}
-              {lowAlert ? (
+              {activeAccount?.status === "reauth_required" ? (
+                <span className="ob-sub-badge" data-tone="critical">
+                  <StatusGlyph tone="critical" size={11} />
+                  {fr ? "Reconnexion requise" : "Re-auth required"}
+                </span>
+              ) : lowAlert ? (
                 <span className="ob-sub-badge" data-tone="critical">
                   <StatusGlyph tone="critical" size={11} />
                   {fr ? `≤ ${threshold} %` : `≤ ${threshold}%`}
@@ -422,10 +494,26 @@ export function SubscriptionUsagePill({
         <div className="ob-sub-alert-banner" role="alert">
           <StatusGlyph tone="critical" size={15} />
           <span>
-            {fr
-              ? `Seuil critique atteint (≤ ${threshold} % restant). Envisagez de changer de modèle ou de mettre en pause les tâches lourdes.`
-              : `Critical threshold reached (≤ ${threshold}% remaining). Consider switching models or pausing heavy jobs.`}
+            {activeAccount?.status === "reauth_required"
+              ? fr
+                ? "Ce compte nécessite une reconnexion. Choisissez un autre compte ci-dessous ou reconnectez-le."
+                : "This account requires re-authentication. Switch to a standby account below or reconnect."
+              : fr
+                ? `Seuil critique atteint (≤ ${threshold} % restant). Envisagez de changer de compte ou de modèle.`
+                : `Critical threshold reached (≤ ${threshold}% remaining). Consider switching accounts or models.`}
           </span>
+        </div>
+      ) : null}
+
+      {notice ? (
+        <div className="ob-sub-notice-note" role="status" aria-live="polite">
+          <span>{notice}</span>
+        </div>
+      ) : null}
+
+      {switchError ? (
+        <div className="ob-sub-error-note" role="alert">
+          <span>{switchError}</span>
         </div>
       ) : null}
 
@@ -450,11 +538,65 @@ export function SubscriptionUsagePill({
       ) : null}
 
       <SubscriptionUsageMeters
-        item={item}
+        item={displayItem}
         threshold={threshold}
         fr={fr}
         now={now}
       />
+
+      {standbyAccounts.length > 0 && onSwitchAccount ? (
+        <div className="ob-sub-account-switcher">
+          <div className="ob-sub-switcher-title">
+            {fr ? "Changer de compte" : "Switch account"}
+          </div>
+          {standbyAccounts.map((acc) => {
+            const isPending =
+              pendingSwitchId === acc.accountId ||
+              switchingId === acc.accountId
+            const wk =
+              acc.weeklyRemainingPct !== null
+                ? formatPercent(acc.weeklyRemainingPct, fr)
+                : null
+            const reset = formatResetCountdown(acc.weeklyResetAt ?? acc.resetAt, now, fr)
+            return (
+              <div key={acc.accountId} className="ob-sub-switcher-row">
+                <div className="ob-sub-switcher-info">
+                  <strong>{acc.label}</strong>
+                  <span className="ob-sub-meter-meta">
+                    {acc.status === "reauth_required"
+                      ? fr
+                        ? "Reconnexion requise"
+                        : "Re-auth required"
+                      : wk
+                        ? `${fr ? "7 j" : "7d"} ${wk}${reset ? ` · ${reset}` : ""}`
+                        : fr
+                          ? "Quota inconnu"
+                          : "Quota unknown"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="ob-sub-switch-btn"
+                  disabled={
+                    isPending ||
+                    Boolean(switchingId) ||
+                    acc.status === "reauth_required"
+                  }
+                  onClick={() => onSwitchAccount(acc.accountId)}
+                >
+                  {isPending
+                    ? fr
+                      ? "Changement…"
+                      : "Switching…"
+                    : fr
+                      ? "Basculer"
+                      : "Switch"}
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      ) : null}
 
       <div className="ob-sub-threshold-legend">
         <span className="ob-sub-legend-swatch" aria-hidden="true" />
@@ -467,8 +609,8 @@ export function SubscriptionUsagePill({
 
       <div className="ob-sub-pop-foot">
         <FreshnessText
-          observedAt={item.observedAt}
-          stale={item.stale}
+          observedAt={displayItem.observedAt}
+          stale={displayItem.stale}
           now={now}
           fr={fr}
         />
@@ -507,17 +649,17 @@ export function SubscriptionUsagePill({
         ) : (
           <StatusGlyph tone={tone} size={13} />
         )}
-        {showFiveHour && item.fiveHour ? (
+        {showFiveHour && displayItem.fiveHour ? (
           <span className="ob-sub-pill-metric" data-tone={fiveHourTone}>
             <span className="ob-sub-pill-tag">
               {windowLabel("five_hour", fr, true)}
             </span>
             <span>
-              {isWindowReset(item.fiveHour, now)
+              {isWindowReset(displayItem.fiveHour, now)
                 ? fr
                   ? "réinit."
                   : "reset"
-                : formatPercent(item.fiveHour.remainingPercent, fr)}
+                : formatPercent(displayItem.fiveHour.remainingPercent, fr)}
             </span>
           </span>
         ) : null}
@@ -526,17 +668,28 @@ export function SubscriptionUsagePill({
             ·
           </span>
         ) : null}
-        {showWeekly && item.weekly ? (
+        {showWeekly && displayItem.weekly ? (
           <span className="ob-sub-pill-metric" data-tone={weeklyTone}>
             <span className="ob-sub-pill-tag">
               {windowLabel("weekly", fr, true)}
             </span>
             <span>
-              {isWindowReset(item.weekly, now)
+              {isWindowReset(displayItem.weekly, now)
                 ? fr
                   ? "réinit."
                   : "reset"
-                : formatPercent(item.weekly.remainingPercent, fr)}
+                : formatPercent(displayItem.weekly.remainingPercent, fr)}
+            </span>
+          </span>
+        ) : null}
+        {!showFiveHour && !showWeekly ? (
+          <span className="ob-sub-pill-metric">
+            <span>
+              {activeAccount?.status === "reauth_required"
+                ? fr
+                  ? "Reconnexion"
+                  : "Re-auth"
+                : activeLabel || (fr ? "Comptes" : "Accounts")}
             </span>
           </span>
         ) : null}
@@ -577,27 +730,67 @@ export function SubscriptionUsagePill({
  */
 export function DashboardSubscriptionSection({
   items,
+  accounts = [],
+  pendingSwitches = {},
+  switchingId = null,
+  notice = "",
+  switchError = "",
   threshold = DEFAULT_ALERT_THRESHOLD,
   refreshing = false,
   error = "",
   onRefresh,
   onManage,
+  onSwitchAccount,
   fr = true,
   now: fixedNow,
 }: {
   items: readonly SubscriptionUsageSnapshot[]
+  accounts?: readonly ProviderAccountSummary[]
+  pendingSwitches?: Record<string, string>
+  switchingId?: string | null
+  notice?: string
+  switchError?: string
   threshold?: number
   refreshing?: boolean
   error?: string
   onRefresh?: () => void
   onManage?: () => void
+  onSwitchAccount?: (accountId: string) => void
   fr?: boolean
   now?: number
 }) {
-  const liveNow = useNow(30_000, fixedNow === undefined && items.length > 0)
+  const liveNow = useNow(
+    30_000,
+    fixedNow === undefined && (items.length > 0 || accounts.length > 0),
+  )
   const now = fixedNow ?? liveNow
 
-  if (items.length === 0) return null
+  if (items.length === 0 && accounts.length === 0) return null
+
+  // Group multi-account rows by `${scope}:${provider}` so cards show active
+  // meters + standby switcher rows even if the active account lacks a snapshot.
+  const accountsByKey = new Map<string, ProviderAccountSummary[]>()
+  for (const acc of accounts) {
+    const key = `${acc.scope}:${acc.provider}`
+    const list = accountsByKey.get(key) ?? []
+    list.push(acc)
+    accountsByKey.set(key, list)
+  }
+  const renderedKeys = new Set<string>()
+  const mergedCards: {
+    key: string
+    item: SubscriptionUsageSnapshot | null
+    group: ProviderAccountSummary[]
+  }[] = []
+  for (const item of items) {
+    const key = `${item.scope}:${item.provider}`
+    renderedKeys.add(key)
+    mergedCards.push({ key, item, group: accountsByKey.get(key) ?? [] })
+  }
+  for (const [key, group] of accountsByKey.entries()) {
+    if (renderedKeys.has(key)) continue
+    mergedCards.push({ key, item: null, group })
+  }
 
   return (
     <section aria-label={fr ? "Limites d’abonnement" : "Subscription limits"}>
@@ -637,6 +830,27 @@ export function DashboardSubscriptionSection({
         </div>
       </div>
 
+      {notice ? (
+        <div
+          className="ob-sub-notice-note"
+          role="status"
+          aria-live="polite"
+          style={{ marginBottom: 10 }}
+        >
+          <span>{notice}</span>
+        </div>
+      ) : null}
+
+      {switchError ? (
+        <div
+          className="ob-sub-error-note"
+          role="alert"
+          style={{ marginBottom: 10 }}
+        >
+          <span>{switchError}</span>
+        </div>
+      ) : null}
+
       {error ? (
         <div
           className="ob-sub-error-note"
@@ -663,23 +877,42 @@ export function DashboardSubscriptionSection({
       ) : null}
 
       <div className="ob-sub-dash-grid">
-        {items.map((item) => {
-          const tone = snapshotTone(item, threshold, now)
-          const badge = planBadgeLabel(item, fr)
+        {mergedCards.map(({ key, item, group }) => {
+          const activeAcc = group.find((a) => a.active) ?? null
+          const standbys = group.filter((a) => !a.active)
+          const provider = item?.provider ?? group[0]!.provider
+          const scope = item?.scope ?? group[0]!.scope
+          const providerLabel = item?.label ?? providerDisplayLabel(provider)
+          const cardTitle = activeAcc?.label
+            ? `${providerLabel} · ${activeAcc.label}`
+            : providerLabel
+          const tone: UsageTone =
+            activeAcc?.status === "reauth_required"
+              ? "critical"
+              : item
+                ? snapshotTone(item, threshold, now)
+                : "ok"
+          const badge = item ? planBadgeLabel(item, fr) : scope === "team" ? (fr ? "Équipe" : "Team") : null
+          const pendingTarget = pendingSwitches[key] ?? null
           return (
             <article
-              key={`${item.scope}:${item.provider}`}
+              key={key}
               className="ob-sub-dash-card"
               data-tone={tone}
             >
               <div className="ob-sub-dash-head">
-                {hasProviderLogo(item.provider) ? (
-                  <ProviderLogo id={item.provider} size={18} />
+                {hasProviderLogo(provider) ? (
+                  <ProviderLogo id={provider} size={18} />
                 ) : null}
-                <strong title={item.label}>{item.label}</strong>
+                <strong title={cardTitle}>{cardTitle}</strong>
                 <div className="ob-sub-badges">
                   {badge ? <span className="ob-sub-badge">{badge}</span> : null}
-                  {tone === "critical" ? (
+                  {activeAcc?.status === "reauth_required" ? (
+                    <span className="ob-sub-badge" data-tone="critical">
+                      <StatusGlyph tone="critical" size={11} />
+                      {fr ? "Reconnexion" : "Re-auth"}
+                    </span>
+                  ) : tone === "critical" ? (
                     <span className="ob-sub-badge" data-tone="critical">
                       <StatusGlyph tone="critical" size={11} />
                       {fr ? `≤ ${threshold} %` : `≤ ${threshold}%`}
@@ -692,29 +925,100 @@ export function DashboardSubscriptionSection({
                   ) : null}
                 </div>
               </div>
-              {item.error ? (
+              {item?.error ? (
                 <div className="ob-sub-error-note" role="status">
                   <span>{item.error}</span>
                 </div>
               ) : null}
-              <SubscriptionUsageMeters
-                item={item}
-                threshold={threshold}
-                fr={fr}
-                now={now}
-              />
-              <div className="ob-sub-meter-meta">
-                <FreshnessText
-                  observedAt={item.observedAt}
-                  stale={item.stale}
-                  now={now}
+              {item ? (
+                <SubscriptionUsageMeters
+                  item={item}
+                  threshold={threshold}
                   fr={fr}
+                  now={now}
                 />
-                <span className="ob-sub-threshold-legend">
-                  <span className="ob-sub-legend-swatch" aria-hidden="true" />
-                  {fr ? `Alerte ≤ ${threshold} %` : `Alert ≤ ${threshold}%`}
-                </span>
-              </div>
+              ) : activeAcc?.status === "reauth_required" ? (
+                <div className="ob-sub-error-note" role="status">
+                  <span>
+                    {fr
+                      ? "Session expirée — reconnectez ce compte ou basculez vers un autre compte."
+                      : "Session expired — reconnect this account or switch to a standby account."}
+                  </span>
+                </div>
+              ) : null}
+              {standbys.length > 0 ? (
+                <div className="ob-sub-account-switcher">
+                  <div className="ob-sub-switcher-title">
+                    {fr ? "Comptes en veille" : "Standby accounts"}
+                  </div>
+                  {standbys.map((acc) => {
+                    const isPending =
+                      pendingTarget === acc.accountId ||
+                      switchingId === acc.accountId
+                    const wk =
+                      acc.weeklyRemainingPct !== null
+                        ? formatPercent(acc.weeklyRemainingPct, fr)
+                        : null
+                    const reset = formatResetCountdown(
+                      acc.weeklyResetAt ?? acc.resetAt,
+                      now,
+                      fr,
+                    )
+                    return (
+                      <div key={acc.accountId} className="ob-sub-switcher-row">
+                        <div className="ob-sub-switcher-info">
+                          <strong>{acc.label}</strong>
+                          <span className="ob-sub-meter-meta">
+                            {acc.status === "reauth_required"
+                              ? fr
+                                ? "Reconnexion requise"
+                                : "Re-auth required"
+                              : wk
+                                ? `${fr ? "Hebdo" : "Weekly"} ${wk}${reset ? ` · ${reset}` : ""}`
+                                : fr
+                                  ? "Quota en attente"
+                                  : "Pending quota"}
+                          </span>
+                        </div>
+                        {onSwitchAccount ? (
+                          <button
+                            type="button"
+                            className="ob-sub-switch-btn"
+                            disabled={
+                              isPending ||
+                              Boolean(switchingId) ||
+                              acc.status === "reauth_required"
+                            }
+                            onClick={() => onSwitchAccount(acc.accountId)}
+                          >
+                            {isPending
+                              ? fr
+                                ? "Changement…"
+                                : "Switching…"
+                              : fr
+                                ? "Basculer"
+                                : "Switch"}
+                          </button>
+                        ) : null}
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : null}
+              {item ? (
+                <div className="ob-sub-meter-meta">
+                  <FreshnessText
+                    observedAt={item.observedAt}
+                    stale={item.stale}
+                    now={now}
+                    fr={fr}
+                  />
+                  <span className="ob-sub-threshold-legend">
+                    <span className="ob-sub-legend-swatch" aria-hidden="true" />
+                    {fr ? `Alerte ≤ ${threshold} %` : `Alert ≤ ${threshold}%`}
+                  </span>
+                </div>
+              ) : null}
             </article>
           )
         })}

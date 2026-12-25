@@ -7,7 +7,7 @@ import {
 import { connectorEntries } from "./plugin-providers"
 import { managedOrigin, suiteKey } from "./managed-ai"
 import { effectiveSpeech } from "./speech-auto"
-import { teamMode } from "./team"
+import { teamMode, teamWriteLocked } from "./team"
 import {
   parseSttConfig,
   parseTtsConfig,
@@ -180,4 +180,173 @@ export function checkSpeechApproval(
   } catch {
     return false
   }
+}
+
+// ---- Single-Use Host-Confirmed Account Switch Approvals (Plugin API 1.7.0) -
+
+type SwitchApprovalBinding = {
+  pluginId: string
+  installId: string
+  revision: string
+  provider: string
+  accountId: string
+}
+
+type SwitchApproval = {
+  uid: string
+  binding: SwitchApprovalBinding
+  fingerprint: string
+  expires: number
+}
+
+const switchApprovals = new WeakMap<Db, Map<string, SwitchApproval>>()
+const SWITCH_APPROVAL_TTL_MS = 60_000
+
+function switchSnapshot(
+  db: Db,
+  uid: string,
+  b: SwitchApprovalBinding,
+): { fingerprint: string } | null {
+  const user = db.userById(uid)
+  if (
+    !user ||
+    user.disabled ||
+    user.mustChangePassword ||
+    teamWriteLocked(db, user.role)
+  ) {
+    return null
+  }
+  const row = db.installedPlugin(uid, b.pluginId)
+  const grants = (
+    row?.manifest.permissions as { providerAccounts?: unknown } | undefined
+  )?.providerAccounts
+  if (
+    !row?.enabled ||
+    !row.frameRevision ||
+    row.frameRevision !== b.revision ||
+    row.id !== b.installId ||
+    !Array.isArray(grants) ||
+    !grants.includes("switch")
+  ) {
+    return null
+  }
+  const target = db.getProviderOauthAccount(b.accountId)
+  if (
+    !target ||
+    target.userId !== uid ||
+    target.scope !== "personal" ||
+    target.provider !== b.provider
+  ) {
+    return null
+  }
+  const fingerprint = createHash("sha256")
+    .update(
+      JSON.stringify([
+        uid,
+        user.role,
+        teamMode(db),
+        b.pluginId,
+        b.installId,
+        b.revision,
+        b.provider,
+        b.accountId,
+        target.revision,
+        Boolean(target.active),
+      ]),
+    )
+    .digest("hex")
+  return { fingerprint }
+}
+
+export function mintAccountSwitchApproval(
+  db: Db,
+  uid: string,
+  input: unknown,
+): { token: string; expiresAt: number } | null {
+  if (!input || typeof input !== "object") return null
+  const data = input as Record<string, unknown>
+  if (
+    typeof data.pluginId !== "string" ||
+    typeof data.installId !== "string" ||
+    typeof data.revision !== "string" ||
+    typeof data.provider !== "string" ||
+    typeof data.accountId !== "string"
+  ) {
+    return null
+  }
+  const map = switchApprovals.get(db) ?? new Map<string, SwitchApproval>()
+  switchApprovals.set(db, map)
+  const now = Date.now()
+  for (const [id, item] of map) {
+    if (item.expires <= now) map.delete(id)
+  }
+  if (
+    map.size >= 4096 ||
+    [...map.values()].filter((a) => a.uid === uid).length >= 64
+  ) {
+    return null
+  }
+  const binding: SwitchApprovalBinding = {
+    pluginId: data.pluginId,
+    installId: data.installId,
+    revision: data.revision,
+    provider: data.provider,
+    accountId: data.accountId,
+  }
+  const state = switchSnapshot(db, uid, binding)
+  if (!state) return null
+  const token = crypto.randomUUID()
+  const expires = now + SWITCH_APPROVAL_TTL_MS
+  map.set(token, {
+    uid,
+    binding,
+    fingerprint: state.fingerprint,
+    expires,
+  })
+  return { token, expiresAt: expires }
+}
+
+/**
+ * Release an unused host-confirmed plugin switch approval token (e.g., when
+ * the user cancels/denies the review dialog or the frame aborts).
+ */
+export function releaseAccountSwitchApproval(
+  db: Db,
+  uid: string,
+  token: string,
+): void {
+  if (!token) return
+  const map = switchApprovals.get(db)
+  if (!map) return
+  const entry = map.get(token)
+  if (entry && entry.uid === uid) {
+    map.delete(token)
+  }
+}
+
+/**
+ * Atomic single-use consumption of a host-confirmed plugin switch approval.
+ * Always deletes the token before returning true so replay is impossible.
+ */
+export function consumeAccountSwitchApproval(
+  db: Db,
+  uid: string,
+  token: string,
+  expectedAccountId: string,
+): boolean {
+  if (!token) return false
+  const map = switchApprovals.get(db)
+  if (!map) return false
+  const entry = map.get(token)
+  if (!entry) return false
+  map.delete(token)
+  if (
+    entry.uid !== uid ||
+    entry.expires <= Date.now() ||
+    entry.binding.accountId !== expectedAccountId
+  ) {
+    return false
+  }
+  const state = switchSnapshot(db, uid, entry.binding)
+  return Boolean(state && state.fingerprint === entry.fingerprint)
 }

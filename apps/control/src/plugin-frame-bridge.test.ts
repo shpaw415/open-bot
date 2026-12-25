@@ -491,7 +491,7 @@ describe("the plugin frame bridge (window.openbot)", () => {
 
   test("info waits for the shell; supports tracks exact names and boot database", async () => {
     const { api, answer } = run("?lang=en", false)
-    expect(api.apiVersion).toBe("1.7.0")
+    expect(api.apiVersion).toBe("1.8.0")
     for (const name of ["system.info", "theme.onChange", "lifecycle.on", "window.state"]) {
       expect(api.supports(name)).toBe(true)
     }
@@ -2279,5 +2279,123 @@ test("Desktop dashboard operations use the authenticated document channel", asyn
     expect(posted).toHaveLength(1)
   } finally {
     port.close()
+  }
+})
+
+test("openbot.accounts negotiates accounts.list and accounts.requestSwitch in Classic and Desktop modes, rejecting unannounced and embedded frames", async () => {
+  // 1. Classic Mode: unannounced rejects unsupported; announced sends closed ob-accounts-request over MessageChannel
+  const { api, answer, posted, ports } = run("", false)
+  const accounts = (api as unknown as OpenBot).accounts!
+  expect(api.supports("accounts.list")).toBe(false)
+  expect(api.supports("accounts.requestSwitch")).toBe(false)
+  await expect(accounts.list()).rejects.toMatchObject({ code: "unsupported" })
+
+  answer({
+    source: "open-bot-shell",
+    type: "ob-capabilities",
+    capabilities: ["accounts.list", "accounts.requestSwitch"],
+  })
+  expect(api.supports("accounts.list")).toBe(true)
+  expect(api.supports("accounts.requestSwitch")).toBe(true)
+
+  const listPromise = accounts.list({ provider: "codex" })
+  const listMsg = posted.at(-1)!
+  expect(listMsg).toMatchObject({
+    type: "ob-accounts-request",
+    frame: "tok",
+    request: { op: "list", provider: "codex" },
+  })
+  const sampleAccount = {
+    accountId: "a1",
+    provider: "codex" as const,
+    label: "Work",
+    active: true,
+    weeklyRemainingPct: 80,
+    shortWindowRemainingPct: 90,
+    resetAt: null,
+    weeklyResetAt: null,
+    shortWindowResetAt: null,
+    status: "ok" as const,
+    observedAt: 1000,
+    stale: false,
+  }
+  ports[0]!.postMessage({
+    source: "open-bot-shell",
+    id: listMsg.id,
+    ok: true,
+    value: { accounts: [sampleAccount] },
+  })
+  expect(await listPromise).toEqual({
+    accounts: [sampleAccount],
+  })
+
+  const switchPromise = accounts.requestSwitch({
+    provider: "codex",
+    accountId: "a2",
+  })
+  const switchMsg = posted.at(-1)!
+  expect(switchMsg).toMatchObject({
+    type: "ob-accounts-request",
+    frame: "tok",
+    request: { op: "switch", provider: "codex", accountId: "a2" },
+  })
+  ports[1]!.postMessage({
+    source: "open-bot-shell",
+    id: switchMsg.id,
+    ok: true,
+    value: { status: "completed", provider: "codex", accountId: "a2" },
+  })
+  expect(await switchPromise).toEqual({
+    status: "completed",
+    provider: "codex",
+    accountId: "a2",
+  })
+  for (const port of ports) port.close()
+
+  // 2. Embedded mode blocks accounts even if announced
+  const embedded = run("", false, true)
+  embedded.answer({
+    source: "open-bot-shell",
+    type: "ob-capabilities",
+    capabilities: ["accounts.list", "accounts.requestSwitch"],
+  })
+  expect(embedded.api.supports("accounts.list")).toBe(false)
+  await expect(
+    (embedded.api as unknown as OpenBot).accounts!.list(),
+  ).rejects.toMatchObject({ code: "unsupported" })
+
+  // 3. Desktop Mode dispatches ob-accounts-request over authenticated deskPort
+  const desk = run("", false, false, undefined, "proof")
+  const deskPort = desk.ports[0]!
+  const received = Promise.withResolvers<unknown>()
+  deskPort.onmessage = (event) => {
+    if (event.data.type === "ob-ready") {
+      deskPort.postMessage({
+        source: "open-bot-shell",
+        type: "ob-capabilities",
+        capabilities: ["accounts.list"],
+      })
+      return
+    }
+    received.resolve(event.data)
+    deskPort.postMessage({
+      source: "open-bot-shell",
+      id: event.data.id,
+      ok: true,
+      value: { accounts: [] },
+    })
+  }
+  try {
+    await desk.api.system.info()
+    expect(desk.api.supports("accounts.list")).toBe(true)
+    const res = await (desk.api as unknown as OpenBot).accounts!.list()
+    expect(res).toEqual({ accounts: [] })
+    expect(await received.promise).toMatchObject({
+      type: "ob-accounts-request",
+      frame: "tok",
+      request: { op: "list" },
+    })
+  } finally {
+    deskPort.close()
   }
 })

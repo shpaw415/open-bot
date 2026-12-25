@@ -49,6 +49,7 @@ import {
   personas,
   pluginSettings,
   projects,
+  providerOauthAccounts,
   sandboxProfiles,
   sandboxThreads,
   sessions,
@@ -6389,6 +6390,9 @@ function databaseClient(
         tx.delete(appSettings)
           .where(inArray(appSettings.key, desktopSettingKeys(userId)))
           .run()
+        // Intentionally preserve provider_oauth_accounts, provider_accounts_managed:*,
+        // and provider_pending_wipe:* so saved multi-account profiles re-materialize
+        // cleanly on the next desktop boot and match ProtectedVault blobs.
         tx.delete(councils).where(eq(councils.userId, userId)).run()
         tx.delete(councilMembers).where(eq(councilMembers.userId, userId)).run()
         tx.delete(delegationWatches).where(eq(delegationWatches.userId, userId)).run()
@@ -6457,6 +6461,24 @@ function databaseClient(
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
           .where(inArray(appSettings.key, desktopSettingKeys(userId)))
+          .run()
+        const managedPrefix = `provider_accounts_managed:${userId}:`
+        const wipePrefix = `provider_pending_wipe:${userId}:`
+        tx.delete(appSettings)
+          .where(
+            or(
+              sql`substr(${appSettings.key}, 1, ${managedPrefix.length}) = ${managedPrefix}`,
+              sql`substr(${appSettings.key}, 1, ${wipePrefix.length}) = ${wipePrefix}`,
+            ),
+          )
+          .run()
+        tx.delete(providerOauthAccounts)
+          .where(
+            and(
+              eq(providerOauthAccounts.userId, userId),
+              eq(providerOauthAccounts.scope, "personal"),
+            ),
+          )
           .run()
         tx.delete(councils).where(eq(councils.userId, userId)).run()
         tx.delete(councilMembers).where(eq(councilMembers.userId, userId)).run()
@@ -6709,6 +6731,252 @@ function databaseClient(
         .where(eq(improvements.id, id))
         .run()
       return this.improvementById(id)
+    },
+    listProviderOauthAccounts(
+      userId: string,
+      opts?: {
+        scope?: "personal" | "team"
+        provider?: "openai" | "codex" | "claude-code" | "antigravity"
+      },
+    ) {
+      const conds = [eq(providerOauthAccounts.userId, userId)]
+      if (opts?.scope) conds.push(eq(providerOauthAccounts.scope, opts.scope))
+      if (opts?.provider)
+        conds.push(eq(providerOauthAccounts.provider, opts.provider))
+      return orm
+        .select()
+        .from(providerOauthAccounts)
+        .where(and(...conds))
+        .orderBy(
+          desc(providerOauthAccounts.active),
+          asc(providerOauthAccounts.createdAt),
+        )
+        .all()
+    },
+    listAllProviderOauthAccounts() {
+      return orm
+        .select()
+        .from(providerOauthAccounts)
+        .orderBy(
+          desc(providerOauthAccounts.active),
+          asc(providerOauthAccounts.createdAt),
+        )
+        .all()
+    },
+    getProviderOauthAccount(id: string) {
+      return (
+        orm
+          .select()
+          .from(providerOauthAccounts)
+          .where(eq(providerOauthAccounts.id, id))
+          .get() ?? null
+      )
+    },
+    getActiveProviderOauthAccount(
+      userId: string,
+      scope: "personal" | "team",
+      provider: "openai" | "codex" | "claude-code" | "antigravity",
+    ) {
+      return (
+        orm
+          .select()
+          .from(providerOauthAccounts)
+          .where(
+            and(
+              eq(providerOauthAccounts.userId, userId),
+              eq(providerOauthAccounts.scope, scope),
+              eq(providerOauthAccounts.provider, provider),
+              eq(providerOauthAccounts.active, true),
+            ),
+          )
+          .get() ?? null
+      )
+    },
+    findProviderOauthAccountByIdentity(
+      userId: string,
+      scope: "personal" | "team",
+      provider: "openai" | "codex" | "claude-code" | "antigravity",
+      identityHash: string,
+    ) {
+      return (
+        orm
+          .select()
+          .from(providerOauthAccounts)
+          .where(
+            and(
+              eq(providerOauthAccounts.userId, userId),
+              eq(providerOauthAccounts.scope, scope),
+              eq(providerOauthAccounts.provider, provider),
+              eq(providerOauthAccounts.identityHash, identityHash),
+            ),
+          )
+          .get() ?? null
+      )
+    },
+    upsertProviderOauthAccount(row: typeof providerOauthAccounts.$inferInsert) {
+      orm.transaction((tx) => {
+        if (row.active) {
+          tx.update(providerOauthAccounts)
+            .set({ active: false, updatedAt: row.updatedAt })
+            .where(
+              and(
+                eq(providerOauthAccounts.userId, row.userId),
+                eq(providerOauthAccounts.scope, row.scope),
+                eq(providerOauthAccounts.provider, row.provider),
+                eq(providerOauthAccounts.active, true),
+              ),
+            )
+            .run()
+        }
+        tx.insert(providerOauthAccounts)
+          .values(row)
+          .onConflictDoUpdate({
+            target: providerOauthAccounts.id,
+            set: {
+              label: row.label,
+              accountHint: row.accountHint ?? null,
+              identityHash: row.identityHash,
+              planType: row.planType ?? null,
+              active: row.active ?? false,
+              revision: row.revision,
+              status: row.status ?? "unknown",
+              usageJson: row.usageJson ?? null,
+              lastPollAt: row.lastPollAt ?? null,
+              backoffUntil: row.backoffUntil ?? null,
+              lastErrorCode: row.lastErrorCode ?? null,
+              updatedAt: row.updatedAt,
+              lastUsedAt: row.lastUsedAt ?? null,
+            },
+          })
+          .run()
+      })
+      return this.getProviderOauthAccount(row.id)
+    },
+    renameProviderOauthAccount(
+      userId: string,
+      scope: "personal" | "team",
+      id: string,
+      label: string,
+      updatedAt = Date.now(),
+    ) {
+      const res = orm
+        .update(providerOauthAccounts)
+        .set({ label, updatedAt })
+        .where(
+          and(
+            eq(providerOauthAccounts.id, id),
+            eq(providerOauthAccounts.userId, userId),
+            eq(providerOauthAccounts.scope, scope),
+          ),
+        )
+        .returning({ id: providerOauthAccounts.id })
+        .all()
+      return res.length > 0 ? this.getProviderOauthAccount(id) : null
+    },
+    setActiveProviderOauthAccount(
+      userId: string,
+      scope: "personal" | "team",
+      provider: "openai" | "codex" | "claude-code" | "antigravity",
+      accountId: string,
+      now = Date.now(),
+    ) {
+      return orm.transaction((tx) => {
+        const target = tx
+          .select()
+          .from(providerOauthAccounts)
+          .where(
+            and(
+              eq(providerOauthAccounts.id, accountId),
+              eq(providerOauthAccounts.userId, userId),
+              eq(providerOauthAccounts.scope, scope),
+              eq(providerOauthAccounts.provider, provider),
+            ),
+          )
+          .get()
+        if (!target) return null
+        tx.update(providerOauthAccounts)
+          .set({ active: false, updatedAt: now })
+          .where(
+            and(
+              eq(providerOauthAccounts.userId, userId),
+              eq(providerOauthAccounts.scope, scope),
+              eq(providerOauthAccounts.provider, provider),
+              eq(providerOauthAccounts.active, true),
+            ),
+          )
+          .run()
+        tx.update(providerOauthAccounts)
+          .set({ active: true, lastUsedAt: now, updatedAt: now })
+          .where(eq(providerOauthAccounts.id, accountId))
+          .run()
+        return (
+          tx
+            .select()
+            .from(providerOauthAccounts)
+            .where(eq(providerOauthAccounts.id, accountId))
+            .get() ?? null
+        )
+      })
+    },
+    clearActiveProviderOauthAccount(
+      userId: string,
+      scope: "personal" | "team",
+      provider: "openai" | "codex" | "claude-code" | "antigravity",
+      now = Date.now(),
+    ) {
+      orm
+        .update(providerOauthAccounts)
+        .set({ active: false, updatedAt: now })
+        .where(
+          and(
+            eq(providerOauthAccounts.userId, userId),
+            eq(providerOauthAccounts.scope, scope),
+            eq(providerOauthAccounts.provider, provider),
+            eq(providerOauthAccounts.active, true),
+          ),
+        )
+        .run()
+    },
+    updateProviderOauthAccountQuota(
+      id: string,
+      patch: {
+        status?: string
+        usageJson?: string | null
+        planType?: string | null
+        lastPollAt?: number | null
+        backoffUntil?: number | null
+        lastErrorCode?: string | null
+        revision?: string
+        accountHint?: string | null
+        updatedAt?: number
+      },
+    ) {
+      const updatedAt = patch.updatedAt ?? Date.now()
+      const res = orm
+        .update(providerOauthAccounts)
+        .set({ ...patch, updatedAt })
+        .where(eq(providerOauthAccounts.id, id))
+        .returning({ id: providerOauthAccounts.id })
+        .all()
+      return res.length > 0 ? this.getProviderOauthAccount(id) : null
+    },
+    deleteProviderOauthAccount(
+      userId: string,
+      scope: "personal" | "team",
+      id: string,
+    ) {
+      const res = orm
+        .delete(providerOauthAccounts)
+        .where(
+          and(
+            eq(providerOauthAccounts.id, id),
+            eq(providerOauthAccounts.userId, userId),
+            eq(providerOauthAccounts.scope, scope),
+          ),
+        )
+        .returning({ id: providerOauthAccounts.id })
+        .all()
+      return res.length > 0
     },
     close() {
       // Finalize Drizzle statements before snapshot recovery switches journal mode.

@@ -48,6 +48,9 @@ export type SubscriptionUsageSnapshot = {
   source: "passive" | "poll"
   stale?: boolean
   error?: string | null
+  accountId?: string | null
+  accountRevision?: string | null
+  accountLabel?: string | null
 }
 
 export const SUBSCRIPTION_PROVIDER_LABELS: Record<
@@ -62,6 +65,37 @@ export const SUBSCRIPTION_PROVIDER_LABELS: Record<
 
 export const SUBSCRIPTION_USAGE_CACHE_REL =
   "cli-bridge/subscription-usage.json"
+export const ACTIVE_ACCOUNTS_MARKER_REL = "cli-bridge/active-accounts.json"
+
+export type ActiveAccountMarkerEntry = {
+  accountId: string
+  revision: string
+}
+
+export function readActiveAccountMarker(
+  home: string,
+  provider: SubscriptionProviderId,
+): ActiveAccountMarkerEntry | null {
+  try {
+    const parsed: unknown = JSON.parse(
+      readFileSync(join(home, ".open-bot", ACTIVE_ACCOUNTS_MARKER_REL), "utf8"),
+    )
+    if (!isObject(parsed)) return null
+    const entry = parsed[provider]
+    if (
+      isObject(entry) &&
+      typeof entry.accountId === "string" &&
+      entry.accountId &&
+      typeof entry.revision === "string" &&
+      entry.revision
+    ) {
+      return { accountId: entry.accountId, revision: entry.revision }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
 
 export const DEFAULT_CLAUDE_POLL_COOLDOWN_MS = 10 * 60_000
 export const DEFAULT_CODEX_POLL_COOLDOWN_MS = 2 * 60_000
@@ -648,11 +682,19 @@ export function recordDesktopUsageSnapshot(
 ): SubscriptionUsageSnapshot {
   const cache = readDesktopUsageCache(home)
   const prev = cache.items[snapshot.provider]
+  // Never merge windows across different OAuth accounts after an account switch.
+  const sameAccount =
+    !prev ||
+    ((prev.accountId ?? null) === (snapshot.accountId ?? null) &&
+      (!prev.accountRevision ||
+        !snapshot.accountRevision ||
+        prev.accountRevision === snapshot.accountRevision))
+  const base = sameAccount ? prev : undefined
   const merged: SubscriptionUsageSnapshot = {
     ...snapshot,
-    fiveHour: snapshot.fiveHour ?? prev?.fiveHour ?? null,
-    weekly: snapshot.weekly ?? prev?.weekly ?? null,
-    planType: snapshot.planType ?? prev?.planType ?? null,
+    fiveHour: snapshot.fiveHour ?? base?.fiveHour ?? null,
+    weekly: snapshot.weekly ?? base?.weekly ?? null,
+    planType: snapshot.planType ?? base?.planType ?? null,
   }
   cache.items[snapshot.provider] = merged
   try {
@@ -874,8 +916,16 @@ export async function refreshDesktopSubscriptionUsage(opts: {
   }
 
   const tasks: Promise<void>[] = []
+  // When the control plane manages multi-account profiles for codex,
+  // claude-code, or openai (indicated by active-accounts.json), control plane
+  // owns active + standby HTTP polling — skip redundant desktop polling to
+  // avoid double-polling Anthropic/OpenAI and triggering 429 lockouts.
+  const codexManaged = readActiveAccountMarker(opts.home, "codex") !== null
+  const claudeManaged =
+    readActiveAccountMarker(opts.home, "claude-code") !== null
+  const openaiManaged = readActiveAccountMarker(opts.home, "openai") !== null
 
-  if (canPoll("codex", DEFAULT_CODEX_POLL_COOLDOWN_MS)) {
+  if (!codexManaged && canPoll("codex", DEFAULT_CODEX_POLL_COOLDOWN_MS)) {
     lastPollAt.codex = now
     tasks.push(
       probeCodexUsage({ env: opts.env, cwd: opts.cwd, now })
@@ -886,7 +936,7 @@ export async function refreshDesktopSubscriptionUsage(opts: {
     )
   }
 
-  if (canPoll("claude-code", DEFAULT_CLAUDE_POLL_COOLDOWN_MS)) {
+  if (!claudeManaged && canPoll("claude-code", DEFAULT_CLAUDE_POLL_COOLDOWN_MS)) {
     lastPollAt["claude-code"] = now
     tasks.push(
       probeClaudeOauthUsage({ home: opts.home, fetchImpl: opts.fetchImpl, now })
@@ -907,7 +957,7 @@ export async function refreshDesktopSubscriptionUsage(opts: {
     )
   }
 
-  if (canPoll("openai", DEFAULT_OPENAI_POLL_COOLDOWN_MS)) {
+  if (!openaiManaged && canPoll("openai", DEFAULT_OPENAI_POLL_COOLDOWN_MS)) {
     lastPollAt.openai = now
     tasks.push(
       probePersonalOpenAiUsage({ home: opts.home, fetchImpl: opts.fetchImpl, now })
@@ -925,6 +975,7 @@ export async function refreshDesktopSubscriptionUsage(opts: {
 
   if (canPoll("antigravity", DEFAULT_AGY_POLL_COOLDOWN_MS)) {
     lastPollAt.antigravity = now
+    const agyMarker = readActiveAccountMarker(opts.home, "antigravity")
     tasks.push(
       Promise.resolve()
         .then(() => {
@@ -934,7 +985,15 @@ export async function refreshDesktopSubscriptionUsage(opts: {
             cwd: opts.cwd,
             now,
           })
-          if (snap) cache.items.antigravity = snap
+          if (snap) {
+            cache.items.antigravity = agyMarker
+              ? {
+                  ...snap,
+                  accountId: agyMarker.accountId,
+                  accountRevision: agyMarker.revision,
+                }
+              : snap
+          }
         })
         .catch(() => {}),
     )

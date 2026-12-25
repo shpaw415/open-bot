@@ -79,6 +79,7 @@ import {
 } from "./session"
 import {
   parseClaudeRateLimitPayload,
+  readActiveAccountMarker,
   readDesktopUsageCache,
   recordDesktopUsageSnapshot,
   refreshDesktopSubscriptionUsage,
@@ -1167,6 +1168,11 @@ async function runOnce(
   opts: RunOpts,
   handlers: RunHandlers,
 ): Promise<RunOutcome> {
+  const spawnHome = opts.env.HOME || homedir()
+  const spawnMarker =
+    route.provider.id === "claude-code"
+      ? readActiveAccountMarker(spawnHome, "claude-code")
+      : null
   let proc: Bun.Subprocess<"pipe", "pipe", "pipe">
   try {
     proc = Bun.spawn({
@@ -1234,8 +1240,18 @@ async function runOnce(
           try {
             const raw: unknown = JSON.parse(line)
             const snap = parseClaudeRateLimitPayload(raw, Date.now(), "passive")
-            if (snap)
-              recordDesktopUsageSnapshot(opts.env.HOME || homedir(), snap)
+            if (snap) {
+              recordDesktopUsageSnapshot(
+                spawnHome,
+                spawnMarker
+                  ? {
+                      ...snap,
+                      accountId: spawnMarker.accountId,
+                      accountRevision: spawnMarker.revision,
+                    }
+                  : snap,
+              )
+            }
           } catch {
             // non-json line
           }
@@ -1349,6 +1365,44 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
   const home = env.HOME || homedir()
   const encoder = new TextEncoder()
   const conversations: ConversationPool = new Map()
+  const inFlightByProvider = new Map<CliId, number>()
+  const fencedUntil = new Map<CliId, number>()
+  const FENCE_TTL_MS = 30_000
+
+  function isFenced(provider: CliId): boolean {
+    const until = fencedUntil.get(provider) ?? 0
+    if (until > Date.now()) return true
+    if (until > 0) fencedUntil.delete(provider)
+    return false
+  }
+
+  function providerBusyCount(provider: CliId): number {
+    const tracked = inFlightByProvider.get(provider) ?? 0
+    const list = conversations.get(provider) ?? []
+    let busyConvs = 0
+    for (const item of list) {
+      if (item.busy) busyConvs++
+    }
+    return Math.max(tracked, busyConvs)
+  }
+
+  async function closeProviderConversations(
+    provider: CliId,
+    includeBusy: boolean,
+  ) {
+    const list = conversations.get(provider)
+    if (!list?.length) return
+    const toClose: SessionConversation[] = []
+    for (const item of [...list]) {
+      if (!includeBusy && item.busy) continue
+      const idx = list.indexOf(item)
+      if (idx >= 0) list.splice(idx, 1)
+      toClose.push(item)
+    }
+    for (const item of toClose) {
+      await closeConversation(item)
+    }
+  }
 
   async function chatCompletions(req: Request) {
     const body = (await req.json().catch(() => null)) as Record<
@@ -1381,9 +1435,40 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
         { status: 404 },
       )
     }
+    if (isFenced(route.provider.id)) {
+      return Response.json(
+        {
+          error: {
+            message: `${route.provider.label} account switch in progress — retry shortly`,
+            type: "account_switch_in_progress",
+          },
+        },
+        { status: 503, headers: { "retry-after": "2" } },
+      )
+    }
+    inFlightByProvider.set(
+      route.provider.id,
+      (inFlightByProvider.get(route.provider.id) ?? 0) + 1,
+    )
+    let released = false
+    const releaseInFlight = () => {
+      if (released) return
+      released = true
+      const next = (inFlightByProvider.get(route.provider.id) ?? 1) - 1
+      if (next <= 0) inFlightByProvider.delete(route.provider.id)
+      else inFlightByProvider.set(route.provider.id, next)
+    }
     const id = `chatcmpl-${crypto.randomUUID()}`
     const started = Date.now()
-    const scope = parsePersonaScope(body.messages) ?? undefined
+    let scope: ReturnType<typeof parsePersonaScope> | undefined
+    let title: string | false | null
+    try {
+      scope = parsePersonaScope(body.messages) ?? undefined
+      title = !review && titleFor(body)
+    } catch (err) {
+      releaseInFlight()
+      throw err
+    }
 
     const stream = body.stream === true
     const includeUsage = Boolean(
@@ -1394,7 +1479,8 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       ok: boolean,
       error?: string,
       trace: Record<string, unknown> = {},
-    ) =>
+    ) => {
+      releaseInFlight()
       logLine(logPath, {
         provider: route.provider.id,
         model: route.model.id,
@@ -1403,9 +1489,9 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
         ...(error ? { error: error.slice(0, 240) } : {}),
         ...trace,
       })
+    }
 
     // A thread's title: answered here, no harness is started for it.
-    const title = !review && titleFor(body)
     if (title) {
       finish(true, undefined, { title: true })
       if (!stream)
@@ -1644,6 +1730,46 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     }
     if (url.pathname === "/v1/chat/completions" && req.method === "POST") {
       return chatCompletions(req)
+    }
+    if (url.pathname === "/v1/sessions/fence" && req.method === "POST") {
+      const providerParam = url.searchParams.get("provider") ?? ""
+      const op = url.searchParams.get("op") ?? ""
+      const force = url.searchParams.get("force") === "1"
+      const matched = cliProviders.find((p) => p.id === providerParam)
+      if (!matched) {
+        return Response.json(
+          { error: { message: "unknown provider", type: "cli_bridge_error" } },
+          { status: 400 },
+        )
+      }
+      if (op === "begin") {
+        const activeCount = providerBusyCount(matched.id)
+        if (!force && activeCount > 0) {
+          return Response.json(
+            { ok: false, busy: true, activeCount },
+            { status: 409 },
+          )
+        }
+        fencedUntil.set(matched.id, Date.now() + FENCE_TTL_MS)
+        await closeProviderConversations(matched.id, force)
+        return Response.json({
+          ok: true,
+          fencedUntil: fencedUntil.get(matched.id),
+        })
+      }
+      if (op === "end") {
+        fencedUntil.delete(matched.id)
+        return Response.json({ ok: true })
+      }
+      return Response.json(
+        {
+          error: {
+            message: "op must be begin or end",
+            type: "cli_bridge_error",
+          },
+        },
+        { status: 400 },
+      )
     }
     if (url.pathname === "/v1/subscription-usage" && req.method === "GET") {
       const cache = readDesktopUsageCache(home)

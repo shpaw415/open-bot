@@ -41,3 +41,17 @@ test("discloses dashboard grants, speech recipients, commands and keyboard short
   const html = renderToStaticMarkup(createElement(CapabilitiesPanel,{manifest:result.manifest}))
   for (const word of ["chat.dictate","speech provider","Alt+Shift+G","nav.item"]) expect(html).toContain(word)
 })
+
+test("discloses providerAccounts read and switch grants", () => {
+  const result = validatePluginManifest({
+    ...stock,
+    compatibility: { minApiVersion: "1.8.0" },
+    permissions: { providerAccounts: ["read", "switch"] },
+  })
+  if (!result.ok) throw Error(JSON.stringify(result.issues))
+  const html = renderToStaticMarkup(
+    createElement(CapabilitiesPanel, { manifest: result.manifest }),
+  )
+  expect(html.toLowerCase()).toContain("account")
+  expect(html.toLowerCase()).toContain("switch")
+})

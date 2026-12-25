@@ -86,7 +86,7 @@ test("preview detection follows injection and preserves live bridge getters", as
     expect(api.db).toBeUndefined()
     send({ type: "ob-capabilities", capabilities: ["storage.get"] })
     const info = await api.system.info()
-    expect(info.apiVersion).toBe("1.7.0")
+    expect(info.apiVersion).toBe("1.8.0")
     expect(info.language).toBe("en")
     expect(info.theme).toBe(api.theme)
     expect(api.supports("storage.get")).toBe(true)

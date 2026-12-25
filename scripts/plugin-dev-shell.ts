@@ -37,6 +37,7 @@ export type DevSimState = {
 
 export type Options = {
   dashboardActions?: DashboardActionName[]
+  providerAccounts?: ("read" | "switch")[]
   pluginId: string
   actionId: string
   hasDatabase: boolean
@@ -85,6 +86,7 @@ export function defaultSimState(opts: {
 function host(cfg: {
   dashboardActions: DashboardActionName[]
   dashboardMethods: string[]
+  providerAccounts: ("read" | "switch")[]
   pluginId: string
   actionId: string
   hasDatabase: boolean
@@ -501,6 +503,75 @@ function host(cfg: {
         }
         return { ok: true as const, value: { status: "completed" } }
       }
+      case "ob-accounts-request": {
+        const req = message.request as Record<string, unknown> | undefined
+        if (!req || typeof req !== "object")
+          return fail("invalid_request", "Invalid accounts request")
+        if (suspended || authSel?.value !== "owner")
+          return fail("unsupported", "Accounts unavailable")
+        if (req.op === "list") {
+          if (!cfg.providerAccounts.includes("read"))
+            return fail("unsupported", "providerAccounts.read not declared")
+          const mockAccounts = [
+            {
+              accountId: "11111111-1111-4111-8111-111111111111",
+              label: "Work Codex",
+              provider: "codex",
+              active: true,
+              weeklyRemainingPct: 12,
+              shortWindowRemainingPct: 45,
+              resetAt: Date.now() + 36 * 3600_000,
+              weeklyResetAt: Date.now() + 36 * 3600_000,
+              shortWindowResetAt: Date.now() + 2 * 3600_000,
+              status: "warning",
+              observedAt: Date.now() - 60_000,
+              stale: false,
+            },
+            {
+              accountId: "22222222-2222-4222-8222-222222222222",
+              label: "Personal Codex",
+              provider: "codex",
+              active: false,
+              weeklyRemainingPct: 96,
+              shortWindowRemainingPct: 100,
+              resetAt: Date.now() + 6 * 86400_000,
+              weeklyResetAt: Date.now() + 6 * 86400_000,
+              shortWindowResetAt: null,
+              status: "ok",
+              observedAt: Date.now() - 120_000,
+              stale: false,
+            },
+          ]
+          const filtered =
+            typeof req.provider === "string"
+              ? mockAccounts.filter((a) => a.provider === req.provider)
+              : mockAccounts
+          return { ok: true as const, value: { accounts: filtered } }
+        }
+        if (req.op === "switch") {
+          if (!cfg.providerAccounts.includes("switch"))
+            return fail("unsupported", "providerAccounts.switch not declared")
+          const accMode = document.getElementById("accountsMode") as HTMLSelectElement | null
+          if (accMode?.value !== "allow")
+            return {
+              ok: true as const,
+              value: {
+                status: "denied",
+                provider: String(req.provider || ""),
+                accountId: String(req.accountId || ""),
+              },
+            }
+          return {
+            ok: true as const,
+            value: {
+              status: "completed",
+              provider: String(req.provider || ""),
+              accountId: String(req.accountId || ""),
+            },
+          }
+        }
+        return fail("invalid_request", "Unsupported accounts op")
+      }
       case "agent-request":
         if (perm("agent") === "deny")
           return fail("permission_denied", "Agent requests disabled")
@@ -859,7 +930,7 @@ function host(cfg: {
     if (event.source !== frame.contentWindow) return
     const code = result.ok ? undefined : result.error?.code
     reportBridgeEvent("out", type, result.ok, code)
-    if (type === "dashboard-action" && event.ports?.length === 1) {
+    if ((type === "dashboard-action" || type === "ob-accounts-request") && event.ports?.length === 1) {
       event.ports[0].postMessage({source: "open-bot-shell", id, ...result})
       event.ports[0].close()
     } else send(type + (result.ok ? " · OK" : " · Error"), { id, ...result })
@@ -1123,7 +1194,14 @@ export function devShell(options: Options): string {
   const config = JSON.stringify({
     palettes,
     dashboardActions: options.dashboardActions ?? [],
-    dashboardMethods: dashboardCapabilities(options.dashboardActions ?? []),
+    dashboardMethods: [
+      ...dashboardCapabilities(options.dashboardActions ?? []),
+      ...(options.providerAccounts?.includes("read") ? ["accounts.list"] : []),
+      ...(options.providerAccounts?.includes("switch")
+        ? ["accounts.requestSwitch"]
+        : []),
+    ],
+    providerAccounts: options.providerAccounts ?? [],
     pluginId,
     actionId,
     hasDatabase,
@@ -1189,6 +1267,7 @@ body[data-stage="1"] iframe{width:100%;height:100%;border-radius:0}
 <article aria-label="Sandbox preview"><iframe sandbox="allow-scripts allow-forms allow-popups" referrerpolicy="no-referrer" allow="microphone 'src'; camera 'src'; autoplay 'src'; geolocation 'src'; midi 'src'; display-capture 'src'" title="Local plugin preview"></iframe></article>
 <aside aria-label="Simulator tools"><fieldset><legend>Simulated permissions</legend>
 ${options.dashboardActions?.length ? '<label>Dashboard actions<select id="dashboardMode"><option value="deny">Deny</option><option value="allow">Mock receipts only</option></select></label>' : ""}
+${options.providerAccounts?.length ? '<label>Account switch<select id="accountsMode"><option value="deny">Deny</option><option value="allow">Mock switch</option></select></label>' : ""}
 <label>Agent request<select id="agent"><option value="deny">Deny</option><option value="sent">Mock sent</option><option value="queued">Mock queued</option></select></label>
 <label>Storage<select id="storage"><option value="allow">In memory</option><option value="deny">Deny</option></select></label>
 <label>Database<select id="database" ${hasDatabase ? "" : "disabled"}><option value="allow">${hasDatabase ? "Disposable" : "Not declared"}</option><option value="deny">Deny</option></select></label>

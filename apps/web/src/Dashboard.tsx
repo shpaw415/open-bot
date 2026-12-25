@@ -25,7 +25,11 @@ import { AppTileIcon, ChatIcon, FolderIcon } from "./icons"
 import type { PluginTab } from "./plugin-tabs"
 import { CHAT_PATH, HELP_PATH, pluginPath, workspacePath } from "./routes"
 import { DashboardSubscriptionSection } from "./SubscriptionUsage"
-import { useNow, useSubscriptionUsage } from "./subscription-usage"
+import {
+  useNow,
+  useProviderAccounts,
+  useSubscriptionUsage,
+} from "./subscription-usage"
 import { DESKTOP_STATE_TEXT, NAV } from "./texts"
 import "./dashboard.css"
 
@@ -329,7 +333,11 @@ export function Dashboard({
   const quota = useSnapshot(readQuota)
   const projects = useSnapshot(readProjects)
   const subscription = useSubscriptionUsage(true)
-  const subNow = useNow(30_000, subscription.items.length > 0)
+  const providerAccounts = useProviderAccounts(true)
+  const subNow = useNow(
+    30_000,
+    subscription.items.length > 0 || providerAccounts.accounts.length > 0,
+  )
   const [visible, setVisible] = useState(
     () => typeof document === "undefined" || !document.hidden,
   )
@@ -562,10 +570,20 @@ export function Dashboard({
 
         <DashboardSubscriptionSection
           items={subscription.items}
+          accounts={providerAccounts.accounts}
+          pendingSwitches={providerAccounts.pendingSwitches}
+          switchingId={providerAccounts.switchingId}
+          notice={providerAccounts.notice}
+          switchError={providerAccounts.error}
           threshold={subscription.thresholdPercent}
-          refreshing={subscription.refreshing}
+          refreshing={subscription.refreshing || providerAccounts.refreshing}
           error={subscription.error}
-          onRefresh={subscription.refresh}
+          onRefresh={() => {
+            subscription.refresh()
+          }}
+          onSwitchAccount={(accountId) =>
+            void providerAccounts.switchAccount(accountId, { fr: true })
+          }
           onManage={() => go("/config/providers")}
           now={subNow}
           fr

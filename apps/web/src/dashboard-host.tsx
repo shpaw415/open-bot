@@ -19,7 +19,15 @@ import AccessibleDialog, {
   DialogContent,
   DialogActions,
 } from "./AccessibleDialog"
-import { clientId } from "./api"
+import {
+  activateProviderAccount,
+  clientId,
+  fetchProviderAccounts,
+  mintAccountSwitchApproval,
+  releaseAccountSwitchApproval,
+  type ProviderAccountSummary,
+  type SubscriptionProviderId,
+} from "./api"
 import type {
   DashboardChat,
   DashboardOperation,
@@ -120,17 +128,296 @@ function stale(): never {
   return refuse("stale_context")
 }
 
+export type AccountSwitchReviewJob = {
+  id: string
+  caller: DashboardCaller
+  provider: SubscriptionProviderId
+  accountId: string
+  approvalToken: string
+  currentAccount: ProviderAccountSummary | null
+  targetAccount: ProviderAccountSummary
+  resolve: (receipt: {
+    status:
+      | "completed"
+      | "pending_drain"
+      | "queued_for_boot"
+      | "denied"
+      | "busy"
+      | "unavailable"
+    provider: SubscriptionProviderId
+    accountId: string
+  }) => void
+  expires: number
+  committing?: boolean
+  cleanup?: () => void
+}
+
+const VALID_OAUTH_PROVIDERS = new Set<string>([
+  "openai",
+  "codex",
+  "claude-code",
+  "antigravity",
+])
+const SWITCH_DENY_COOLDOWN_MS = 5_000
+
 // The coordinator belongs to one authenticated shell. Chat and frame identities
 // are object capabilities and are never serialized into history or app messages.
 export class DashboardCoordinator {
   chats = new Set<DashboardChat>()
   jobs = new Set<Job>()
   review?: Job
+  accountReview?: AccountSwitchReviewJob
+  private accountReviewPending = false
   private rates = new Map<string, number[]>()
+  private accountListRates = new Map<string, number[]>()
+  private accountSwitchRates = new Map<string, number[]>()
+  private accountDenyUntil = new Map<string, number>()
   constructor(
     public props: Props,
     private render: (job?: Job) => void,
+    private renderAccountReview?: (job?: AccountSwitchReviewJob) => void,
   ) {}
+
+  private accountsAuthorized(
+    caller: DashboardCaller,
+    scope: "read" | "switch",
+  ) {
+    const p = this.props.plugins.find((p) => p.id === caller.plugin.id)
+    const grants = p?.manifest.permissions?.providerAccounts
+    return (
+      !!p?.enabled &&
+      !!p.frameRevision &&
+      p.frameRevision === caller.plugin.frameRevision &&
+      p.pluginId === caller.plugin.pluginId &&
+      Array.isArray(grants) &&
+      grants.includes(scope) &&
+      !caller.signal?.aborted &&
+      caller.valid() &&
+      !document.hidden &&
+      !this.props.tourActive &&
+      !uiController.snapshot().held
+    )
+  }
+
+  endAccountReview(
+    job: AccountSwitchReviewJob,
+    status: "completed" | "pending_drain" | "queued_for_boot" | "denied" | "busy" | "unavailable",
+  ) {
+    if (this.accountReview !== job) return
+    this.accountReview = undefined
+    job.cleanup?.()
+    this.renderAccountReview?.(undefined)
+    if (!job.committing && job.approvalToken) {
+      void releaseAccountSwitchApproval(job.approvalToken).catch(() => {})
+    }
+    if (status === "denied") {
+      this.accountDenyUntil.set(
+        job.caller.plugin.id,
+        Date.now() + SWITCH_DENY_COOLDOWN_MS,
+      )
+    }
+    job.resolve({
+      status,
+      provider: job.provider,
+      accountId: job.accountId,
+    })
+  }
+
+  async commitAccountReview(job: AccountSwitchReviewJob) {
+    if (this.accountReview !== job || job.committing) return
+    if (
+      !this.accountsAuthorized(job.caller, "switch") ||
+      overlayDepth() !== 1 ||
+      Date.now() >= job.expires
+    ) {
+      this.endAccountReview(job, "unavailable")
+      return
+    }
+    job.committing = true
+    try {
+      const switched = await activateProviderAccount(job.accountId, {
+        approvalToken: job.approvalToken,
+      })
+      this.endAccountReview(job, switched.status)
+    } catch {
+      this.endAccountReview(job, "unavailable")
+    }
+  }
+
+  async requestAccounts(
+    caller: DashboardCaller,
+    raw: unknown,
+  ): Promise<unknown> {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+      refuse("invalid_request")
+    const req = raw as Record<string, unknown>
+    const now = Date.now()
+    if (req.op === "list") {
+      if (
+        Object.keys(req).some((k) => k !== "op" && k !== "provider") ||
+        (req.provider !== undefined &&
+          (typeof req.provider !== "string" ||
+            !VALID_OAUTH_PROVIDERS.has(req.provider)))
+      ) {
+        refuse("invalid_request")
+      }
+      if (!this.accountsAuthorized(caller, "read")) refuse("unavailable")
+      const hits = (this.accountListRates.get(caller.plugin.id) ?? []).filter(
+        (t) => t > now - 60_000,
+      )
+      if (hits.length >= 30) refuse("rate_limited")
+      this.accountListRates.set(caller.plugin.id, [...hits, now])
+      const provider = req.provider as SubscriptionProviderId | undefined
+      const res = await fetchProviderAccounts(provider)
+      // Re-verify caller authorization after async fetch (frame may have hidden/unloaded).
+      if (!this.accountsAuthorized(caller, "read")) refuse("unavailable")
+      const sanitized = res.accounts
+        .filter((a) => a.scope === "personal")
+        .map((a) => ({
+          accountId: a.accountId,
+          label: a.label,
+          provider: a.provider,
+          active: a.active,
+          weeklyRemainingPct: a.weeklyRemainingPct,
+          shortWindowRemainingPct: a.shortWindowRemainingPct,
+          resetAt: a.resetAt,
+          weeklyResetAt: a.weeklyResetAt,
+          shortWindowResetAt: a.shortWindowResetAt,
+          status: a.status,
+          observedAt: a.observedAt,
+          stale: a.stale,
+        }))
+      return { accounts: sanitized }
+    }
+    if (req.op === "switch") {
+      if (
+        Object.keys(req).some(
+          (k) => k !== "op" && k !== "provider" && k !== "accountId",
+        ) ||
+        typeof req.provider !== "string" ||
+        !VALID_OAUTH_PROVIDERS.has(req.provider) ||
+        typeof req.accountId !== "string" ||
+        !req.accountId
+      ) {
+        refuse("invalid_request")
+      }
+      const provider = req.provider as SubscriptionProviderId
+      const accountId = req.accountId
+      if (!this.accountsAuthorized(caller, "switch")) refuse("unavailable")
+      if (
+        this.review ||
+        this.accountReview ||
+        this.accountReviewPending ||
+        overlayDepth() ||
+        uiController.snapshot().busy
+      ) {
+        return { status: "busy", provider, accountId }
+      }
+      if ((this.accountDenyUntil.get(caller.plugin.id) ?? 0) > now) {
+        return { status: "denied", provider, accountId }
+      }
+      const hits = (
+        this.accountSwitchRates.get(caller.plugin.id) ?? []
+      ).filter((t) => t > now - 60_000)
+      if (hits.length >= 10) refuse("rate_limited")
+      this.accountSwitchRates.set(caller.plugin.id, [...hits, now])
+
+      // Synchronously reserve the sole-review slot before any async await so
+      // concurrent ticks from a plugin cannot race past the review guard.
+      this.accountReviewPending = true
+      let mintedToken = ""
+      try {
+        let fetched: ProviderAccountSummary[]
+        try {
+          fetched = (await fetchProviderAccounts(provider)).accounts.filter(
+            (a) => a.scope === "personal",
+          )
+        } catch {
+          return { status: "unavailable", provider, accountId }
+        }
+        if (
+          !this.accountsAuthorized(caller, "switch") ||
+          this.review ||
+          this.accountReview ||
+          overlayDepth() ||
+          uiController.snapshot().busy
+        ) {
+          return { status: "busy", provider, accountId }
+        }
+        const target = fetched.find((a) => a.accountId === accountId)
+        if (!target || target.status === "reauth_required") {
+          // Return generic "unavailable" pre-consent without leaking account details.
+          return { status: "unavailable", provider, accountId }
+        }
+        if (target.active) {
+          return { status: "completed", provider, accountId }
+        }
+        const currentAccount = fetched.find((a) => a.active) ?? null
+        // Pre-mint the single-use approval BEFORE showing the dialog so the
+        // server-side SHA-256 fingerprint binds the exact account state shown
+        // to the user (preventing TOCTOU swaps between display and click).
+        let minted: { token: string; expiresAt: number }
+        try {
+          minted = await mintAccountSwitchApproval({
+            pluginId: caller.plugin.pluginId,
+            installId: caller.plugin.id,
+            revision: caller.plugin.frameRevision ?? "",
+            provider,
+            accountId,
+          })
+          mintedToken = minted.token
+        } catch {
+          return { status: "unavailable", provider, accountId }
+        }
+        if (
+          !this.accountsAuthorized(caller, "switch") ||
+          this.review ||
+          this.accountReview ||
+          overlayDepth() ||
+          uiController.snapshot().busy
+        ) {
+          void releaseAccountSwitchApproval(mintedToken).catch(() => {})
+          mintedToken = ""
+          return { status: "busy", provider, accountId }
+        }
+        const expires = Math.min(Date.now() + 60_000, minted.expiresAt)
+        const tokenForJob = mintedToken
+        mintedToken = ""
+        return await new Promise((resolve) => {
+          const job: AccountSwitchReviewJob = {
+            id: crypto.randomUUID(),
+            caller,
+            provider,
+            accountId,
+            approvalToken: tokenForJob,
+            currentAccount,
+            targetAccount: target,
+            resolve,
+            expires,
+          }
+          const onAbort = () => this.endAccountReview(job, "unavailable")
+          caller.signal?.addEventListener("abort", onAbort, { once: true })
+          const timer = window.setTimeout(
+            () => this.endAccountReview(job, "unavailable"),
+            Math.max(1_000, expires - Date.now()),
+          )
+          job.cleanup = () => {
+            window.clearTimeout(timer)
+            caller.signal?.removeEventListener("abort", onAbort)
+          }
+          this.accountReview = job
+          this.accountReviewPending = false
+          this.renderAccountReview?.(job)
+        })
+      } finally {
+        this.accountReviewPending = false
+        if (mintedToken) {
+          void releaseAccountSwitchApproval(mintedToken).catch(() => {})
+        }
+      }
+    }
+    refuse("invalid_request")
+  }
 
   private authorized(caller: DashboardCaller, action: DashboardActionName) {
     const p = this.props.plugins.find((p) => p.id === caller.plugin.id)
@@ -164,10 +451,20 @@ export class DashboardCoordinator {
       if (!this.allowed(job))
         this.end(job, Date.now() >= job.expires ? "timeout" : "stale_context")
     }
+    if (
+      this.accountReview &&
+      (!this.accountsAuthorized(this.accountReview.caller, "switch") ||
+        Date.now() >= this.accountReview.expires)
+    ) {
+      this.endAccountReview(this.accountReview, "unavailable")
+    }
   }
 
   clear = () => {
     for (const j of this.jobs) this.end(j, "stale_context")
+    if (this.accountReview) {
+      this.endAccountReview(this.accountReview, "unavailable")
+    }
   }
 
   end(job: Job, error?: string) {
@@ -210,7 +507,13 @@ export class DashboardCoordinator {
     // Check the grant before even consulting chat state. A refusal should
     // reveal nothing about available replies or another recording in progress.
     if (!this.authorized(caller, action)) refuse("unavailable")
-    if (this.review || overlayDepth() || uiController.snapshot().busy)
+    if (
+      this.review ||
+      this.accountReview ||
+      this.accountReviewPending ||
+      overlayDepth() ||
+      uiController.snapshot().busy
+    )
       refuse("busy")
     const now = Date.now()
     const rates = (this.rates.get(caller.plugin.id) ?? []).filter(
@@ -370,8 +673,9 @@ export function useDashboardChat(chat: DashboardChat | null) {
 
 export function DashboardHost(props: Props) {
   const [job, render] = useState<Job>()
+  const [accountJob, renderAccount] = useState<AccountSwitchReviewJob>()
   const host = useMemo(
-    () => new DashboardCoordinator(props, render),
+    () => new DashboardCoordinator(props, render, renderAccount),
     [props.identity],
   )
   const list = useMemo(
@@ -386,7 +690,7 @@ export function DashboardHost(props: Props) {
     nativeHost = host
     const stop = uiController.subscribe(host.check)
     const timer = setInterval(() => {
-      if (host.jobs.size) host.check()
+      if (host.jobs.size || host.accountReview) host.check()
     }, 250)
     document.addEventListener("visibilitychange", host.check)
     window.addEventListener("pagehide", host.clear)
@@ -403,7 +707,98 @@ export function DashboardHost(props: Props) {
     <DashboardContext.Provider value={host}>
       <PluginList.Provider value={list}>{props.children}</PluginList.Provider>
       {job && <Review key={job.handle} job={job} host={host} fr={props.fr} />}
+      {accountJob && (
+        <AccountSwitchReview
+          key={accountJob.id}
+          job={accountJob}
+          host={host}
+          fr={props.fr}
+        />
+      )}
     </DashboardContext.Provider>
+  )
+}
+
+function AccountSwitchReview({
+  job,
+  host,
+  fr,
+}: {
+  job: AccountSwitchReviewJob
+  host: DashboardCoordinator
+  fr: boolean
+}) {
+  const [busy, setBusy] = useState(false)
+  const title = fr ? "Changer de compte IA" : "Switch AI account"
+  const cancel = () => {
+    if (!busy) host.endAccountReview(job, "denied")
+  }
+  const pct =
+    job.targetAccount.weeklyRemainingPct !== null
+      ? `${Math.round(job.targetAccount.weeklyRemainingPct)}${fr ? " %" : "%"}`
+      : null
+  return (
+    <AccessibleDialog open uiProtected onClose={cancel} aria-label={title}>
+      <DialogTitle>{title}</DialogTitle>
+      <DialogContent>
+        <p>
+          <strong>
+            <bdi>{job.caller.plugin.name}</bdi> ·{" "}
+            <bdi>{job.caller.plugin.pluginId}</bdi>
+          </strong>
+        </p>
+        <p>
+          {fr
+            ? `Fournisseur : ${job.provider}`
+            : `Provider: ${job.provider}`}
+        </p>
+        {job.currentAccount ? (
+          <p>
+            {fr ? "Compte actif actuel : " : "Current active account: "}
+            <strong>
+              <bdi>{job.currentAccount.label}</bdi>
+            </strong>
+          </p>
+        ) : null}
+        <p>
+          {fr ? "Nouveau compte cible : " : "Target account: "}
+          <strong>
+            <bdi>{job.targetAccount.label}</bdi>
+          </strong>
+          {pct
+            ? fr
+              ? ` (${pct} hebdo restant)`
+              : ` (${pct} weekly remaining)`
+            : ""}
+        </p>
+        <p>
+          {fr
+            ? "Si une discussion est en cours, le changement attendra sa fin. Si l’environnement est en veille, il s’appliquera au prochain démarrage."
+            : "If a chat is currently running, the switch waits for it to finish. If your desktop is sleeping, it applies on the next start."}
+        </p>
+      </DialogContent>
+      <DialogActions>
+        <Button autoFocus disabled={busy} onClick={cancel}>
+          {fr ? "Refuser" : "Cancel"}
+        </Button>
+        <Button
+          variant="contained"
+          disabled={busy}
+          onClick={(e) => {
+            if (
+              !e.nativeEvent.isTrusted ||
+              !soleReview(e.currentTarget) ||
+              busy
+            )
+              return
+            setBusy(true)
+            void host.commitAccountReview(job)
+          }}
+        >
+          {fr ? "Confirmer le changement" : "Switch account"}
+        </Button>
+      </DialogActions>
+    </AccessibleDialog>
   )
 }
 

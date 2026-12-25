@@ -470,6 +470,13 @@
       "when": 1798128238565,
       "tag": "0066_maintenance_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "6",
+      "when": 1798214638565,
+      "tag": "0067_provider_oauth_accounts",
+      "breakpoints": true
     }
   ]
 }

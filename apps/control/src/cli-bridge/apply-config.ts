@@ -28,13 +28,30 @@ try {
 // The control plane refreshes catalogs on running desktops. Login and
 // repair calls still probe immediately, as does boot with a missing cache.
 const boot = process.argv.includes("--boot")
+const providerIdx = process.argv.indexOf("--provider")
+const onlyProvider =
+  providerIdx >= 0 && typeof process.argv[providerIdx + 1] === "string"
+    ? process.argv[providerIdx + 1]
+    : null
 const agy = rememberedCliModels(home)
+const rememberedHarness = rememberedHarnessModels(home)
 const discovered = {
-  ...(boot && agy.antigravity
+  ...(onlyProvider && onlyProvider !== "antigravity"
     ? agy
-    : discoverCliModels({ home, env: process.env })),
-  ...rememberedHarnessModels(home),
-  ...(await discoverHarnessModels({ home, env: process.env, preferCached: boot }).catch(() => ({}))),
+    : boot && agy.antigravity
+      ? agy
+      : discoverCliModels({ home, env: process.env })),
+  ...rememberedHarness,
+  ...(onlyProvider && onlyProvider !== "codex" && onlyProvider !== "muse-code"
+    ? {}
+    : await discoverHarnessModels({
+        home,
+        env: process.env,
+        preferCached: boot,
+        ...(onlyProvider === "codex" || onlyProvider === "muse-code"
+          ? { onlyProvider }
+          : {}),
+      }).catch(() => ({}))),
 }
 const merged = mergeCliProviderConfig(config, discovered)
 if (process.env.OPEN_BOT_LLM_URL && process.env.OPEN_BOT_LLM_TOKEN) {

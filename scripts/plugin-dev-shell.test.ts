@@ -438,3 +438,55 @@ test("simulated dashboard grants support denial, handles and cancellation withou
   expect(replies.at(-1)).toMatchObject({ok:false,error:{code:"stale_context"}})
   expect(requests).toEqual([])
 })
+
+test("simulated providerAccounts advertises grants, lists mock accounts, and defaults switch to deny", async () => {
+  const html = devShell({
+    ...options,
+    providerAccounts: ["read", "switch"],
+  })
+  expect(html).toContain('id="accountsMode"')
+  const { send, replies, el } = simulate(html)
+  await send({ type: "ob-ready" })
+  expect(replies.at(-1)).toMatchObject({
+    capabilities: expect.arrayContaining([
+      "accounts.list",
+      "accounts.requestSwitch",
+    ]),
+  })
+  await send({
+    type: "ob-accounts-request",
+    id: "acc-1",
+    request: { op: "list", provider: "codex" },
+  })
+  const listReply = replies.at(-1) as {
+    ok: boolean
+    value: { accounts: Array<{ accountId: string; provider: string }> }
+  }
+  expect(listReply.ok).toBe(true)
+  expect(listReply.value.accounts.length).toBeGreaterThanOrEqual(1)
+  const targetId = listReply.value.accounts[0]!.accountId
+
+  // Deny mode refuses switch
+  el("accountsMode").value = "deny"
+  await send({
+    type: "ob-accounts-request",
+    id: "acc-2",
+    request: { op: "switch", provider: "codex", accountId: targetId },
+  })
+  expect(replies.at(-1)).toMatchObject({
+    ok: true,
+    value: { status: "denied" },
+  })
+
+  // Allow mode approves switch
+  el("accountsMode").value = "allow"
+  await send({
+    type: "ob-accounts-request",
+    id: "acc-3",
+    request: { op: "switch", provider: "codex", accountId: targetId },
+  })
+  expect(replies.at(-1)).toMatchObject({
+    ok: true,
+    value: { status: "completed" },
+  })
+})

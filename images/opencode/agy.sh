@@ -79,10 +79,14 @@ if [ "${1:-}" = "login" ]; then
   fi
   # The models the account can use go into opencode.json now: OpenCode
   # restarts as soon as this exits and offers them from then on.
-  refresh="${AGY_LOGIN_REFRESH:-/opt/open-bot/cli-bridge/apply-config.ts}"
-  if [ -f "$refresh" ]; then
-    echo "Antigravity: signed in. Loading the models of your plan…"
-    timeout 120 bun "$refresh" >/dev/null 2>&1 || true
+  # Skip when running inside an isolated multi-account staging HOME so
+  # adding/re-authenticating a standby account never touches /home/agent.
+  if [ "${OPEN_BOT_OAUTH_STAGING:-0}" != "1" ]; then
+    refresh="${AGY_LOGIN_REFRESH:-/opt/open-bot/cli-bridge/apply-config.ts}"
+    if [ -f "$refresh" ]; then
+      echo "Antigravity: signed in. Loading the models of your plan…"
+      timeout 120 bun "$refresh" >/dev/null 2>&1 || true
+    fi
   fi
   echo "Antigravity: done. OpenCode is picking up your models; you can close this terminal."
   exit 0

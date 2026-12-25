@@ -139,6 +139,7 @@ import { ComposerPickers } from "./composer-controls"
 import { SubscriptionUsagePill } from "./SubscriptionUsage"
 import {
   activeProviderUsage,
+  useProviderAccounts,
   useSubscriptionUsage,
 } from "./subscription-usage"
 import { useConversationExport } from "./conversation-export"
@@ -2270,7 +2271,26 @@ function Composer({
   const [slashHidden, setSlashHidden] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
   const subUsage = useSubscriptionUsage(true)
+  const providerAccounts = useProviderAccounts(true)
   const activeSubUsage = activeProviderUsage(subUsage.items, model)
+  const activeProviderId = model?.split("/")[0]?.trim() ?? ""
+  const hasTeamOpenAiAccounts =
+    activeProviderId === "openai" &&
+    (activeSubUsage?.scope === "team" ||
+      providerAccounts.accounts.some(
+        (a) => a.provider === "openai" && a.scope === "team",
+      ))
+  const activeProviderScope: "personal" | "team" = hasTeamOpenAiAccounts
+    ? "team"
+    : (activeSubUsage?.scope ?? "personal")
+  const activeProviderAccounts = providerAccounts.accounts.filter(
+    (a) =>
+      a.provider === activeProviderId && a.scope === activeProviderScope,
+  )
+  const activePendingSwitchId =
+    providerAccounts.pendingSwitches[
+      `${activeProviderScope}:${activeProviderId}`
+    ] ?? null
   const [joinOpen, setJoinOpen] = useState(false)
   useBackLayer(joinOpen, () => setJoinOpen(false), { name: "menu" })
   const draftRef = useRef(draft)
@@ -3600,11 +3620,21 @@ function Composer({
                 <>
                   <SubscriptionUsagePill
                     item={activeSubUsage}
+                    accounts={activeProviderAccounts}
+                    pendingSwitchId={activePendingSwitchId}
+                    switchingId={providerAccounts.switchingId}
+                    notice={providerAccounts.notice}
+                    switchError={providerAccounts.error}
                     threshold={subUsage.thresholdPercent}
-                    refreshing={subUsage.refreshing}
+                    refreshing={subUsage.refreshing || providerAccounts.refreshing}
                     error={subUsage.error}
                     disabled={slim}
-                    onRefresh={subUsage.refresh}
+                    onRefresh={() => {
+                      subUsage.refresh()
+                    }}
+                    onSwitchAccount={(accountId) =>
+                      void providerAccounts.switchAccount(accountId, { fr })
+                    }
                     onManage={onManageProviders}
                     fr={fr}
                   />
@@ -3667,12 +3697,22 @@ function Composer({
               <Box className="ob-composer-row ob-composer-row-pickers ob-mobile-model">
                 <SubscriptionUsagePill
                   item={activeSubUsage}
+                  accounts={activeProviderAccounts}
+                  pendingSwitchId={activePendingSwitchId}
+                  switchingId={providerAccounts.switchingId}
+                  notice={providerAccounts.notice}
+                  switchError={providerAccounts.error}
                   threshold={subUsage.thresholdPercent}
-                  refreshing={subUsage.refreshing}
+                  refreshing={subUsage.refreshing || providerAccounts.refreshing}
                   error={subUsage.error}
                   compact
                   disabled={slim}
-                  onRefresh={subUsage.refresh}
+                  onRefresh={() => {
+                    subUsage.refresh()
+                  }}
+                  onSwitchAccount={(accountId) =>
+                    void providerAccounts.switchAccount(accountId, { fr })
+                  }
                   onManage={onManageProviders}
                   fr={fr}
                 />

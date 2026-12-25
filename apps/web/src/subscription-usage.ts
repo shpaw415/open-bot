@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from "react"
 import {
+  type AccountSwitchResult,
+  activateProviderAccount,
+  fetchProviderAccounts,
   fetchSubscriptionUsage,
+  type ProviderAccountsResponse,
+  type ProviderAccountSummary,
+  refreshProviderAccounts,
   refreshSubscriptionUsage,
   type SubscriptionProviderId,
   type SubscriptionUsageResponse,
@@ -456,5 +462,275 @@ export function useSubscriptionUsage(enabled = true) {
     lastStatusAt: snap.lastStatusAt,
     refresh,
     reload,
+  }
+}
+
+// ---- Multi-Account OAuth Profiles Reactive Store ---------------------------
+
+type AccountsStoreState = {
+  data: ProviderAccountsResponse | null
+  loading: boolean
+  refreshing: boolean
+  switchingId: string | null
+  error: string
+  notice: string
+}
+
+let accountsStore: AccountsStoreState = {
+  data: null,
+  loading: false,
+  refreshing: false,
+  switchingId: null,
+  error: "",
+  notice: "",
+}
+let inflightAccountsLoad: Promise<ProviderAccountsResponse | null> | null = null
+let inflightAccountsRefresh: Promise<ProviderAccountsResponse | null> | null =
+  null
+const accountListeners = new Set<() => void>()
+
+function emitAccounts() {
+  for (const listener of [...accountListeners]) {
+    try {
+      listener()
+    } catch {
+      // isolate subscriber errors
+    }
+  }
+}
+
+export function resetProviderAccountsStore() {
+  accountsStore = {
+    data: null,
+    loading: false,
+    refreshing: false,
+    switchingId: null,
+    error: "",
+    notice: "",
+  }
+  inflightAccountsLoad = null
+  inflightAccountsRefresh = null
+  emitAccounts()
+}
+
+export function seedProviderAccountsStore(
+  data: ProviderAccountsResponse | null,
+) {
+  accountsStore = {
+    data,
+    loading: false,
+    refreshing: false,
+    switchingId: null,
+    error: "",
+    notice: "",
+  }
+  emitAccounts()
+}
+
+export function loadProviderAccounts(): Promise<ProviderAccountsResponse | null> {
+  if (inflightAccountsLoad) return inflightAccountsLoad
+  accountsStore = {
+    ...accountsStore,
+    loading: accountsStore.data === null,
+    error: "",
+  }
+  emitAccounts()
+  const req = fetchProviderAccounts()
+    .then((data) => {
+      accountsStore = {
+        ...accountsStore,
+        data,
+        loading: false,
+        error: "",
+      }
+      emitAccounts()
+      return data
+    })
+    .catch((err: unknown) => {
+      accountsStore = {
+        ...accountsStore,
+        loading: false,
+        error: err instanceof Error ? err.message : "failed",
+      }
+      emitAccounts()
+      return null
+    })
+    .finally(() => {
+      if (inflightAccountsLoad === req) inflightAccountsLoad = null
+    })
+  inflightAccountsLoad = req
+  return req
+}
+
+export function triggerProviderAccountsRefresh(): Promise<ProviderAccountsResponse | null> {
+  if (inflightAccountsRefresh) return inflightAccountsRefresh
+  accountsStore = { ...accountsStore, refreshing: true, error: "" }
+  emitAccounts()
+  const req = refreshProviderAccounts()
+    .then((data) => {
+      accountsStore = {
+        ...accountsStore,
+        data,
+        loading: false,
+        refreshing: false,
+        error: "",
+      }
+      emitAccounts()
+      return data
+    })
+    .catch((err: unknown) => {
+      accountsStore = {
+        ...accountsStore,
+        refreshing: false,
+        error: err instanceof Error ? err.message : "failed",
+      }
+      emitAccounts()
+      return null
+    })
+    .finally(() => {
+      if (inflightAccountsRefresh === req) inflightAccountsRefresh = null
+    })
+  inflightAccountsRefresh = req
+  return req
+}
+
+export const PROVIDER_DISPLAY_LABELS: Record<SubscriptionProviderId, string> = {
+  openai: "ChatGPT (OpenAI)",
+  codex: "Codex",
+  "claude-code": "Claude Code",
+  antigravity: "Antigravity",
+}
+
+export function providerDisplayLabel(provider: SubscriptionProviderId): string {
+  return PROVIDER_DISPLAY_LABELS[provider] ?? provider
+}
+
+export function formatAccountSwitchError(err: unknown, fr = true): string {
+  const code =
+    err && typeof err === "object" && "body" in err
+      ? String((err as { body?: { code?: unknown } }).body?.code ?? "")
+      : ""
+  const msg = err instanceof Error ? err.message : ""
+  if (code === "team_broker_active" || msg.includes("team_broker_active") || msg.includes("Team OpenAI broker")) {
+    return fr
+      ? "OpenAI personnel est en pause tant que le courtier OpenAI d’équipe est actif."
+      : "Personal OpenAI is paused while the Team OpenAI broker is active."
+  }
+  if (code === "reauth_required" || msg.includes("reauth_required")) {
+    return fr
+      ? "Ce compte nécessite une reconnexion avant de pouvoir être activé."
+      : "This account requires re-authentication before it can be activated."
+  }
+  if (code === "bridge_unavailable" || msg.includes("bridge_unavailable")) {
+    return fr
+      ? "Le pont CLI est temporairement indisponible ; réessayez dans quelques secondes."
+      : "CLI bridge is temporarily unavailable; try switching again shortly."
+  }
+  if (msg) return msg
+  return fr
+    ? "Impossible de changer de compte pour le moment."
+    : "Could not switch account right now."
+}
+
+export async function switchProviderAccountNow(
+  accountId: string,
+  opts?: { force?: boolean; fr?: boolean },
+): Promise<AccountSwitchResult | null> {
+  const fr = opts?.fr ?? true
+  accountsStore = {
+    ...accountsStore,
+    switchingId: accountId,
+    error: "",
+    notice: "",
+  }
+  emitAccounts()
+  try {
+    const result = await activateProviderAccount(accountId, {
+      force: opts?.force,
+    })
+    const notice =
+      result.status === "queued_for_boot"
+        ? fr
+          ? "Compte changé — actif au prochain démarrage de l’environnement."
+          : "Switched — applies next time your desktop starts."
+        : result.status === "pending_drain"
+          ? fr
+            ? "En file d’attente — changement dès la fin des discussions en cours."
+            : "Queued — switching once active chats finish."
+          : ""
+    accountsStore = {
+      ...accountsStore,
+      switchingId: null,
+      error: "",
+      notice,
+    }
+    emitAccounts()
+    void loadProviderAccounts()
+    void loadSubscriptionUsage()
+    return result
+  } catch (err: unknown) {
+    accountsStore = {
+      ...accountsStore,
+      switchingId: null,
+      error: formatAccountSwitchError(err, fr),
+    }
+    emitAccounts()
+    return null
+  }
+}
+
+export function useProviderAccounts(enabled = true) {
+  const [snap, setSnap] = useState<AccountsStoreState>(() => accountsStore)
+  const { subscribe } = useEventStream(enabled)
+
+  useEffect(() => {
+    const onChange = () => setSnap(accountsStore)
+    accountListeners.add(onChange)
+    onChange()
+    if (enabled) void loadProviderAccounts()
+    return () => {
+      accountListeners.delete(onChange)
+    }
+  }, [enabled])
+
+  useEffect(() => {
+    if (!enabled) return
+    return subscribe((event) => {
+      if (
+        event.type === "provider.accounts.changed" ||
+        event.type === "subscription.usage.changed"
+      ) {
+        void loadProviderAccounts()
+      }
+    })
+  }, [enabled, subscribe])
+
+  const refresh = useCallback(() => {
+    void triggerProviderAccountsRefresh()
+  }, [])
+
+  const reload = useCallback(() => {
+    void loadProviderAccounts()
+  }, [])
+
+  const switchAccount = useCallback(
+    (accountId: string, opts?: { force?: boolean; fr?: boolean }) =>
+      switchProviderAccountNow(accountId, opts),
+    [],
+  )
+
+  return {
+    accounts: (snap.data?.accounts ?? []) as ProviderAccountSummary[],
+    pendingSwitches: snap.data?.pendingSwitches ?? {},
+    thresholdPercent: snap.data?.thresholdPercent ?? DEFAULT_ALERT_THRESHOLD,
+    refreshedAt: snap.data?.refreshedAt ?? null,
+    loading: snap.loading,
+    refreshing: snap.refreshing,
+    switchingId: snap.switchingId,
+    error: snap.error,
+    notice: snap.notice,
+    refresh,
+    reload,
+    switchAccount,
   }
 }

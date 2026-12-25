@@ -152,6 +152,7 @@ type MarketDetailResponse = {
     permissions?: {
       voice?: boolean
       dashboardActions?: string[]
+      providerAccounts?: ("read" | "switch")[]
       uiControl?: false | "read" | "act"
       messages?: { read?: boolean }
       notifications?: boolean
@@ -1450,6 +1451,18 @@ export function summarizeCapabilities(
     if (actions.some(a => ["chat.dictate", "chat.readMessage", "chat.autoRead"].includes(a)))
       caps.push(fr ? "Le fournisseur vocal reçoit les enregistrements ou les réponses. Des frais peuvent s’appliquer."
         : "The speech provider receives recordings or reply text. Charges may apply.")
+  }
+  const providerAccounts = manifest.permissions?.providerAccounts
+  if (Array.isArray(providerAccounts) && providerAccounts.length) {
+    caps.push(
+      providerAccounts.includes("switch")
+        ? fr
+          ? "Quotas des comptes IA (sans jetons ni courriels) et demande de changement confirmée"
+          : "AI account quota percentages (no tokens or emails) and confirmed account switching"
+        : fr
+          ? "Lecture des quotas des comptes IA (sans jetons ni courriels)"
+          : "Read AI account quota percentages (no tokens or emails)",
+    )
   }
   if (manifest.permissions?.voice) caps.push(labels.voice)
   if (manifest.permissions?.uiControl) caps.push(labels.uiControl)

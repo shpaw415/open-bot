@@ -71,7 +71,7 @@ const valid = {
 
 describe("plugin manifest", () => {
   test("API minimum is optional and preserves supported versions", () => {
-    expect(PLUGIN_API_VERSION).toBe("1.7.0")
+    expect(PLUGIN_API_VERSION).toBe("1.8.0")
     expect(compareApiVersion("1.10.0", "1.2.0")).toBe(1)
     expect(compareApiVersion("1.1.0", "1.1.0")).toBe(0)
     expect(compareApiVersion("1.0.9", "1.1.0")).toBe(-1)
@@ -103,7 +103,7 @@ describe("plugin manifest", () => {
   })
 
   test("unsupported API minimum or maximum names the required and available versions", () => {
-    for (const minApiVersion of ["1.7.1", "1.10.0", "2.0.0"]) {
+    for (const minApiVersion of ["1.8.1", "1.10.0", "2.0.0"]) {
       const result = validatePluginManifest({ ...valid, compatibility: { minApiVersion } })
       expect(result.ok).toBe(false)
       if (result.ok) continue
@@ -2034,5 +2034,83 @@ describe("a polled page tab needs the page server", () => {
     if (!tooMany.ok) {
       expect(tooMany.issues.some((i) => i.path === "files" && i.message.includes("128"))).toBe(true)
     }
+  })
+
+  test("permissions.providerAccounts enforces minApiVersion 1.8.0, read-with-switch, app tab, pageServer, and upgrade consent", () => {
+    const baseApp = {
+      ...valid,
+      compatibility: { minApiVersion: "1.8.0" },
+      files: [{ name: "server.ts", source: "server.ts", exec: false }],
+      dashboard: {
+        pages: { entry: "server.ts" },
+        tabs: [{ id: "main", title: "Main", kind: "app", path: "/app" }],
+      },
+    }
+    expect(
+      validatePluginManifest({
+        ...baseApp,
+        permissions: { providerAccounts: ["read"] },
+      }).ok,
+    ).toBe(true)
+    expect(
+      validatePluginManifest({
+        ...baseApp,
+        permissions: { providerAccounts: ["read", "switch"] },
+      }).ok,
+    ).toBe(true)
+    // switch without read rejected
+    expect(
+      validatePluginManifest({
+        ...baseApp,
+        permissions: { providerAccounts: ["switch"] },
+      }).ok,
+    ).toBe(false)
+    // pre-1.8.0 rejected
+    expect(
+      validatePluginManifest({
+        ...baseApp,
+        compatibility: { minApiVersion: "1.7.0" },
+        permissions: { providerAccounts: ["read"] },
+      }).ok,
+    ).toBe(false)
+    // without dashboard.pages rejected
+    expect(
+      validatePluginManifest({
+        ...valid,
+        compatibility: { minApiVersion: "1.8.0" },
+        permissions: { providerAccounts: ["read"] },
+      }).ok,
+    ).toBe(false)
+    // switch without an app tab rejected
+    expect(
+      validatePluginManifest({
+        ...valid,
+        compatibility: { minApiVersion: "1.8.0" },
+        files: [{ name: "server.ts", source: "server.ts", exec: false }],
+        dashboard: {
+          pages: { entry: "server.ts" },
+          tabs: [{ id: "main", title: "Main", kind: "page", dataUrl: "/data" }],
+        },
+        permissions: { providerAccounts: ["read", "switch"] },
+      }).ok,
+    ).toBe(false)
+    // consent escalation
+    const mNone = validatePluginManifest(baseApp)
+    const mRead = validatePluginManifest({
+      ...baseApp,
+      permissions: { providerAccounts: ["read"] },
+    })
+    const mSwitch = validatePluginManifest({
+      ...baseApp,
+      permissions: { providerAccounts: ["read", "switch"] },
+    })
+    expect(mNone.ok && mRead.ok && mSwitch.ok).toBe(true)
+    if (!mNone.ok || !mRead.ok || !mSwitch.ok) return
+    expect(needsMessageConsent(mNone.manifest, mRead.manifest)).toBe(true)
+    expect(needsMessageConsent(mRead.manifest, mSwitch.manifest)).toBe(true)
+    expect(needsMessageConsent(mSwitch.manifest, mRead.manifest)).toBe(false)
+    expect(pluginPermissionSummary(mSwitch.manifest).join(" ")).toContain(
+      "switch",
+    )
   })
 })

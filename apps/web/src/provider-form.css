@@ -698,3 +698,87 @@
     transition: none;
   }
 }
+
+/* Multi-account OAuth profiles list & switcher */
+.ob-oauth-accounts-box {
+  flex: 1 0 100%;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ob-border-subtle, rgba(128, 128, 128, 0.2));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ob-oauth-accounts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ob-oauth-accounts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ob-oauth-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ob-border-subtle, rgba(128, 128, 128, 0.22));
+  background: var(--ob-surface-subtle, rgba(128, 128, 128, 0.04));
+}
+
+.ob-oauth-account-row.is-active {
+  border-color: var(--ob-accent, #2563eb);
+}
+
+.ob-oauth-account-main {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ob-oauth-account-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ob-oauth-account-hint {
+  font-size: 0.78rem;
+  opacity: 0.72;
+  overflow-wrap: anywhere;
+}
+
+.ob-oauth-account-metrics {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  opacity: 0.9;
+}
+
+.ob-oauth-account-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ob-oauth-rename-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

@@ -39,8 +39,12 @@ export function useDashboardFrame(
   const live = useRef({ peer, allowed, plugin, windowId })
   live.current = { peer, allowed, plugin, windowId }
   const grants = plugin?.manifest.permissions?.dashboardActions
+  const accountGrants = plugin?.manifest.permissions?.providerAccounts
   const ready =
-    !!host && !!plugin && !!grants?.length && host.props.identity === identity
+    !!host &&
+    !!plugin &&
+    (!!grants?.length || !!accountGrants?.length) &&
+    host.props.identity === identity
   useLayoutEffect(() => {
     const element = frame.current
     if (!ready || !element || !src || !host || !plugin) return
@@ -60,7 +64,8 @@ export function useDashboardFrame(
       if (
         event.origin !== expected ||
         data?.source !== "open-bot-frame" ||
-        data.type !== "dashboard-action" ||
+        (data.type !== "dashboard-action" &&
+          data.type !== "ob-accounts-request") ||
         !event.source ||
         event.source !== element.contentWindow
       )
@@ -93,6 +98,46 @@ export function useDashboardFrame(
       }
       const deny = (code: string) =>
         reply({ ok: false, error: { code, message: code } })
+      const available = () =>
+        valid() &&
+        live.current.allowed &&
+        (!live.current.peer || live.current.peer.shown())
+
+      if (data.type === "ob-accounts-request") {
+        if (
+          data.frame !== grant ||
+          event.ports.length !== (handle ? 0 : 1) ||
+          Object.keys(data).some(
+            (k) => !["source", "type", "id", "request", "frame"].includes(k),
+          )
+        )
+          return deny("invalid_request")
+        if (seen.has(id) || seen.size >= 4096) return deny("invalid_request")
+        seen.add(id)
+        if (
+          !available() ||
+          (live.current.peer && !live.current.peer.active())
+        )
+          return deny("unavailable")
+        void host
+          .requestAccounts(
+            {
+              plugin,
+              owner: current,
+              signal: current.signal,
+              valid: available,
+              windowId: live.current.windowId,
+            },
+            data.request,
+          )
+          .then(
+            (value) => reply({ ok: true, value }),
+            (e) =>
+              deny(safeErrors.has(e?.message) ? e.message : "unavailable"),
+          )
+        return
+      }
+
       const request = parseDashboardRequest(data.request)
       if (
         data.frame !== grant ||
@@ -107,10 +152,6 @@ export function useDashboardFrame(
       if (seen.has(id) || (!stopping && seen.size >= 4096))
         return deny("invalid_request")
       if (!stopping) seen.add(id)
-      const available = () =>
-        valid() &&
-        live.current.allowed &&
-        (!live.current.peer || live.current.peer.shown())
       if (
         !stopping &&
         (!available() || (live.current.peer && !live.current.peer.active()))
@@ -148,5 +189,10 @@ export function useDashboardFrame(
     tab.installId,
     identity,
   ])
-  return ready && allowed ? dashboardCapabilities(grants!) : []
+  if (!ready || !allowed) return []
+  return [
+    ...(grants?.length ? dashboardCapabilities(grants) : []),
+    ...(accountGrants?.includes("read") ? ["accounts.list"] : []),
+    ...(accountGrants?.includes("switch") ? ["accounts.requestSwitch"] : []),
+  ]
 }

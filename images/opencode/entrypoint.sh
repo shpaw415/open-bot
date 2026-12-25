@@ -6,7 +6,7 @@ mkdir -p /home/agent/workspace /home/agent/plugins-create /home/agent/.config/op
 # sit on the writable layer) while none of their processes do. A claim left
 # by the previous boot refused the display's next real owner on every ensure
 # (#289); no Xvfb survives the restart, so every one of them is stale.
-rm -rf /run/open-bot/screens
+rm -rf /run/open-bot/screens /tmp/ob-oauth-login-*
 rm -f /tmp/.X11-unix/X[0-9]* /tmp/.X11-unix/.X[0-9]*-lock
 if [ -d /opt/image-usr-local ]; then
   mkdir -p /usr/local

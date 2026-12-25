@@ -1167,6 +1167,16 @@ export function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
         : ". The requesting app gets status only."),
     })
   }
+  if (permissions?.providerAccounts?.length) {
+    const canSwitch = permissions.providerAccounts.includes("switch")
+    rows.push({
+      icon: icons.plug,
+      label: "AI account quotas" + (canSwitch ? " & switching" : ""),
+      detail: canSwitch
+        ? "Reads sanitized weekly/5-hour quota percentages (no tokens or emails) and can request switching your active personal AI account after your confirmation."
+        : "Reads sanitized weekly/5-hour quota percentages and reset times for your personal AI accounts (no tokens or emails).",
+    })
+  }
   if (permissions?.ai?.length)
     rows.push({icon:icons.plug,label:"AI model access",detail:permissions.ai.join(", ") + ". Requires a separate grant per model. Usage may incur charges."})
   for (const provider of manifest.providers ?? []) {

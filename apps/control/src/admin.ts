@@ -40,6 +40,7 @@ import { deleteUserPluginDatabases } from "./plugin-db"
 import { deleteUserPushSubscriptions } from "./web-push"
 import { revokeUserPluginPageAccess } from "./plugin-pages"
 import { protectedVault } from "./protected-vault"
+import { cancelPendingSwitchesForUser } from "./provider-accounts/service"
 import { destroyUserSandboxes } from "./sandbox"
 import { secretRequests } from "./secret-requests"
 import { DISK_CAP_KEY, desktopDiskMaxGb, MAX_DISK_CAP_GB } from "./stats"
@@ -958,6 +959,7 @@ export async function handleAdmin(
     if (error) return json({ error }, 400)
     db.setDisabled(target.id, true)
     db.deleteUserSessions(target.id)
+    cancelPendingSwitchesForUser(target.id)
     revokeUserPluginPageAccess(target.id)
     revokeUiControlUser(target.id)
     hub?.forget(target.id)
@@ -1012,6 +1014,7 @@ export async function handleAdmin(
     revokeUiControlUser(target.id)
     hub?.forget(target.id)
     secretRequests.clear(target.id)
+    cancelPendingSwitchesForUser(target.id)
     protectedVault.clear(target.id)
     db.deleteUser(target.id)
     return json({ ok: true })

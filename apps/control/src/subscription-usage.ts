@@ -20,9 +20,19 @@ import type { EventHub } from "./events"
 import { backgroundInventory, monitorInterval } from "./maintenance"
 import {
   getFreshOpenAiAccess,
+  hasDirectTeamOpenAiKey,
   openaiOauthBrokerActive,
   teamOpenAiGrant,
 } from "./openai-oauth-broker"
+import {
+  accountSummaryToSnapshot,
+  configureProviderAccountAlertHook,
+  recordPassiveAccountSnapshot,
+  refreshAccountsQuota,
+  toProviderAccountSummary,
+} from "./provider-accounts/service"
+import { TEAM_OWNER_USER_ID } from "./provider-accounts/types"
+import { teamMode } from "./team"
 
 export const LOW_REMAINING_THRESHOLD = 5
 export const RECOVERY_REMAINING_THRESHOLD = 10
@@ -128,6 +138,18 @@ function usageSnapshot(
   const fiveHour = usageWindow(raw.fiveHour)
   const weekly = usageWindow(raw.weekly)
   if (!fiveHour && !weekly) return null
+  const accountId =
+    typeof raw.accountId === "string" &&
+    raw.accountId.length > 0 &&
+    raw.accountId.length <= 128
+      ? raw.accountId
+      : undefined
+  const accountRevision =
+    typeof raw.accountRevision === "string" &&
+    raw.accountRevision.length > 0 &&
+    raw.accountRevision.length <= 128
+      ? raw.accountRevision
+      : undefined
   return {
     provider,
     scope,
@@ -140,6 +162,8 @@ function usageSnapshot(
       typeof raw.planType === "string" && /^[\w .+-]{1,64}$/.test(raw.planType)
         ? raw.planType
         : null,
+    ...(accountId ? { accountId } : {}),
+    ...(accountRevision ? { accountRevision } : {}),
   }
 }
 
@@ -216,7 +240,7 @@ export function evaluateWindowAlerts(
 
   for (const [windowId, win] of pairs) {
     if (!win) continue
-    const key = `${snapshot.scope}:${snapshot.provider}:${windowId}`
+    const key = `${snapshot.scope}:${snapshot.provider}:${snapshot.accountId ?? "default"}:${windowId}`
     const existing = nextLatches[key]
     const fallbackExpiryMs =
       windowId === "five_hour" ? 5 * 3_600_000 : 7 * 86_400_000
@@ -306,6 +330,31 @@ export function recordPersonalSubscriptionSnapshots(
   for (const raw of snapshots) {
     const normalized = usageSnapshot(raw, "personal", now)
     if (!normalized) continue
+    // Snapshots attributed to a managed multi-account profile route strictly
+    // to that account row (never polluting another profile or legacy state).
+    if (normalized.accountId) {
+      const updated = recordPassiveAccountSnapshot(
+        db,
+        {
+          userId,
+          scope: "personal",
+          accountId: normalized.accountId,
+          accountRevision: normalized.accountRevision,
+          snapshot: normalized,
+        },
+        hub,
+        now,
+      )
+      if (updated && updated.active) {
+        const evaluated = evaluateWindowAlerts(normalized, latches, now)
+        if (evaluated.changed) {
+          latches = evaluated.nextLatches
+          latchesChanged = true
+        }
+        fired.push(...evaluated.notices)
+      }
+      continue
+    }
     const prev = stored[normalized.provider]
     const merged = mergeSnapshot(prev, normalized)
     if (merged === prev) continue
@@ -367,10 +416,63 @@ export function recordTeamSubscriptionSnapshot(
   const recipients = db.enabledUserIds()
   if (changed) emitUsageChanged(hub, recipients)
   for (const notice of evaluated.notices) {
-    emitNoticeToUsers(hub, recipients, notice)
+    // Never leak admin-chosen team account labels to non-admins.
+    const safeNotice: SubscriptionAlertNotice = {
+      ...notice,
+      label: SUBSCRIPTION_PROVIDER_LABELS[notice.provider],
+    }
+    emitNoticeToUsers(hub, recipients, safeNotice)
   }
   return evaluated.notices
 }
+
+export function evaluateActiveAccountAlert(
+  db: Db,
+  row: {
+    id: string
+    userId: string
+    scope: "personal" | "team"
+    provider: SubscriptionProviderId
+    label: string
+    active: boolean
+  },
+  snapshot: SubscriptionUsageSnapshot,
+  hub?: EventHub,
+  now = Date.now(),
+): SubscriptionAlertNotice[] {
+  if (!row.active) return []
+  const latchKey =
+    row.scope === "team" ? TEAM_LATCH_KEY : userLatchKey(row.userId)
+  const latches = readJsonSetting<StoredLatches>(db, latchKey, {})
+  const normalized: SubscriptionUsageSnapshot = {
+    ...snapshot,
+    scope: row.scope,
+    accountId: row.id,
+    label:
+      row.scope === "team"
+        ? SUBSCRIPTION_PROVIDER_LABELS[row.provider]
+        : snapshot.label || SUBSCRIPTION_PROVIDER_LABELS[row.provider],
+  }
+  const evaluated = evaluateWindowAlerts(normalized, latches, now)
+  if (evaluated.changed) {
+    writeJsonSetting(db, latchKey, evaluated.nextLatches)
+  }
+  if (evaluated.notices.length === 0) return []
+  const recipients =
+    row.scope === "team" ? db.enabledUserIds() : [row.userId]
+  for (const notice of evaluated.notices) {
+    const safeNotice: SubscriptionAlertNotice =
+      row.scope === "team"
+        ? { ...notice, label: SUBSCRIPTION_PROVIDER_LABELS[notice.provider] }
+        : notice
+    emitNoticeToUsers(hub, recipients, safeNotice)
+  }
+  return evaluated.notices
+}
+
+configureProviderAccountAlertHook((db, row, snapshot, hub, now) => {
+  evaluateActiveAccountAlert(db, row, snapshot, hub, now)
+})
 
 /**
  * Passive capture hook called by `handleOpenAiBroker` on every upstream
@@ -381,12 +483,51 @@ export function captureTeamOpenAiRateLimitHeaders(
   headers: Headers,
   hub?: EventHub,
   now = Date.now(),
+  meta?: { accountId?: string; revision?: string },
 ): SubscriptionUsageSnapshot | null {
   const parsed = parseCodexRateLimitHeaders(headers, now, {
     provider: "openai",
     scope: "team",
   })
   if (!parsed) return null
+  if (meta?.accountId) {
+    const updated = recordPassiveAccountSnapshot(
+      db,
+      {
+        userId: TEAM_OWNER_USER_ID,
+        scope: "team",
+        accountId: meta.accountId,
+        accountRevision: meta.revision,
+        snapshot: {
+          ...parsed,
+          accountId: meta.accountId,
+          accountRevision: meta.revision,
+        },
+      },
+      hub,
+      now,
+    )
+    // Only evaluate team-wide alerts if this account is still the active Team
+    // OpenAI account, using the per-account latch key (never falling through
+    // to legacy TEAM_STATE_KEY / "default" latch).
+    if (updated && updated.active) {
+      evaluateActiveAccountAlert(
+        db,
+        {
+          id: updated.id,
+          userId: updated.userId,
+          scope: "team",
+          provider: "openai",
+          label: updated.label,
+          active: true,
+        },
+        parsed,
+        hub,
+        now,
+      )
+    }
+    return parsed
+  }
   recordTeamSubscriptionSnapshot(db, parsed, hub, now)
   return parsed
 }
@@ -549,7 +690,32 @@ export async function refreshSubscriptionUsage(
   const running = (await phaseFn(userId).catch(() => "sleeping")) === "running"
 
   const tasks: Promise<unknown>[] = []
-  if (openaiOauthBrokerActive(db)) {
+  const user = db.userById(userId)
+  const isAdmin = user?.role === "admin"
+  const hasManagedTeamOpenAi = Boolean(
+    db.getActiveProviderOauthAccount(TEAM_OWNER_USER_ID, "team", "openai"),
+  )
+  // Refresh all active + standby control-plane-managed accounts (never wakes desktop).
+  // When Team OpenAI is managed in provider_oauth_accounts, poll it here (active
+  // only for non-admins, all team accounts for admins) and skip the redundant
+  // legacy refreshTeamOpenAiUsage call.
+  tasks.push(
+    refreshAccountsQuota(
+      db,
+      {
+        userId,
+        includeTeam: isAdmin,
+        includeActiveTeam: !isAdmin && hasManagedTeamOpenAi,
+        force: true,
+      },
+      hub,
+      {
+        fetchImpl: options.fetchImpl,
+        now: () => now,
+      },
+    ).catch(() => {}),
+  )
+  if (openaiOauthBrokerActive(db) && !hasManagedTeamOpenAi) {
     tasks.push(
       refreshTeamOpenAiUsage(db, hub, {
         force: true,
@@ -572,6 +738,20 @@ export function readTeamSubscriptionUsage(
   db: Db,
   now = Date.now(),
 ): SubscriptionUsageSnapshot[] {
+  if (teamMode(db) === "team" && !hasDirectTeamOpenAiKey(db)) {
+    const activeTeamRow = db.getActiveProviderOauthAccount(
+      TEAM_OWNER_USER_ID,
+      "team",
+      "openai",
+    )
+    if (activeTeamRow) {
+      const snap = accountSummaryToSnapshot(
+        toProviderAccountSummary(activeTeamRow, now),
+        false,
+      )
+      if (snap) return [snap]
+    }
+  }
   if (!openaiOauthBrokerActive(db)) return []
   const stored = readSnapshots(db, TEAM_STATE_KEY, "team", now)
   return Object.values(stored)
@@ -585,8 +765,68 @@ function buildUsageResponse(
   desktopRunning: boolean,
   now: number,
 ): SubscriptionUsageResponse {
-  const items = readTeamSubscriptionUsage(db, now)
-  const sharedOpenAi = items.some((item) => item.provider === "openai")
+  const items: SubscriptionUsageSnapshot[] = []
+  const seen = new Set<string>()
+  const isAdmin = db.userById(userId)?.role === "admin"
+
+  let teamOpenAiActive = false
+  if (teamMode(db) === "team" && !hasDirectTeamOpenAiKey(db)) {
+    const activeTeamRow = db.getActiveProviderOauthAccount(
+      TEAM_OWNER_USER_ID,
+      "team",
+      "openai",
+    )
+    const brokerActive = openaiOauthBrokerActive(db)
+    teamOpenAiActive = Boolean(activeTeamRow) || brokerActive
+    const activeTeamSnap = activeTeamRow
+      ? accountSummaryToSnapshot(
+          toProviderAccountSummary(activeTeamRow, now),
+          !isAdmin,
+        )
+      : null
+    if (activeTeamSnap) {
+      items.push(activeTeamSnap)
+      seen.add("team:openai")
+    } else if (brokerActive) {
+      const teamStored = readSnapshots(db, TEAM_STATE_KEY, "team", now)
+      for (const entry of Object.values(teamStored)) {
+        if (!entry) continue
+        const enriched = applyStaleness(entry, true, now)
+        items.push({
+          ...enriched,
+          label: SUBSCRIPTION_PROVIDER_LABELS[enriched.provider],
+          ...(isAdmin ? {} : { accountId: undefined, accountLabel: undefined }),
+        })
+        seen.add(`team:${entry.provider}`)
+      }
+    }
+  }
+
+  // Control-plane-polled active personal multi-account profiles: staleness
+  // derives purely from `now - observedAt > STALE_AFTER_MS` (not `!desktopRunning`).
+  const personalAccountRows = db.listProviderOauthAccounts(userId, {
+    scope: "personal",
+  })
+  const managedPersonalProviders = new Set<string>()
+  for (const row of personalAccountRows) {
+    managedPersonalProviders.add(row.provider)
+    if (!row.active) continue
+    if (
+      row.provider === "openai" &&
+      (teamOpenAiActive || seen.has("team:openai"))
+    ) {
+      continue
+    }
+    const snap = accountSummaryToSnapshot(
+      toProviderAccountSummary(row, now),
+      false,
+    )
+    if (snap) {
+      items.push(snap)
+      seen.add(`personal:${row.provider}`)
+    }
+  }
+
   const personalStored = readSnapshots(
     db,
     userStateKey(userId),
@@ -595,9 +835,18 @@ function buildUsageResponse(
   )
   for (const entry of Object.values(personalStored)) {
     if (!entry) continue
-    // In team broker mode, avoid duplicating team OpenAI OAuth with a stale
-    // personal OpenAI OAuth entry.
-    if (entry.provider === "openai" && sharedOpenAi) continue
+    if (
+      entry.provider === "openai" &&
+      (teamOpenAiActive || seen.has("team:openai"))
+    ) {
+      continue
+    }
+    if (
+      seen.has(`personal:${entry.provider}`) ||
+      managedPersonalProviders.has(entry.provider)
+    ) {
+      continue
+    }
     items.push(applyStaleness(entry, desktopRunning, now))
   }
 
@@ -632,8 +881,15 @@ export function startSubscriptionUsageMonitor(
   const desktopLastActivePoll = new Map<string, number>()
   return monitorInterval(async () => {
     const now = Date.now()
-    // 1. Poll shared Team OpenAI OAuth broker if active and stale.
-    if (openaiOauthBrokerActive(db)) {
+    // 1. Poll all due active + standby multi-account profiles (personal +
+    // team in team mode) without ever waking a sleeping desktop.
+    await refreshAccountsQuota(db, { force: false }, hub).catch(() => {})
+    // 2. Poll legacy shared Team OpenAI OAuth broker only when not managed
+    // in provider_oauth_accounts.
+    if (
+      openaiOauthBrokerActive(db) &&
+      !db.getActiveProviderOauthAccount(TEAM_OWNER_USER_ID, "team", "openai")
+    ) {
       const team = readTeamSubscriptionUsage(db, now)
       const newest = team[0]?.observedAt ?? 0
       if (now - newest >= DESKTOP_ACTIVE_POLL_TTL_MS) {

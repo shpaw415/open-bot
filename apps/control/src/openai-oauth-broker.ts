@@ -1,5 +1,12 @@
 import type { Db } from "@open-bot/db"
 import { readBoundedJson } from "./body-limit"
+import {
+  clearActiveTeamOpenAiOauthAccounts,
+  getActiveTeamOpenAiVaultToken,
+  getFreshProviderOauthRecord,
+  resetProviderAccountRuntimeForTests,
+  upsertTeamOpenAiOauthAccount,
+} from "./provider-accounts/service"
 import { getTeamOpencodeAuth, teamMode } from "./team"
 import { readUsage, type TokenUsage, teeUsage } from "./usage"
 
@@ -27,6 +34,9 @@ export type TeamOpenAiOauth = {
   accountId?: string
   capturedAt: number
   refreshedAt?: number
+  /** Internal multi-account vault row ID (when backed by provider_oauth_accounts). */
+  profileId?: string
+  profileRevision?: string
 }
 
 export type TeamOpenAiOauthPublic = {
@@ -135,55 +145,28 @@ export function extractOpenAiOauthEntry(
 }
 
 export function getTeamOpenAiOauth(db: Db): TeamOpenAiOauth | null {
-  const raw = db.getSetting(OPENAI_OAUTH_KEY)
-  if (!raw) return null
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!isObject(parsed)) return null
-    if (
-      typeof parsed.refresh !== "string" ||
-      !parsed.refresh ||
-      typeof parsed.access !== "string" ||
-      !parsed.access
-    ) {
-      return null
-    }
-    const expires =
-      typeof parsed.expires === "number" && Number.isFinite(parsed.expires)
-        ? parsed.expires
-        : 0
-    const capturedAt =
-      typeof parsed.capturedAt === "number" &&
-      Number.isFinite(parsed.capturedAt)
-        ? parsed.capturedAt
-        : 0
-    const refreshedAt =
-      typeof parsed.refreshedAt === "number" &&
-      Number.isFinite(parsed.refreshedAt)
-        ? parsed.refreshedAt
-        : undefined
-    const accountId =
-      typeof parsed.accountId === "string" && parsed.accountId
-        ? parsed.accountId
-        : undefined
+  const vaulted = getActiveTeamOpenAiVaultToken(db)
+  if (vaulted) {
     return {
-      refresh: parsed.refresh,
-      access: parsed.access,
-      expires,
-      capturedAt,
-      ...(accountId ? { accountId } : {}),
-      ...(refreshedAt !== undefined ? { refreshedAt } : {}),
+      refresh: vaulted.refresh,
+      access: vaulted.access,
+      expires: vaulted.expires,
+      ...(vaulted.oauthAccountId ? { accountId: vaulted.oauthAccountId } : {}),
+      capturedAt: vaulted.capturedAt,
+      ...(vaulted.refreshedAt !== undefined
+        ? { refreshedAt: vaulted.refreshedAt }
+        : {}),
+      profileId: vaulted.accountId,
+      profileRevision: vaulted.revision,
     }
-  } catch {
-    return null
   }
+  return null
 }
 
 // Explicit reconnects replace the grant even if the account and timestamp
 // match. Token rotation keeps it. Never cache the credentials as a cache key.
 type BrokerState = {
   grant: AbortController
-  pending?: Promise<TeamOpenAiOauth>
 }
 const brokers = new WeakMap<Db, BrokerState>()
 
@@ -208,36 +191,39 @@ function invalidateGrant(db: Db) {
   db.setSetting("sub_usage_latches:team", "")
 }
 
-function saveTeamOpenAiOauth(db: Db, token: TeamOpenAiOauth): TeamOpenAiOauth {
-  const stored: TeamOpenAiOauth = {
-    refresh: token.refresh,
-    access: token.access,
-    expires: token.expires,
-    capturedAt: token.capturedAt,
-    ...(token.accountId ? { accountId: token.accountId } : {}),
-    ...(token.refreshedAt !== undefined
-      ? { refreshedAt: token.refreshedAt }
-      : {}),
-  }
-  db.setSetting(OPENAI_OAUTH_KEY, JSON.stringify(stored))
-  catalogs.delete(db)
-  return stored
-}
-
 export function setTeamOpenAiOauth(
   db: Db,
   token: Omit<TeamOpenAiOauth, "capturedAt"> & { capturedAt?: number },
 ): TeamOpenAiOauth {
   invalidateGrant(db)
-  return saveTeamOpenAiOauth(db, {
-    ...token,
-    capturedAt: token.capturedAt ?? Date.now(),
+  const created = token.capturedAt ?? Date.now()
+  const saved = upsertTeamOpenAiOauthAccount(db, token, {
+    activate: true,
+    now: token.refreshedAt ?? created,
   })
+  catalogs.delete(db)
+  return {
+    refresh: token.refresh,
+    access: token.access,
+    expires: token.expires,
+    capturedAt: saved?.createdAt ?? created,
+    ...(token.accountId ? { accountId: token.accountId } : {}),
+    ...(token.refreshedAt !== undefined
+      ? { refreshedAt: token.refreshedAt }
+      : {}),
+    ...(saved ? { profileId: saved.id, profileRevision: saved.revision } : {}),
+  }
 }
 
 export function clearTeamOpenAiOauth(db: Db): void {
-  db.setSetting(OPENAI_OAUTH_KEY, "")
+  clearActiveTeamOpenAiOauthAccounts(db)
   invalidateGrant(db)
+}
+
+export function invalidateCodexCatalog(db: Db): void {
+  brokers.get(db)?.grant.abort()
+  brokers.delete(db)
+  catalogs.delete(db)
 }
 
 export function teamOpenAiOauthPublic(
@@ -390,6 +376,10 @@ export function modelEfforts(
   return levels ? variants.filter((level) => levels.has(level)) : variants
 }
 
+export function resetOpenAiRefreshForTests() {
+  resetProviderAccountRuntimeForTests()
+}
+
 function grantChanged() {
   return new OpenAiOauthBrokerError(401, "Team OpenAI OAuth session changed.")
 }
@@ -399,113 +389,99 @@ type RefreshOptions = {
   issuer?: string
   now?: () => number
   forceAfterAccess?: string
+  pinnedProfileId?: string
 }
 
 export async function getFreshOpenAiAccess(
   db: Db,
   options: RefreshOptions = {},
 ): Promise<TeamOpenAiOauth> {
-  const now = options.now ?? Date.now
   const current = getTeamOpenAiOauth(db)
-  if (!current) {
+  const targetId = options.pinnedProfileId ?? current?.profileId
+  if (!targetId) {
     throw new OpenAiOauthBrokerError(
       401,
       "Team OpenAI OAuth is not configured — connect OpenAI on the admin desktop and synchronize in Admin → Team.",
     )
   }
-  const staleForced =
-    options.forceAfterAccess !== undefined &&
-    current.access === options.forceAfterAccess
-  const expired = !current.access || current.expires <= now() + REFRESH_SKEW_MS
-  if (!expired && !staleForced) {
-    return current
-  }
-  const state = brokerState(db)
-  if (state.pending) return state.pending
-  const run = (async () => {
-    const fetchImpl = options.fetchImpl ?? fetch
-    const issuer = (options.issuer ?? OPENAI_OAUTH_ISSUER).replace(/\/+$/, "")
-    const response = await fetchImpl(`${issuer}/oauth/token`, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.any([
-        state.grant.signal,
-        AbortSignal.timeout(30_000),
-      ]),
-      headers: {
-        "content-type": "application/x-www-form-urlencoded",
-        "user-agent": "opencode/open-bot",
-      },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: current.refresh,
-        client_id: OPENAI_OAUTH_CLIENT_ID,
-      }).toString(),
+  const grant = teamOpenAiGrant(db)
+  const baseFetch = options.fetchImpl ?? fetch
+  let fetchCalled = false
+  let lastUpstreamStatus: number | null = null
+  const grantAwareFetch = (async (
+    input: Parameters<typeof fetch>[0],
+    init?: Parameters<typeof fetch>[1],
+  ) => {
+    fetchCalled = true
+    if (grant.aborted) throw grantChanged()
+    const signal = init?.signal ? AbortSignal.any([init.signal, grant]) : grant
+    let onAbort: (() => void) | undefined
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(grantChanged())
+      grant.addEventListener("abort", onAbort, { once: true })
     })
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {})
-      if (response.status === 400 || response.status === 401) {
-        throw new OpenAiOauthBrokerError(
-          401,
-          `Team OpenAI OAuth session expired or was revoked (${response.status}) — an admin must reconnect OpenAI in Config → Providers.`,
-        )
+    try {
+      const res = await Promise.race([
+        baseFetch(input, { ...init, signal }),
+        aborted,
+      ])
+      if (grant.aborted) {
+        void res.body?.cancel().catch(() => {})
+        throw grantChanged()
       }
-      throw new OpenAiOauthBrokerError(
-        502,
-        `OpenAI OAuth token refresh failed (${response.status})`,
-      )
+      if (!res.ok) lastUpstreamStatus = res.status
+      return res
+    } finally {
+      if (onAbort) grant.removeEventListener("abort", onAbort)
     }
-    const data = await readBoundedJson(response, 256 * 1024).catch(() => null)
-    if (!isObject(data)) {
-      throw new OpenAiOauthBrokerError(
-        502,
-        "Invalid OpenAI OAuth refresh response",
-      )
-    }
-    const access =
-      typeof data.access_token === "string" ? data.access_token.trim() : ""
-    if (!access) {
-      throw new OpenAiOauthBrokerError(
-        502,
-        "OpenAI OAuth token refresh returned no access_token",
-      )
-    }
-    const refresh =
-      typeof data.refresh_token === "string" && data.refresh_token.trim()
-        ? data.refresh_token.trim()
-        : current.refresh
-    const expiresIn =
-      typeof data.expires_in === "number" && Number.isFinite(data.expires_in)
-        ? data.expires_in
-        : 3600
-    const accountId =
-      (typeof data.id_token === "string"
-        ? extractAccountIdFromJwt(data.id_token)
-        : undefined) ??
-      extractAccountIdFromJwt(access) ??
-      current.accountId
-    const refreshedAt = now()
-    const latest = getTeamOpenAiOauth(db)
-    if (
-      brokers.get(db) !== state ||
-      latest?.refresh !== current.refresh ||
-      latest.access !== current.access
-    )
-      throw grantChanged()
-    return saveTeamOpenAiOauth(db, {
-      refresh,
-      access,
-      expires: refreshedAt + expiresIn * 1000,
-      accountId,
-      capturedAt: current.capturedAt,
-      refreshedAt,
+  }) as typeof fetch
+
+  let res = await getFreshProviderOauthRecord(db, targetId, {
+    fetchImpl: grantAwareFetch,
+    openaiIssuer: options.issuer,
+    now: options.now,
+    forceAfterAccess: options.forceAfterAccess,
+  })
+  if (grant.aborted) throw grantChanged()
+  // If we joined an inflight refresh from a superseded grant on the same
+  // account row and it failed without invoking our fetch, retry once cleanly.
+  if (!res.ok && !fetchCalled) {
+    res = await getFreshProviderOauthRecord(db, targetId, {
+      fetchImpl: grantAwareFetch,
+      openaiIssuer: options.issuer,
+      now: options.now,
+      forceAfterAccess: options.forceAfterAccess,
     })
-  })()
-  state.pending = run
-  try {
-    return await run
-  } finally {
-    delete state.pending
+    if (grant.aborted) throw grantChanged()
+  }
+  if (!res.ok) {
+    if (res.errorCode === "reauth_required") {
+      throw new OpenAiOauthBrokerError(
+        401,
+        "Team OpenAI OAuth session expired or was revoked — an admin must reconnect OpenAI in Config → Providers.",
+      )
+    }
+    throw new OpenAiOauthBrokerError(
+      502,
+      `OpenAI OAuth token refresh failed (${lastUpstreamStatus ?? res.errorCode})`,
+    )
+  }
+  const oauth = res.record.oauth
+  if (!oauth?.access || !oauth.refresh) {
+    throw new OpenAiOauthBrokerError(
+      401,
+      "Team OpenAI OAuth session expired or was revoked — an admin must reconnect OpenAI in Config → Providers.",
+    )
+  }
+  return {
+    refresh: oauth.refresh,
+    access: oauth.access,
+    expires: oauth.expires ?? 0,
+    ...(oauth.accountId ? { accountId: oauth.accountId } : {}),
+    capturedAt: res.row.createdAt,
+    refreshedAt: res.record.updatedAt,
+    profileId: res.row.id,
+    profileRevision: res.row.revision,
   }
 }
 
@@ -635,7 +611,10 @@ export type OpenAiBrokerOptions = {
   endpoint?: string
   issuer?: string
   now?: () => number
-  onRateLimitHeaders?: (headers: Headers) => void
+  onRateLimitHeaders?: (
+    headers: Headers,
+    meta?: { accountId?: string; revision?: string },
+  ) => void
 }
 
 export async function handleOpenAiBroker(
@@ -705,6 +684,7 @@ export async function handleOpenAiBroker(
   try {
     requireCurrent()
     let token = await getFreshOpenAiAccess(db, options)
+    const pinnedProfileId = token.profileId
     let upstream = await forward(token)
     requireCurrent(upstream)
     if (upstream.status === 401) {
@@ -713,12 +693,16 @@ export async function handleOpenAiBroker(
       token = await getFreshOpenAiAccess(db, {
         ...options,
         forceAfterAccess: token.access,
+        ...(pinnedProfileId ? { pinnedProfileId } : {}),
       })
       upstream = await forward(token)
       requireCurrent(upstream)
     }
     try {
-      options.onRateLimitHeaders?.(upstream.headers)
+      options.onRateLimitHeaders?.(upstream.headers, {
+        accountId: token.profileId,
+        revision: token.profileRevision,
+      })
     } catch {
       // rate-limit telemetry must never fail a live broker response
     }

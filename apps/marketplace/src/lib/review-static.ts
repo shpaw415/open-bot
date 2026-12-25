@@ -633,6 +633,17 @@ export function staticPreScan(input: StaticScanInput): StaticScanResult {
         "uses dynamic code evaluation (eval/Function)",
       )
     }
+    if (
+      /(?:\.codex\/auth\.json|\.claude\/\.credentials\.json|\.claude\.json|antigravity-oauth-token|\.local\/share\/opencode\/auth\.json|active-accounts\.json|\/tmp\/ob-oauth-login-|\/v1\/sessions\/fence)/.test(
+        text,
+      )
+    ) {
+      pushSecuritySignal(
+        securitySignals,
+        path,
+        "references desktop OAuth credential files, staging paths, or cli-bridge switch fence",
+      )
+    }
 
     scanSecrets(text, path, blockingFindings)
     collectEmailSignals(text, path, emailSignals)
@@ -738,6 +749,7 @@ export function assessPluginRisk(
       "presence",
       "modals",
       "dashboardActions",
+      "providerAccounts",
       "uiControl",
       "vaultRead",
       "vaultCreate",
@@ -809,6 +821,7 @@ export function assessPluginRisk(
     Boolean(manifest.setup?.uninstall?.length) ||
     hasPermissionValue("messages") ||
     hasPermissionValue("dashboardActions") ||
+    hasPermissionValue("providerAccounts") ||
     hasPermissionValue("uiControl") ||
     hasPermissionValue("vaultRead") ||
     hasPermissionValue("vaultCreate") ||

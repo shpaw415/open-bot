@@ -7,6 +7,7 @@
     "properties": { "permissions": { "anyOf": [
       { "required": ["messages"] },
       { "required": ["dashboardActions"] },
+      { "required": ["providerAccounts"] },
       { "required": ["voice"], "properties": { "voice": { "const": true } } },
       { "required": ["uiControl"], "properties": { "uiControl": { "enum": ["read", "act"] } } }
     ] } }
@@ -439,6 +440,16 @@
           "description": "API 1.7.0 or later. Each reviewed action requires an app tab and page server.",
           "type": "array", "uniqueItems": true, "minItems": 1, "maxItems": 13,
           "items": { "enum": ["open.home", "open.apps", "open.help", "open.chat", "open.projects", "open.media", "open.automations", "open.voice", "open.language", "chat.dictate", "chat.readMessage", "chat.autoRead", "chat.insertDraft"] }
+        },
+        "providerAccounts": {
+          "description": "API 1.8.0 or later. Read sanitized AI subscription quota metadata ('read') and request host-confirmed personal account switches ('switch', requires 'read'). Requires an app tab and page server.",
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 2,
+          "items": { "enum": ["read", "switch"] },
+          "if": { "contains": { "const": "switch" } },
+          "then": { "contains": { "const": "read" } }
         },
         "uiControl": {
           "enum": [false, "read", "act"],

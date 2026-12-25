@@ -743,6 +743,42 @@ export interface VoiceSession {
   ): Unsubscribe
 }
 
+/** Sanitized AI subscription account quota metadata (never exposes tokens or email). */
+export type PluginProviderAccount = {
+  accountId: string
+  label: string
+  provider: "openai" | "codex" | "claude-code" | "antigravity"
+  active: boolean
+  weeklyRemainingPct: number | null
+  shortWindowRemainingPct: number | null
+  resetAt: number | null
+  weeklyResetAt: number | null
+  shortWindowResetAt: number | null
+  status:
+    | "ok"
+    | "warning"
+    | "critical"
+    | "exhausted"
+    | "reauth_required"
+    | "rate_limited"
+    | "error"
+    | "unknown"
+  observedAt: number | null
+  stale: boolean
+}
+
+export type AccountSwitchReceipt = {
+  status:
+    | "completed"
+    | "pending_drain"
+    | "queued_for_boot"
+    | "denied"
+    | "busy"
+    | "unavailable"
+  provider: "openai" | "codex" | "claude-code" | "antigravity"
+  accountId: string
+}
+
 /** Receipts contain no thread, message, draft or provider data. */
 export type DashboardReceipt = { status: "accepted" | "completed"; handle?: string }
 export type NavigationRequest = { target?: "beside" | "current" } & (
@@ -751,6 +787,16 @@ export type NavigationRequest = { target?: "beside" | "current" } & (
 )
 
 export interface OpenBot {
+  /** Host-controlled multi-account quota reads and user-confirmed switches (API 1.8.0). */
+  accounts?: {
+    list(options?: {
+      provider?: "openai" | "codex" | "claude-code" | "antigravity"
+    }): Promise<{ accounts: PluginProviderAccount[] }>
+    requestSwitch(options: {
+      provider: "openai" | "codex" | "claude-code" | "antigravity"
+      accountId: string
+    }): Promise<AccountSwitchReceipt>
+  }
   /** Host-reviewed requests. Await system.info() and check supports() for each method. */
   navigation?: { open(options: NavigationRequest): Promise<DashboardReceipt> }
   chat?: {

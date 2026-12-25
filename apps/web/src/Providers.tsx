@@ -10,7 +10,17 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { api, ApiHttpError, isTeamLockedError, waitForDesktop } from "./api"
+import {
+  api,
+  ApiHttpError,
+  deleteProviderAccount,
+  isTeamLockedError,
+  type ProviderAccountSummary,
+  renameProviderAccount,
+  startProviderAccountLogin,
+  type SubscriptionProviderId,
+  waitForDesktop,
+} from "./api"
 import { CheckIcon, OpenInNewIcon, RefreshIcon } from "./icons"
 import { ProviderLogin } from "./ProviderLogin"
 import {
@@ -25,16 +35,32 @@ import {
 import TextField from "./TextField"
 import "./provider-form.css"
 import { hasProviderLogo, ProviderLogo } from "./provider-logos"
-import { SubscriptionUsageMeters } from "./SubscriptionUsage"
+import { StatusGlyph, SubscriptionUsageMeters } from "./SubscriptionUsage"
 import Stack from "./stack"
 import {
+  formatPercent,
   formatRelativeAgo,
+  formatResetCountdown,
+  loadProviderAccounts,
   planBadgeLabel,
   snapshotExhausted,
   snapshotTone,
+  triggerSubscriptionUsageRefresh,
   useNow,
+  useProviderAccounts,
   useSubscriptionUsage,
 } from "./subscription-usage"
+
+const MULTI_ACCOUNT_PROVIDERS = new Set<string>([
+  "openai",
+  "codex",
+  "claude-code",
+  "antigravity",
+])
+
+function isMultiAccountProvider(id: string): id is SubscriptionProviderId {
+  return MULTI_ACCOUNT_PROVIDERS.has(id)
+}
 
 type Service = { id: string; name: string }
 type Subscription = {
@@ -110,10 +136,20 @@ type Step =
   | "choose"
   | "manage"
   | "connect"
+  | "add-account"
   | "waiting"
   | "check"
   | "ready"
   | "disconnect"
+  | "delete-account"
+
+type AccountLoginIntent = {
+  provider: SubscriptionProviderId
+  scope: "personal" | "team"
+  label?: string
+  replaceAccountId?: string
+  activateOnSuccess?: boolean
+}
 
 function ProviderAvatar({
   id,
@@ -185,7 +221,23 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
   const [model, setModel] = useState("")
   const revision = useRef(0)
   const subUsage = useSubscriptionUsage(true)
-  const subNow = useNow(30_000, subUsage.items.length > 0)
+  const providerAccounts = useProviderAccounts(true)
+  const subNow = useNow(
+    30_000,
+    subUsage.items.length > 0 || providerAccounts.accounts.length > 0,
+  )
+  const [accountIntent, setAccountIntent] = useState<AccountLoginIntent | null>(
+    null,
+  )
+  const [newAccountLabel, setNewAccountLabel] = useState("")
+  const [newAccountScope, setNewAccountScope] = useState<"personal" | "team">(
+    "personal",
+  )
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState("")
+  const [deleteTarget, setDeleteTarget] =
+    useState<ProviderAccountSummary | null>(null)
+  const [accountNotice, setAccountNotice] = useState("")
   const locked = data?.team?.lockedAuth
   const managed = t(
     "Your team administrator manages AI accounts. Contact them for access.",
@@ -230,7 +282,13 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
         if (!current()) return
         const next = await api<Catalog>("/api/providers")
         if (current()) setData(next)
-        subUsage.refresh()
+        if (!onPick) {
+          void triggerSubscriptionUsageRefresh().finally(() => {
+            void loadProviderAccounts()
+          })
+        } else {
+          providerAccounts.reload()
+        }
       },
       t(
         "Could not load AI accounts. Refresh to try again.",
@@ -253,6 +311,12 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
     setError("")
     setLogin("")
     setActiveMethod(undefined)
+    setAccountIntent(null)
+    setNewAccountLabel("")
+    setNewAccountScope("personal")
+    setRenamingId(null)
+    setRenameDraft("")
+    setDeleteTarget(null)
     setModels([])
     setSuggestedId("")
   }
@@ -274,6 +338,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
   function begin(account: Account, method?: string) {
     if (locked || busy) return
     setActiveMethod(method)
+    setAccountIntent(null)
     void run(async (current) => {
       const result = await api<{ id: string }>("/api/providers/login", {
         method: "POST",
@@ -285,6 +350,99 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
         setStep("waiting")
       }
     }, failed)
+  }
+  function beginAccountLogin(account: Account, intent: AccountLoginIntent) {
+    if (locked || busy) return
+    setTarget(account)
+    setAccountIntent(intent)
+    setActiveMethod(undefined)
+    setAccountNotice("")
+    const preferredOauthMethod =
+      intent.provider === "openai"
+        ? (account.methods.find((m) => m.type === "oauth")?.label ?? undefined)
+        : undefined
+    void run(async (current) => {
+      const result = await startProviderAccountLogin({
+        provider: intent.provider,
+        scope: intent.scope,
+        ...(intent.label?.trim() ? { label: intent.label.trim() } : {}),
+        ...(intent.replaceAccountId
+          ? { replaceAccountId: intent.replaceAccountId }
+          : {}),
+        ...(intent.activateOnSuccess !== undefined
+          ? { activateOnSuccess: intent.activateOnSuccess }
+          : {}),
+        ...(preferredOauthMethod ? { method: preferredOauthMethod } : {}),
+      })
+      if (!result.id) throw new Error()
+      if (current()) {
+        setLogin(result.id)
+        setStep("waiting")
+      }
+    }, failed)
+  }
+  function handleSwitchAccount(acc: ProviderAccountSummary) {
+    if (locked || providerAccounts.switchingId) return
+    setError("")
+    setAccountNotice("")
+    void providerAccounts
+      .switchAccount(acc.accountId, { fr })
+      .then((res) => {
+        if (!res) return
+        if (res.status === "queued_for_boot") {
+          setAccountNotice(
+            t(
+              "Switched — applies next time your desktop starts.",
+              "Compte changé — actif au prochain démarrage de l’environnement.",
+            ),
+          )
+        } else if (res.status === "pending_drain") {
+          setAccountNotice(
+            t(
+              "Queued — switching once active chats finish.",
+              "En file d’attente — changement dès la fin des discussions en cours.",
+            ),
+          )
+        } else {
+          setAccountNotice(
+            t(
+              `Switched active account to ${acc.label}.`,
+              `Compte actif basculé vers ${acc.label}.`,
+            ),
+          )
+          onChanged?.()
+        }
+      })
+  }
+  function handleSaveRename(acc: ProviderAccountSummary) {
+    const trimmed = renameDraft.trim()
+    if (!trimmed) return
+    void run(
+      async (current) => {
+        await renameProviderAccount(acc.accountId, trimmed)
+        if (!current()) return
+        setRenamingId(null)
+        setRenameDraft("")
+        providerAccounts.reload()
+      },
+      t("Could not rename account.", "Impossible de renommer ce compte."),
+    )
+  }
+  function handleDeleteAccount(acc: ProviderAccountSummary) {
+    void run(
+      async (current) => {
+        await deleteProviderAccount(acc.accountId)
+        const next = await api<Catalog>("/api/providers")
+        if (!current()) return
+        setData(next)
+        setDeleteTarget(null)
+        setStep(target ? "manage" : "choose")
+        providerAccounts.reload()
+        subUsage.reload()
+        onChanged?.()
+      },
+      t("Could not remove account.", "Impossible de supprimer ce compte."),
+    )
   }
   function check(account: Account) {
     setStep("check")
@@ -492,20 +650,306 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
     )
   }
 
+  function accountsForProvider(providerId: string): ProviderAccountSummary[] {
+    return providerAccounts.accounts.filter((a) => a.provider === providerId)
+  }
+
+  function statusLabel(status: ProviderAccountSummary["status"]): string {
+    switch (status) {
+      case "exhausted":
+        return t("Exhausted", "Épuisé")
+      case "critical":
+        return t("Critical", "Critique")
+      case "warning":
+        return t("Low", "Bas")
+      case "reauth_required":
+        return t("Reconnect required", "Reconnexion requise")
+      case "rate_limited":
+        return t("Rate limited", "Limité")
+      case "error":
+        return t("Check failed", "Erreur")
+      case "ok":
+        return t("Ready", "Prêt")
+      default:
+        return t("Pending", "En attente")
+    }
+  }
+
+  function renderProviderAccountsList(account: Account, inModal = false) {
+    if (!isMultiAccountProvider(account.id)) return null
+    const list = accountsForProvider(account.id)
+    if (list.length === 0 && !inModal) return null
+    const providerId = account.id
+    return (
+      <div className="ob-oauth-accounts-box">
+        <div className="ob-oauth-accounts-head">
+          <strong>
+            {t("Connected accounts", "Comptes connectés")} ({list.length})
+          </strong>
+          {!locked && (
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={busy}
+              onClick={() => {
+                setError("")
+                setTarget(account)
+                setNewAccountLabel("")
+                setNewAccountScope(
+                  providerId === "openai" && data?.team?.mode === "team"
+                    ? "team"
+                    : "personal",
+                )
+                setStep("add-account")
+              }}
+            >
+              {t("+ Add account", "+ Ajouter un compte")}
+            </Button>
+          )}
+        </div>
+        {list.length === 0 ? (
+          <Typography variant="body2" color="textSecondary">
+            {t(
+              "No saved OAuth accounts yet. Add an account to track weekly quota and switch in 1 click.",
+              "Aucun compte OAuth enregistré. Ajoutez un compte pour suivre son quota hebdomadaire et basculer en 1 clic.",
+            )}
+          </Typography>
+        ) : (
+          <div className="ob-oauth-accounts-list">
+            {list.map((acc) => {
+              const pendingTarget =
+                providerAccounts.pendingSwitches[
+                  `${acc.scope}:${acc.provider}`
+                ]
+              const isSwitching =
+                providerAccounts.switchingId === acc.accountId ||
+                pendingTarget === acc.accountId
+              const wkPct =
+                acc.weeklyRemainingPct !== null
+                  ? formatPercent(acc.weeklyRemainingPct, fr)
+                  : null
+              const fhPct =
+                acc.shortWindowRemainingPct !== null
+                  ? formatPercent(acc.shortWindowRemainingPct, fr)
+                  : null
+              const wkReset = formatResetCountdown(
+                acc.weeklyResetAt ?? acc.resetAt,
+                subNow,
+                fr,
+              )
+              const fhReset = formatResetCountdown(
+                acc.shortWindowResetAt,
+                subNow,
+                fr,
+              )
+              const isRenaming = renamingId === acc.accountId
+              return (
+                <div
+                  key={acc.accountId}
+                  className={`ob-oauth-account-row ${acc.active ? "is-active" : ""}`}
+                  data-status={acc.status}
+                >
+                  <div className="ob-oauth-account-main">
+                    <div className="ob-oauth-account-title">
+                      {isRenaming ? (
+                        <div className="ob-oauth-rename-inline">
+                          <TextField
+                            label={t("Label", "Nom")}
+                            value={renameDraft}
+                            onChange={(e) =>
+                              setRenameDraft(e.currentTarget.value)
+                            }
+                          />
+                          <Button
+                            size="small"
+                            variant="contained"
+                            disabled={busy || !renameDraft.trim()}
+                            onClick={() => handleSaveRename(acc)}
+                          >
+                            {t("Save", "Enregistrer")}
+                          </Button>
+                          <Button
+                            size="small"
+                            onClick={() => {
+                              setRenamingId(null)
+                              setRenameDraft("")
+                            }}
+                          >
+                            {t("Cancel", "Annuler")}
+                          </Button>
+                        </div>
+                      ) : (
+                        <>
+                          <strong>{acc.label}</strong>
+                          {acc.active && (
+                            <span className="ob-default-pill">
+                              {t("Active", "Actif")}
+                            </span>
+                          )}
+                          {acc.scope === "team" && (
+                            <span className="ob-sub-badge">
+                              {t("Team", "Équipe")}
+                            </span>
+                          )}
+                          {acc.planType && (
+                            <span className="ob-sub-badge">{acc.planType}</span>
+                          )}
+                          <span
+                            className="ob-sub-badge"
+                            data-tone={
+                              acc.status === "exhausted" ||
+                              acc.status === "critical" ||
+                              acc.status === "reauth_required"
+                                ? "critical"
+                                : acc.status === "warning" ||
+                                    acc.status === "rate_limited"
+                                  ? "warning"
+                                  : undefined
+                            }
+                          >
+                            {(acc.status === "exhausted" ||
+                              acc.status === "critical" ||
+                              acc.status === "reauth_required") && (
+                              <StatusGlyph tone="critical" size={11} />
+                            )}
+                            {(acc.status === "warning" ||
+                              acc.status === "rate_limited") && (
+                              <StatusGlyph tone="warning" size={11} />
+                            )}
+                            {statusLabel(acc.status)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    {acc.accountHint && (
+                      <div className="ob-oauth-account-hint">
+                        {acc.accountHint}
+                      </div>
+                    )}
+                    <div className="ob-oauth-account-metrics">
+                      <span>
+                        {t("Weekly:", "Hebdo :")}{" "}
+                        <strong>{wkPct ?? "—"}</strong>
+                        {wkReset ? ` (${t("resets", "réinit.")} ${wkReset})` : ""}
+                      </span>
+                      <span>
+                        {t("5h:", "5 h :")} <strong>{fhPct ?? "—"}</strong>
+                        {fhReset ? ` (${fhReset})` : ""}
+                      </span>
+                    </div>
+                  </div>
+                  {!locked && !isRenaming && (
+                    <div className="ob-oauth-account-actions">
+                      {!acc.active && acc.status !== "reauth_required" && (
+                        <Button
+                          size="small"
+                          variant="contained"
+                          disabled={
+                            busy ||
+                            isSwitching ||
+                            Boolean(providerAccounts.switchingId)
+                          }
+                          onClick={() => handleSwitchAccount(acc)}
+                        >
+                          {isSwitching
+                            ? t("Switching…", "Changement…")
+                            : t("Switch", "Basculer")}
+                        </Button>
+                      )}
+                      {acc.status === "reauth_required" && (
+                        <Button
+                          size="small"
+                          variant="contained"
+                          disabled={busy}
+                          onClick={() =>
+                            beginAccountLogin(account, {
+                              provider: acc.provider,
+                              scope: acc.scope,
+                              label: acc.label,
+                              replaceAccountId: acc.accountId,
+                              activateOnSuccess: acc.active,
+                            })
+                          }
+                        >
+                          {t("Reconnect", "Reconnecter")}
+                        </Button>
+                      )}
+                      {inModal && (
+                        <>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            disabled={busy}
+                            onClick={() => {
+                              setRenamingId(acc.accountId)
+                              setRenameDraft(acc.label)
+                            }}
+                          >
+                            {t("Rename", "Renommer")}
+                          </Button>
+                          {acc.status !== "reauth_required" && (
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              disabled={busy}
+                              onClick={() =>
+                                beginAccountLogin(account, {
+                                  provider: acc.provider,
+                                  scope: acc.scope,
+                                  label: acc.label,
+                                  replaceAccountId: acc.accountId,
+                                  activateOnSuccess: acc.active,
+                                })
+                              }
+                            >
+                              {t("Reconnect", "Reconnecter")}
+                            </Button>
+                          )}
+                          <Button
+                            size="small"
+                            color="error"
+                            disabled={busy}
+                            onClick={() => {
+                              setTarget(account)
+                              setDeleteTarget(acc)
+                              setStep("delete-account")
+                            }}
+                          >
+                            {t("Remove", "Supprimer")}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    )
+  }
+
   function row(account: Account) {
     const { id, name, sub, connected, signIn } = account
     const visual = providerVisual(id, name)
     const usage = connected ? findUsage(id) : undefined
     const exhausted = usage ? snapshotExhausted(usage, subNow) : false
+    const savedAccounts = accountsForProvider(id)
     const subtitle = connected
       ? sub?.account || t("Connected", "Connecté")
-      : visual.tagline
-        ? fr
-          ? visual.tagline.fr
-          : visual.tagline.en
-        : signIn
-          ? t("Sign in with your account", "Avec votre compte")
-          : t("Connect with an API key", "Connexion par clé API")
+      : savedAccounts.length > 0
+        ? t(
+            `${savedAccounts.length} saved account(s)`,
+            `${savedAccounts.length} compte(s) enregistré(s)`,
+          )
+        : visual.tagline
+          ? fr
+            ? visual.tagline.fr
+            : visual.tagline.en
+          : signIn
+            ? t("Sign in with your account", "Avec votre compte")
+            : t("Connect with an API key", "Connexion par clé API")
     return (
       <Paper
         key={id}
@@ -548,17 +992,22 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
         {!locked && (
           <Button
             disabled={busy}
-            variant={connected ? "outlined" : "contained"}
+            variant={connected || savedAccounts.length > 0 ? "outlined" : "contained"}
             onClick={() => {
               setError("")
               setTarget(account)
-              setStep(connected ? "manage" : "connect")
+              setStep(
+                connected || savedAccounts.length > 0 ? "manage" : "connect",
+              )
             }}
           >
-            {connected ? t("Manage", "Gérer") : t("Connect", "Connecter")}
+            {connected || savedAccounts.length > 0
+              ? t("Manage", "Gérer")
+              : t("Connect", "Connecter")}
           </Button>
         )}
         {connected ? renderUsageStrip(id, true) : null}
+        {renderProviderAccountsList(account, false)}
       </Paper>
     )
   }
@@ -574,6 +1023,12 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
         </Alert>
       )}
       {error && step === "choose" && <Alert severity="error">{error}</Alert>}
+      {providerAccounts.error && step === "choose" && (
+        <Alert severity="error">{providerAccounts.error}</Alert>
+      )}
+      {(accountNotice || providerAccounts.notice) && step === "choose" && (
+        <Alert severity="info">{accountNotice || providerAccounts.notice}</Alert>
+      )}
       <Stack direction="row" alignItems="center" spacing={1}>
         <Typography variant="h6" sx={{ flex: 1 }}>
           {connected.length || locked
@@ -686,6 +1141,14 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
         <StepPillBar phase={modalPhase} fr={fr} />
       )}
       {error && <Alert severity="error">{error}</Alert>}
+      {providerAccounts.error && (
+        <Alert severity="error">{providerAccounts.error}</Alert>
+      )}
+      {(accountNotice || providerAccounts.notice) && (
+        <Alert severity="info">
+          {accountNotice || providerAccounts.notice}
+        </Alert>
+      )}
       {locked ? (
         <Alert severity="info">{managed}</Alert>
       ) : (
@@ -730,6 +1193,118 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                 </Button>
               </div>
               {renderUsageStrip(target.id, false)}
+              {renderProviderAccountsList(target, true)}
+            </div>
+          )}
+          {step === "add-account" && isMultiAccountProvider(target.id) && (
+            <div className="ob-login-card">
+              <Typography variant="subtitle1">
+                {t(
+                  `Add another ${target.name} account`,
+                  `Ajouter un autre compte ${target.name}`,
+                )}
+              </Typography>
+              <Typography variant="body2" color="textSecondary">
+                {t(
+                  "Sign in happens in an isolated temporary session so your active chats stay uninterrupted.",
+                  "La connexion s’effectue dans une session isolée afin de ne pas interrompre vos discussions en cours.",
+                )}
+              </Typography>
+              <TextField
+                label={t("Account label (optional)", "Nom du compte (optionnel)")}
+                placeholder={t("e.g. Work #2", "ex. Travail #2")}
+                value={newAccountLabel}
+                onChange={(e) => setNewAccountLabel(e.currentTarget.value)}
+              />
+              {target.id === "openai" && data?.team?.mode === "team" && (
+                <label className="ob-model-label">
+                  <span>{t("Account scope", "Portée du compte")}</span>
+                  <select
+                    className="ob-model-select"
+                    value={newAccountScope}
+                    onChange={(e) =>
+                      setNewAccountScope(
+                        e.currentTarget.value === "team" ? "team" : "personal",
+                      )
+                    }
+                  >
+                    <option value="team">
+                      {t("Team shared broker", "Courtier partagé d’équipe")}
+                    </option>
+                    <option value="personal">
+                      {t("Personal (for personal mode)", "Personnel (mode personnel)")}
+                    </option>
+                  </select>
+                </label>
+              )}
+              <div className="ob-login-inline-actions">
+                <Button
+                  variant="contained"
+                  disabled={busy}
+                  onClick={() =>
+                    beginAccountLogin(target, {
+                      provider: target.id as SubscriptionProviderId,
+                      scope: newAccountScope,
+                      label: newAccountLabel.trim() || undefined,
+                    })
+                  }
+                >
+                  {t("Continue to sign in", "Continuer vers la connexion")}
+                </Button>
+                <Button
+                  variant="outlined"
+                  disabled={busy}
+                  onClick={() => setStep("manage")}
+                >
+                  {t("Back", "Retour")}
+                </Button>
+              </div>
+            </div>
+          )}
+          {step === "delete-account" && deleteTarget && (
+            <div className="ob-login-card">
+              <Typography variant="subtitle1">
+                {t(
+                  `Remove ${deleteTarget.label}?`,
+                  `Supprimer ${deleteTarget.label} ?`,
+                )}
+              </Typography>
+              <Typography variant="body2" color="textSecondary">
+                {deleteTarget.active
+                  ? deleteTarget.scope === "team"
+                    ? t(
+                        "This is the active team OpenAI account. Removing it disables the shared team OpenAI broker until you activate another team account.",
+                        "C’est le compte OpenAI d’équipe actif. Le supprimer désactive le courtier partagé jusqu’à ce que vous activiez un autre compte.",
+                      )
+                    : t(
+                        "This is your active account. Removing it signs out this provider on your desktop without automatically switching to another standby account.",
+                        "C’est votre compte actif. Le supprimer déconnecte ce fournisseur sur votre environnement sans basculer automatiquement vers un compte en veille.",
+                      )
+                  : t(
+                      "Its encrypted credentials will be permanently deleted from the vault.",
+                      "Ses identifiants chiffrés seront définitivement supprimés du coffre-fort.",
+                    )}
+              </Typography>
+              <div className="ob-login-inline-actions">
+                <Button
+                  variant="contained"
+                  color="error"
+                  disabled={busy}
+                  onClick={() => handleDeleteAccount(deleteTarget)}
+                >
+                  {t("Remove account", "Supprimer le compte")}
+                </Button>
+                <Button
+                  variant="outlined"
+                  disabled={busy}
+                  onClick={() => {
+                    setDeleteTarget(null)
+                    setStep("manage")
+                  }}
+                >
+                  {t("Cancel", "Annuler")}
+                </Button>
+              </div>
             </div>
           )}
           {step === "disconnect" && (
@@ -846,8 +1421,58 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
               provider={target.id}
               providerName={target.name}
               fr={fr}
-              onRestart={() => begin(target, activeMethod)}
+              onRestart={() => {
+                if (accountIntent) beginAccountLogin(target, accountIntent)
+                else begin(target, activeMethod)
+              }}
               onExit={(success) => {
+                if (accountIntent) {
+                  if (success) {
+                    const savedIntent = accountIntent
+                    setAccountIntent(null)
+                    setLogin("")
+                    providerAccounts.reload()
+                    subUsage.reload()
+                    void api<Catalog>("/api/providers")
+                      .then((next) => setData(next))
+                      .catch(() => {})
+                    const hasActiveTeamOpenAi =
+                      savedIntent.provider === "openai" &&
+                      savedIntent.scope === "personal" &&
+                      data?.team?.mode === "team" &&
+                      providerAccounts.accounts.some(
+                        (a) =>
+                          a.provider === "openai" &&
+                          a.scope === "team" &&
+                          a.active,
+                      )
+                    if (
+                      !savedIntent.replaceAccountId &&
+                      !hasActiveTeamOpenAi &&
+                      (savedIntent.activateOnSuccess === true ||
+                        accountsForProvider(savedIntent.provider).length === 0)
+                    ) {
+                      check(target)
+                    } else {
+                      setStep("manage")
+                      setAccountNotice(
+                        savedIntent.replaceAccountId
+                          ? t(
+                              "Account reconnected and saved in the encrypted vault.",
+                              "Compte reconnecté et enregistré dans le coffre-fort chiffré.",
+                            )
+                          : t(
+                              "Account saved in the encrypted vault.",
+                              "Compte enregistré dans le coffre-fort chiffré.",
+                            ),
+                      )
+                    }
+                  } else {
+                    setStep("manage")
+                    setError(failed)
+                  }
+                  return
+                }
                 if (success) check(target)
                 else {
                   setStep("connect")
