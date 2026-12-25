@@ -62,3 +62,15 @@ docker compose -f deploy/compose.yml config --quiet
 Set `TEST_WEBSITE_HEADED=1` to use a visible Chrome window for the dashboard tests. The isolated browser tests exercise English and French, 360px and 1120px widths, a reload after refusal, a missing field, a corrected second try, a saved split login, both manual handoffs, review, one resumption and revocation.
 
 Before general rollout, check native password suggestions and save prompts with a disposable profile holding distinct dashboard and site credentials, and repeat with a password-manager extension. Test physical phones, touch input, paste, keyboard overlap, VoiceOver and TalkBack. Run the uncoached first-time user trial in both languages. Require at least nine of ten participants in each language to complete sign-in and identify who receives access. All participants must understand the failure and the next action. Block rollout for any leak, wrong destination, wrong account, unexplained failure or third guided attempt.
+
+## Implementation review on 25 December 2026
+
+Three independent reviewers rechecked the changes against the original [sign-in plan](https://github.com/shpaw415/open-bot/pull/633). These ratings cover the opt-in implementation and isolated tests. The live release checks above remain open.
+
+| Review | First score | Rechecks | Corrections verified |
+| --- | --- | --- | --- |
+| Request lifecycle | 8/10 | 9.5/10 → 10/10 | Expire saved authorization before a late split continuation, keep one device deadline, check a welcome page without replay, and settle browser loss with an owner-only reason. |
+| Isolation, viewer and driver | 7/10 | 10/10 | Isolate guided and manual account transfer, reject ambiguous identity, bind hidden challenges, close the browser on revocation and distinguish a changed page from a disconnected viewer. |
+| Owner experience and service routing | 7/10 | 9/10 → 10/10 | Refuse old dashboard forms, focus the missing field, preserve the remaining try, support AltGr, keep Cancel visible and explain owner-initiated account changes correctly. |
+
+The transport uses a small bundled decoder for the fixed RFB rectangle and a serialized driver pipe with correlated responses. It does not expose a general-purpose VNC server. Multi-provider selection, a permitted Google browser return, external OAuth and a managed IME bridge remain outside this single-origin pilot.

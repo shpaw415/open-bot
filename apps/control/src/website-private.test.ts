@@ -89,9 +89,10 @@ function fixture(fields: "username" | "credentials" = "credentials") {
   }
   const attach = async () => {
     expect((await call("attach", { en: true })).state).toBe("ticket")
-    const viewer = s.viewer!
+    const viewer = s.viewer
+    if (!viewer || !row.browser) throw Error("Missing private viewer session")
     expect(
-      viewer.claim(db, row.owner, row.browser!, {
+      viewer.claim(db, row.owner, row.browser, {
         send: () => 1,
         getBufferedAmount: () => 0,
         close: () => {},
@@ -357,9 +358,11 @@ test("stale editor is a page change, a revoked viewer interrupts instead of reco
   const revoked = fixture()
   await revoked.call("status")
   await revoked.attach()
+  const viewer = revoked.s.viewer
+  if (!viewer) throw Error("Missing viewer before revocation")
   revoked.pending.mockReturnValue(false)
   expect(() =>
-    revoked.s.viewer!.receive({
+    viewer.receive({
       type: "displayed",
       sequence: 0,
       generation: "first",

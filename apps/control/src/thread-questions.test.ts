@@ -3366,3 +3366,40 @@ for (const mode of ["manual", "corrected", "saved-split"]) {
     80000,
   )
 }
+
+test("private viewer upgrade requires dashboard cookie, exact Origin and no URL or bearer credentials", async () => {
+  const prior = process.env.OPEN_BOT_PRIVATE_LOGIN
+  const w = world()
+  try {
+    process.env.OPEN_BOT_PRIVATE_LOGIN = "1"
+    const url = w.base + "/api/questions/website-viewer"
+    const upgrade = (overrides: Record<string, string>, suffix = "") =>
+      fetch(url + suffix, {
+        headers: {
+          ...w.cookie("phone"),
+          origin: w.base,
+          connection: "Upgrade",
+          upgrade: "websocket",
+          "sec-websocket-version": "13",
+          "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+          ...overrides,
+        },
+        signal: AbortSignal.timeout(2000),
+      })
+    for (const headers of [
+      { cookie: "" },
+      { origin: "" },
+      { origin: "https://other.example.org" },
+      { authorization: "Bearer agent" },
+      { upgrade: "other" },
+    ] as Record<string, string>[])
+      expect((await upgrade(headers)).status).toBe(403)
+    expect((await upgrade({}, "?ticket=forbidden")).status).toBe(403)
+    delete process.env.OPEN_BOT_PRIVATE_LOGIN
+    expect((await upgrade({})).status).toBe(403)
+  } finally {
+    if (prior === undefined) delete process.env.OPEN_BOT_PRIVATE_LOGIN
+    else process.env.OPEN_BOT_PRIVATE_LOGIN = prior
+    await w.close()
+  }
+})
