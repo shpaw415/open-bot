@@ -141,6 +141,7 @@ import {
   activeProviderUsage,
   useSubscriptionUsage,
 } from "./subscription-usage"
+import { useConversationExport } from "./conversation-export"
 import { useConversations } from "./conversations"
 import { useThreadDeletions } from "./thread-deletions"
 import {
@@ -184,6 +185,7 @@ import {
   ComputerIcon,
   ContentCopyIcon,
   DeleteIcon,
+  DownloadIcon,
   EditIcon,
   FolderIcon,
   FolderOpenIcon,
@@ -3830,6 +3832,7 @@ export function Workspace({
     (Demonstration & { sessionId: string }) | null
   >(null)
   const fr = me.language !== "en"
+  const conversationExport = useConversationExport(me.id, fr, setError)
   const councilLang: "en" | "fr" = fr ? "fr" : "en"
   const councilLangRef = useRef(councilLang)
   councilLangRef.current = councilLang
@@ -8809,6 +8812,19 @@ export function Workspace({
                         : "Chat"
                 : ""}
             </Typography>
+            {tab === "chat" && running && sessionId && (
+              <Tip title={`${conversationExport.label} · ${conversationExport.hint}`}>
+                <IconButton
+                  size="small"
+                  aria-label={conversationExport.label}
+                  aria-busy={conversationExport.exporting}
+                  disabled={conversationExport.exporting}
+                  onClick={() => void conversationExport.downloadConversation(sessionId)}
+                >
+                  {conversationExport.exporting ? <CircularProgress size={1.2} /> : <DownloadIcon />}
+                </IconButton>
+              </Tip>
+            )}
             {tab === "chat" && <DashboardButtons slot="chat.header.actions" chat={dashboardChat} />}
             {tab === "chat" && onOpenPluginPanel && <PlacementButtons slot="chat.header.actions"
               plugins={installedPlugins} commands={shellCommands} fr={fr} ordinaryOnly
@@ -10425,6 +10441,19 @@ export function Workspace({
                 >
                   <FolderIcon />
                   <ListItemText primary={THREADS_UI.moveToFolder} />
+                </ListItemButton>
+                <ListItemButton
+                  disabled={!running || conversationExport.exporting}
+                  onClick={() => {
+                    setMenuThread(null)
+                    void conversationExport.downloadConversation(menuThread.id)
+                  }}
+                >
+                  <DownloadIcon />
+                  <ListItemText
+                    primary={conversationExport.label}
+                    secondary={conversationExport.hint}
+                  />
                 </ListItemButton>
                 <ListItemButton
                   onClick={() => {

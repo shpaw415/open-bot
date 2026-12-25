@@ -295,6 +295,62 @@ describe("history list scroll box", () => {
     const pill = () => document.querySelector(".ob-header .ob-thread-deletion")
     const confirm = ".ob-thread-delete-confirm button:last-child"
 
+    test("export downloads the chosen history row or open conversation without navigating", async () => {
+      await mountWithJob()
+      const header = '[aria-label="Exporter la conversation"]'
+      expect(document.querySelector(header)).toBeNull()
+      await click(".ob-thread-row-btn")
+      const active = localStorage.getItem("ob-thread")
+      assert(active)
+      const other = SESSIONS.find((item) => item.id !== active)
+      assert(other)
+      const fetchOther = globalThis.fetch
+      const paths: string[] = []
+      const files: string[] = []
+      const blobs: Blob[] = []
+      const createUrl = URL.createObjectURL
+      const anchorClick = HTMLAnchorElement.prototype.click
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (!String(input).endsWith("/export")) return fetchOther(input, init)
+        paths.push(String(input))
+        if (paths.length === 2) return new Response("unavailable", { status: 502 })
+        return Response.json(
+          { messages: [{ text: "older than the loaded page" }] },
+          { headers: { "content-disposition": "attachment" } },
+        )
+      }) as typeof fetch
+      URL.createObjectURL = (blob) => {
+        blobs.push(blob as Blob)
+        return "blob:export"
+      }
+      HTMLAnchorElement.prototype.click = function () {
+        files.push(this.download)
+      }
+      try {
+        await click(`[aria-label="Actions pour ${other.title}"]`)
+        const action = Array.from(document.querySelectorAll("button")).find(
+          (button) => button.textContent?.includes("Exporter la conversation"),
+        )
+        assert(action)
+        await act(async () => action.click())
+        expect(paths).toEqual([`/api/opencode/session/${other.id}/export`])
+        expect(files).toEqual([`conversation-${other.id}.json`])
+        expect(await blobs[0].text()).toContain("older than the loaded page")
+        expect(localStorage.getItem("ob-thread")).toBe(active)
+
+        await click(header)
+        expect(document.body.textContent).toContain("Impossible d’exporter")
+        expect(files).toHaveLength(1)
+        await click(header)
+        expect(paths.at(-1)).toBe(`/api/opencode/session/${active}/export`)
+        expect(files[1]).toBe(`conversation-${active}.json`)
+        expect(document.body.textContent).not.toContain("Impossible d’exporter")
+      } finally {
+        URL.createObjectURL = createUrl
+        HTMLAnchorElement.prototype.click = anchorClick
+      }
+    })
+
     test("unrelated workspace renders skip history rows and filtering follows titles and personas", async () => {
       let reads = 0
       const fetchOther = globalThis.fetch

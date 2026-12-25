@@ -12,6 +12,7 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Db, openDatabase, type User } from "@open-bot/db"
+import { HarnessSteps } from "./harness-steps"
 import { hashPassword } from "./passwords"
 
 // End-to-end through the real HTTP server (#168): the dashboard's
@@ -182,7 +183,10 @@ beforeAll(() => {
   }
   db.createUser(user)
   fakeUser = user.id
-  server = createServer(db, {} as never, "127.0.0.1", { emit() {} } as never, {
+  server = createServer(db, {} as never, "127.0.0.1", {
+    emit() {},
+    harnessSteps: () => new HarnessSteps(),
+  } as never, {
     port: 0,
   })
   base = `http://127.0.0.1:${server.port}`
@@ -229,6 +233,81 @@ async function login() {
   if (!cookie) throw new Error("no session cookie")
   return cookie
 }
+
+test("export downloads an authenticated, unpaged conversation with complete tool results", async () => {
+  const path = "/api/opencode/session/ses_publish/export"
+  expect((await call(path)).status).toBe(401)
+  expect(reads).toHaveLength(0)
+  const cookie = await login()
+  const tool = {
+    type: "tool",
+    state: {
+      output: `${"x".repeat(12_000)}publish failed`,
+      attachments: [{ url: `data:text/plain,${"y".repeat(1000)}` }],
+    },
+  }
+  const history = Array.from({ length: 120 }, (_, i) =>
+    stamped(`msg_${i}`, i % 2 ? "assistant" : "user", i),
+  )
+  transcripts.ses_publish = [
+    ...history,
+    {
+      info: { id: "last", role: "assistant", providerID: "codex" },
+      parts: [{ type: "reasoning", text: "[tool] $ private command" }, tool],
+    },
+  ]
+  const response = await call(`${path}?limit=1`, { cookie })
+  expect(response.status).toBe(200)
+  expect(reads).toEqual([new URL("/session/ses_publish/message", upstream.url).href])
+  expect(response.headers.get("cache-control")).toBe("no-store")
+  expect(response.headers.get("content-disposition")).toBe(
+    'attachment; filename="conversation-ses_publish.json"',
+  )
+  const snapshot = await response.json()
+  expect(snapshot.sessionId).toBe("ses_publish")
+  expect(snapshot.messages.slice(0, -1)).toEqual(history)
+  expect(snapshot.messages.at(-1).parts[1]).toEqual(tool)
+  expect(snapshot.messages.at(-1).parts[0].type).toBe("harness-steps")
+  expect(JSON.stringify(snapshot)).not.toContain("private command")
+  const page = await call("/api/opencode/session/ses_publish/message?limit=1", { cookie })
+  expect((await page.json()).messages[0].parts[1].state.output).toContain("[truncated")
+})
+
+test("export never falls back to the desktop for an unavailable or foreign sandbox", async () => {
+  const cookie = await login()
+  for (const [id, owner, status] of [
+    ["mine", user.id, 410],
+    ["other", "another-user", 404],
+  ] as const) {
+    db.createSandboxThread({
+      id,
+      userId: owner,
+      sessionId: `ses_${id}`,
+      state: "destroyed",
+      profile: "{}",
+      profileId: null,
+      tokenHash: id,
+      container: id,
+      network: id,
+      createdAt: 1,
+      lastActiveAt: 1,
+      expiresAt: 2,
+    })
+    const response = await call(`/api/opencode/session/ses_${id}/export`, { cookie })
+    expect(response.status).toBe(status)
+  }
+  expect(reads).toHaveLength(0)
+})
+
+test("export refuses malformed or mismatched history without producing a file", async () => {
+  const cookie = await login()
+  for (const item of [null, { info: { id: "msg", sessionID: "ses_other" }, parts: [] }]) {
+    transcripts.ses_bad = [item]
+    const response = await call("/api/opencode/session/ses_bad/export", { cookie })
+    expect(response.status).toBe(502)
+    expect(response.headers.has("content-disposition")).toBe(false)
+  }
+})
 
 test("dashboard reviews authored text before sending or editing the queue", async () => {
   const middleware = await import("./message-middleware")
