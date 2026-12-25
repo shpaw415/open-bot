@@ -606,6 +606,97 @@
 .ob-connect-dialog .ob-private-viewer {
   gap: 6px;
 }
+.ob-connect-instruction {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.ob-connect-dialog .ob-private-fields:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin: 4px 0 8px;
+}
+.ob-connect-dialog .ob-private-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 6px;
+  text-align: start;
+  font-size: 0.92rem;
+  color: var(--ob-text);
+  min-width: 0;
+  padding: 6px;
+  cursor: text;
+  overflow: auto;
+  touch-action: manipulation;
+  user-select: none;
+}
+.ob-connect-dialog .ob-private-field:hover {
+  text-decoration: none;
+}
+.ob-connect-dialog .ob-private-field[data-active-field] {
+  box-shadow: inset 0 0 0 2px var(--ob-accent);
+}
+.ob-private-field span {
+  position: sticky;
+  left: 0;
+}
+.ob-private-field canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 32px;
+  object-fit: contain;
+  object-position: left center;
+  border-radius: 4px;
+}
+.ob-private-fields[data-ready="false"] canvas {
+  visibility: hidden;
+}
+.ob-connect-dialog .ob-private-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ob-private-actions [data-private-action="options"] {
+  color: var(--ob-text-2);
+  font-size: 0.88rem;
+}
+.ob-private-actions [data-private-action="commit"] {
+  flex: 1;
+}
+.ob-connect-dialog .ob-connect-preview {
+  display: block;
+  width: 100%;
+  padding: 0;
+  cursor: zoom-in;
+}
+.ob-connect-preview span {
+  display: none;
+}
+@media (pointer: coarse) {
+  .ob-connect-preview span {
+    display: block;
+    position: sticky;
+    left: 0;
+    width: min-content;
+    margin-inline: auto;
+    padding-block: 6px;
+    font-size: 0.84rem;
+    white-space: nowrap;
+  }
+}
+.ob-connect-dialog .ob-connect-preview[aria-pressed="true"] {
+  width: max-content;
+  cursor: zoom-out;
+}
+.ob-connect-dialog .ob-connect-preview:focus-visible {
+  outline-offset: -3px;
+}
 .ob-connect-dialog .ob-connect-wait {
   text-align: center;
   padding-block: 16px;

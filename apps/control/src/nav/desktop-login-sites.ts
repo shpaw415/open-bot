@@ -9,6 +9,23 @@ export type DesktopSite = {
   home: RegExp
 }
 
+// A refusal must describe the step the owner actually submitted. Use the
+// same check for site observations and for counting attempts in control.
+export function matchesLoginRefusal(stage: string, reason: string) {
+  switch (stage) {
+    case "username":
+      return reason === "identifier"
+    case "password":
+      return reason === "password" || reason === "credentials"
+    case "credentials":
+      return ["identifier", "password", "credentials"].includes(reason)
+    case "code":
+      return reason === "invalid_code" || reason === "expired_code"
+    default:
+      return false
+  }
+}
+
 function amazon(store: "com" | "ca"): DesktopSite {
   const origin = "https://www.amazon." + store
   const identifier = "http://specs.openid.net/auth/2.0/identifier_select"

@@ -11,7 +11,9 @@ const executablePath =
 const base = "https://viewer.test"
 const wire = "desktop/view/websockify?token=ses_test&login=q1"
 
-async function check(dir, browser, desktop, phone, success) {
+async function check(dir, browser, desktop, phone, flow) {
+  const combined = flow === "combined"
+  const success = flow !== "fallback"
   const { WebsiteViewer, websiteViewerSocket } = require(
     path.join(dir, "viewer.cjs"),
   )
@@ -27,14 +29,21 @@ async function check(dir, browser, desktop, phone, success) {
   // Exercise the real ticket and acknowledged-frame protocol against local
   // pixels. The simulated provider never reads a real profile or account.
   const db = {}
-  const image = await page.evaluate(() => {
+  const bounds = [{ x: 40, y: 16, width: 400, height: 80 }]
+  if (combined) bounds.push({ ...bounds[0], y: 120 })
+  const image = await page.evaluate((boxes) => {
     const canvas = document.createElement("canvas")
     canvas.width = 480
     canvas.height = 216
+    const context = canvas.getContext("2d")
+    boxes.forEach(({ x, y, width, height }, i) => {
+      context.fillStyle = i ? "lime" : "white"
+      context.fillRect(x, y, width, height)
+    })
     return canvas.toDataURL("image/jpeg").split(",")[1]
-  })
+  }, bounds)
   let step = { state: "ready" }
-  let viewer
+  let viewer, statusGate
   const guided = (stage, attemptsUsed = 0) => ({
     state: "guided",
     stage,
@@ -44,7 +53,14 @@ async function check(dir, browser, desktop, phone, success) {
   })
   const errors = []
   const actions = []
+  let checked = 0
+  const expectActions = (...expected) => {
+    assert.deepEqual(actions.slice(checked), expected)
+    checked = actions.length
+  }
   const discarded = []
+  const inputs = []
+  const doubleClick = Promise.withResolvers()
   page.on("pageerror", (error) => errors.push(error.name))
   await page.routeWebSocket("**/*", (socket) => {
     if (socket.url() === "wss://viewer.test/api/questions/website-viewer") {
@@ -100,7 +116,7 @@ async function check(dir, browser, desktop, phone, success) {
       }
     }
   })
-  await page.route("**/*", (route) => {
+  await page.route("**/*", async (route) => {
     const request = route.request()
     const url = new URL(request.url())
     const key = url.pathname
@@ -122,12 +138,16 @@ async function check(dir, browser, desktop, phone, success) {
       const body = request.postDataJSON()
       const { action, revision } = body
       actions.push(action)
+      if (statusGate && action === "status") {
+        statusGate.started.resolve()
+        await statusGate.release.promise
+      }
       const fields =
         action === "attach"
           ? ["action", "en", "revision"]
           : action === "commit"
             ? ["action", "epoch", "revision", "sequence"]
-            : action === "retry" || action === "refresh" || action === "finish"
+            : action === "refresh" || action === "finish"
               ? ["action", "revision"]
               : ["action"]
       if (
@@ -137,16 +157,19 @@ async function check(dir, browser, desktop, phone, success) {
         (fields.includes("revision") && revision !== step.revision)
       )
         errors.push("unexpected owner request")
-      if (action === "open") step = guided("username")
+      if (action === "open")
+        step = guided(combined ? "credentials" : "username")
       if (action === "attach") {
         const { stage } = step
         if (step.state !== "guided" || body.en !== !phone)
           errors.push("unexpected attach")
-        const label = {
+        const roles = combined ? ["username", "password"] : [stage]
+        let active = roles[0]
+        const labels = {
           username: "Email or phone",
           password: "Password",
           code: "Verification code",
-        }[stage]
+        }
         viewer = new WebsiteViewer({
           db,
           owner: "owner",
@@ -161,21 +184,30 @@ async function check(dir, browser, desktop, phone, success) {
             async run(command) {
               if (command.manual) errors.push("unexpected manual viewer")
               if (command.action === "discardEditor") discarded.push(stage)
+              if (command.action === "input") {
+                const event = command.event
+                if (event.type === "focus" && roles.includes(event.id)) {
+                  active = event.id
+                  inputs.push(`focus ${active}`)
+                  if (combined && phone)
+                    await new Promise((resolve) => setTimeout(resolve, 400))
+                } else if (event.type === "key") inputs.push(active)
+                else if (event.type === "paste") inputs.push(`paste ${active}`)
+                else errors.push("unexpected input")
+                // Drop the first connection before acknowledging a keystroke.
+                // No part of this input should be replayed on the new socket.
+                if (flow === "recovery" && inputs.length === 1) viewer.close()
+              }
               return {
                 image,
-                generation: revision,
-                controls: [
-                  {
-                    id: stage,
-                    role: stage,
-                    label,
-                    focused: true,
-                    x: 40,
-                    y: 40,
-                    width: 400,
-                    height: 80,
-                  },
-                ],
+                generation: `${revision}:${active}`,
+                controls: roles.map((role, i) => ({
+                  id: role,
+                  role,
+                  label: labels[role],
+                  focused: role === active,
+                  ...bounds[i],
+                })),
               }
             },
           },
@@ -185,9 +217,12 @@ async function check(dir, browser, desktop, phone, success) {
         })
       }
       if (action === "commit") {
+        // Keep the response pending through both clicks on the first step.
+        if (!phone) await doubleClick.promise
+        const active = combined ? "password" : step.stage
         if (
-          body.sequence !== 1 ||
-          viewer.take(body.epoch, body.sequence) !== step.revision
+          body.sequence !== (combined ? 3 : 1) ||
+          viewer.take(body.epoch, body.sequence) !== `${revision}:${active}`
         )
           errors.push("invalid viewer receipt")
         if (success) {
@@ -205,12 +240,7 @@ async function check(dir, browser, desktop, phone, success) {
         } else {
           step =
             step.attemptsUsed === 0
-              ? {
-                  state: "rejected",
-                  reason: "identifier",
-                  revision: "rejected",
-                  attemptsUsed: 1,
-                }
+              ? { ...guided("username", 1), reason: "identifier" }
               : {
                   state: "desktop",
                   revision: "fallback",
@@ -222,10 +252,6 @@ async function check(dir, browser, desktop, phone, success) {
       }
       if (action === "status" && step.state === "checking")
         step = guided("code")
-      if (action === "retry") {
-        if (step.state !== "rejected") errors.push("unexpected retry")
-        step = guided("username", 1)
-      }
       if (action === "refresh") {
         if (step.state !== "review") errors.push("unexpected refresh")
         step = { ...step, revision: "account-refresh" }
@@ -258,9 +284,11 @@ async function check(dir, browser, desktop, phone, success) {
     })
   })
   try {
-    await page.goto(base + (phone ? "/fr" : "/en"))
-    const site = phone ? "Google" : "Amazon Canada"
-    const card = page.locator("article").first()
+    await page.goto(
+      `${base}/${phone ? "fr" : "en"}${combined ? "?facebook" : ""}`,
+    )
+    const site = combined ? "Facebook" : phone ? "Google" : "Amazon Canada"
+    let card = page.locator("article").first()
     const dialog = page.locator("dialog.ob-connect-dialog[open]")
     const button = (scope, en, fr) =>
       scope.getByRole("button", { name: phone ? fr : en, exact: true })
@@ -308,28 +336,207 @@ async function check(dir, browser, desktop, phone, success) {
         "The connection dialog must fit within the viewport",
       )
     }
-    const enter = async (stage) => {
-      const field = dialog.locator(`[data-private-control=${stage}]`)
-      await field.waitFor()
+    const field = (stage) =>
+      dialog.locator(`button[data-active-field=${stage}]`)
+    const commit = dialog.locator("[data-private-action=commit]")
+    const more = dialog.locator("[data-private-action=options]")
+    const warning = dialog.getByText(
+      phone ? /dernière modification/ : /last change may be missing/,
+    )
+    const checkedField = button(
+      dialog,
+      "I checked the field",
+      "J’ai vérifié le champ",
+    )
+    const touchKey = (key) =>
+      dialog.locator(".ob-private-keys").getByText(key, { exact: true })
+    const delayedPaste = async (target) => {
+      // Hold one fake read through another click and an Enter press.
+      const clipboard = await page.evaluateHandle(() => {
+        const pending = Promise.withResolvers()
+        const mock = {
+          reads: 0,
+          readText() {
+            this.reads++
+            return pending.promise
+          },
+          release: () => pending.resolve("a"),
+        }
+        Object.defineProperty(navigator, "clipboard", { value: mock })
+        return mock
+      })
+      const paste = button(dialog, "Paste", "Coller")
+      await activate(paste)
+      assert.ok(await commit.isDisabled())
+      assert.ok(await paste.isDisabled())
+      await paste.click({ force: true })
+      await target.press("Enter")
+      await commit.click({ force: true })
+      assert.equal(await clipboard.evaluate((mock) => mock.reads), 1)
+      assert.deepEqual(inputs, [])
+      expectActions()
+      await clipboard.evaluate((mock) => mock.release())
+      await commit.and(dialog.locator(":enabled")).waitFor()
+    }
+    const edit = async (stage, key) => {
+      const names = {
+        username: ["Email or phone", "Courriel ou téléphone"],
+        password: [`${site} password`, `Mot de passe ${site}`],
+        code: ["Verification code", "Code de vérification"],
+      }
+      const named = button(dialog, ...names[stage])
+      const switching = combined && stage === "password"
+      if (switching) await activate(named)
+      const target = field(stage)
+      if (switching && phone) {
+        // Tap during the delayed focus acknowledgement, without Playwright
+        // waiting for the key to be enabled. Never replay that missed key.
+        const { x, y, width, height } = await touchKey("x").boundingBox()
+        await page.touchscreen.tap(x + width / 2, y + height / 2)
+        await checkedField.waitFor()
+        await target.waitFor()
+        assert.ok(await commit.isDisabled())
+        assert.deepEqual(inputs, ["username", "focus password"])
+        await activate(checkedField)
+        assert.ok(await commit.isEnabled())
+      }
+      await target.waitFor()
       await checkDialog()
       assert.equal(await page.locator("iframe").count(), 0)
       assert.equal(sockets, 0)
-      await activate(field)
+      assert.equal(
+        await dialog.locator("[data-private-control]").count(),
+        bounds.length,
+      )
+      assert.equal(await dialog.locator("canvas").count(), bounds.length)
+      assert.equal(await dialog.locator("[data-active-field]").count(), 1)
+      const box = bounds[switching ? 1 : 0]
+      assert.deepEqual(
+        await target.locator("canvas").evaluate((canvas) => {
+          const [red, green] = canvas
+            .getContext("2d")
+            .getImageData(4, 4, 1, 1).data
+          return [canvas.width, canvas.height, red > 230, green > 230]
+        }),
+        [box.width, box.height, !switching, true],
+        "Only the selected field's pixels should appear in its canvas",
+      )
+      assert.equal(await dialog.locator(".ob-private-primary").count(), 1)
+      assert.ok(
+        await commit.and(dialog.locator(".ob-private-primary")).isVisible(),
+      )
+      assert.equal(await named.count(), 1)
+      assert.ok(await named.and(target).isVisible())
+      const tools = [
+        button(dialog, "Keyboard", "Clavier"),
+        button(dialog, "Paste", "Coller"),
+        button(dialog, "Zoom", "Agrandir"),
+      ]
+      for (const tool of tools) assert.equal(await tool.isVisible(), false)
+      if (!inputs.length) {
+        await activate(more)
+        for (const tool of tools) assert.ok(await tool.isVisible())
+        if (flow === "fallback") await delayedPaste(target)
+        await activate(more)
+        if (flow === "fallback") return
+      }
+      if (!switching) await activate(target)
       if (phone) {
-        await dialog
-          .locator(".ob-private-keys")
-          .getByText("a", { exact: true })
-          .tap()
+        await touchKey(key).tap()
         await checkDialog()
-      } else await page.keyboard.type("a")
-      await activate(dialog.locator("[data-private-action=commit]"))
-      await field.waitFor({ state: "detached" })
+      } else if (combined && stage === "username") {
+        // A status read initiated by a second card cannot disable the
+        // focused field or silently drop the owner's next character.
+        statusGate = {
+          started: Promise.withResolvers(),
+          release: Promise.withResolvers(),
+        }
+        await page.evaluate(() =>
+          document.dispatchEvent(new Event("visibilitychange")),
+        )
+        await statusGate.started.promise
+        assert.ok(await target.and(page.locator(":focus")).isVisible())
+        assert.ok(await target.isEnabled())
+        await page.keyboard.type(key)
+        statusGate.release.resolve()
+        statusGate = undefined
+        expectActions("status")
+      } else await page.keyboard.type(key)
     }
-    await enter("username")
-    if (success) {
+    const submit = async (stage) => {
+      assert.ok(await commit.isEnabled())
+      const original = await field(stage).elementHandle()
+      if (!phone && !actions.includes("commit"))
+        await commit.dblclick().finally(doubleClick.resolve)
+      else await activate(commit)
+      await original.waitForElementState("hidden")
+    }
+    const enter = async (stage, key = "a") => {
+      await edit(stage, key)
+      await submit(stage)
+    }
+    await field("username").waitFor()
+    expectActions("status", "open", "attach")
+    if (flow === "recovery") {
+      await edit("username", "x")
+      await warning.waitFor()
+      expectActions("status", "attach")
+      const stillBlocked = async () => {
+        assert.ok(await warning.isVisible())
+        assert.ok(await checkedField.isVisible())
+        assert.ok(await commit.isDisabled())
+        await field("username").press("Enter")
+        await commit.click({ force: true })
+        expectActions()
+      }
+      await stillBlocked()
+      // Neither a denied clipboard read nor an empty paste confirms that
+      // the last input arrived. Do not read the host's real clipboard.
+      await page.evaluate((deny) => {
+        Object.defineProperty(navigator, "clipboard", {
+          value: {
+            async readText() {
+              if (deny) throw new DOMException("Denied", "NotAllowedError")
+              return ""
+            },
+          },
+        })
+      }, !phone)
+      await activate(more)
+      await choose("Paste", "Coller")
+      await dialog
+        .getByText(phone ? /Impossible de coller/ : /Couldn’t paste/)
+        .waitFor()
+      await activate(more)
+      await stillBlocked()
+      assert.deepEqual(inputs, ["username"])
+      assert.deepEqual(discarded, ["username"])
+      // Move from Chat to the second rendering of the same request. Only
+      // the check obligation follows the owner, never a queued input.
+      await choose("Close", "Fermer")
+      card = page.locator("article").last()
+      await card.evaluate((node) => {
+        node.parentElement.hidden = false
+        document.querySelector("article").style.display = "none"
+      })
+      current = await launch("Resume sign-in", "Reprendre la connexion")
+      await warning.waitFor()
+      expectActions("status", "attach")
+      await stillBlocked()
+      await edit("username", "a")
+      await stillBlocked()
+      await activate(checkedField)
+      expectActions()
+      await submit("username")
+    } else if (combined) {
+      await edit("username", "a")
+      await enter("password", "b")
+    } else await enter("username")
+    if (flow === "recovery") {
       // Closing releases the current viewer. Resume must check the existing
       // request and reattach at the password without resubmitting the name.
-      await dialog.locator("[data-private-control=password]").waitFor()
+      await field("password").waitFor()
+      expectActions("commit", "attach")
       await checkDialog()
       if (phone) await choose("Close", "Fermer")
       else {
@@ -339,13 +546,80 @@ async function check(dir, browser, desktop, phone, success) {
           .waitFor()
       }
       current = await launch("Resume sign-in", "Reprendre la connexion")
+      await field("password").waitFor()
+      expectActions("status", "attach")
+      // Simulate a suspended tab. A fresh status on return must precede
+      // the next ticket, even when the active field stays the same.
+      const visibility = (hidden) =>
+        page.evaluate((value) => {
+          Object.defineProperty(document, "hidden", {
+            configurable: true,
+            value,
+          })
+          document.dispatchEvent(new Event("visibilitychange"))
+        }, hidden)
+      const abandonedPaste =
+        !phone &&
+        (await page.evaluateHandle(() => {
+          const pending = Promise.withResolvers()
+          navigator.clipboard.readText = () => pending.promise
+          return pending
+        }))
+      if (abandonedPaste) {
+        await activate(more)
+        await choose("Paste", "Coller")
+        assert.ok(await commit.isDisabled())
+      }
+      await visibility(true)
+      await field("password").waitFor({ state: "hidden" })
+      assert.equal(await commit.isVisible(), false)
+      assert.ok(
+        await dialog
+          .locator("canvas")
+          .evaluateAll((nodes) =>
+            nodes.every(
+              (canvas) =>
+                !canvas.width ||
+                canvas.getContext("2d").getImageData(4, 4, 1, 1).data[3] === 0,
+            ),
+          ),
+        "Private pixels must be cleared while the tab is hidden",
+      )
+      expectActions()
+      if (abandonedPaste)
+        await abandonedPaste.evaluate((pending) => pending.resolve("ignored"))
+      if (phone) step = { ...step, revision: "password-wake" }
+      await visibility(false)
+      await field("password").waitFor()
+      // With an unchanged revision the visibility check can complete before
+      // the recovering viewer joins it. Permit only that extra read.
+      if (!phone && actions.length - checked === 3)
+        expectActions("status", "status", "attach")
+      else expectActions("status", "attach")
+      if (abandonedPaste) {
+        await warning.waitFor()
+        assert.ok(await commit.isDisabled())
+        await activate(checkedField)
+      } else {
+        assert.equal(await checkedField.count(), 0)
+      }
       await enter("password")
-      assert.deepEqual(discarded, ["password"])
+      assert.deepEqual(discarded, [
+        "username",
+        "username",
+        "password",
+        "password",
+      ])
       await dialog
         .getByText(phone ? /Confirmez la connexion/ : /sign-in on your device/)
         .waitFor()
       await checkDialog()
-      await enter("code")
+      await enter("code", "7")
+      expectActions("commit", "status", "attach", "commit")
+    } else if (combined) {
+      expectActions("commit")
+    }
+    if (success) {
       await dialog.locator("img.ob-private-account").waitFor()
       await checkDialog()
       assert.equal(await page.locator("iframe, input, canvas").count(), 0)
@@ -363,24 +637,17 @@ async function check(dir, browser, desktop, phone, success) {
       await page.getByText("Done").waitFor()
       assert.equal(await page.locator("dialog[open]").count(), 0)
       assert.equal(sockets, 0)
-      assert.deepEqual(actions, [
-        "status",
-        "open",
-        "attach",
-        "commit",
-        "attach",
-        "status",
-        "attach",
-        "commit",
-        "status",
-        "attach",
-        "commit",
-        "refresh",
-        "finish",
-      ])
+      assert.deepEqual(
+        inputs,
+        combined
+          ? ["username", "focus password", "password"]
+          : ["username", "username", "password", "code"],
+      )
+      expectActions("refresh", "finish")
       assert.deepEqual(errors, [])
       console.log(
         phone ? "French touch" : "English desktop",
+        site,
         "guided sign-in passed",
       )
       return
@@ -392,18 +659,25 @@ async function check(dir, browser, desktop, phone, success) {
       `Continuer sur ${site}`,
     )
     await dialog.getByText(phone ? /reste un essai/ : /one try left/).waitFor()
+    await field("username").waitFor()
     await checkDialog()
+    assert.match(
+      await dialog.getByRole("alert").innerText(),
+      phone ? /n’a pas reconnu/ : /didn’t recognize/,
+    )
+    assert.equal(await retry.count(), 0)
     assert.equal(await fallback.count(), 0)
-    assert.equal(await page.locator("iframe, canvas").count(), 0)
+    assert.equal(await page.locator("iframe").count(), 0)
     assert.equal(sockets, 0)
-    await activate(retry)
-    await enter("username")
+    expectActions("commit", "attach")
+    await enter("username", "b")
     await dialog
       .getByText(
         phone ? /deux essais ont échoué/ : /Both sign-in attempts failed/,
       )
       .waitFor()
     await fallback.waitFor()
+    expectActions("commit")
     await checkDialog()
     assert.equal(await retry.count(), 0)
     assert.equal(await page.locator("iframe, canvas").count(), 0)
@@ -472,18 +746,8 @@ async function check(dir, browser, desktop, phone, success) {
     await page.getByText("Done").waitFor()
     assert.equal(await page.locator("dialog[open]").count(), 0)
     assert.equal(sockets, 2)
-    assert.deepEqual(actions, [
-      "status",
-      "open",
-      "attach",
-      "commit",
-      "retry",
-      "attach",
-      "commit",
-      "finish",
-      "finish",
-      ...(phone ? ["status"] : []),
-    ])
+    assert.deepEqual(inputs, ["paste username", "username"])
+    expectActions("finish", "finish", ...(phone ? ["status"] : []))
     assert.deepEqual(errors, [])
     console.log(phone ? "French touch" : "English desktop", "passed", {
       sockets,
@@ -516,7 +780,9 @@ import "../../src/app.css"
 import { DesktopWebsiteLogin } from "../../src/DesktopWebsiteLogin"
 const en = location.pathname === "/en"
 const item = { id:"q1", threadId:"ses_test", label:"Review account", expiresAt:Date.now()+900000,
-  spec: {signIn:{chrome:true, ...(en
+  spec: {signIn:{chrome:true, ...(location.search === "?facebook"
+    ? {desktop:"Facebook", origin:"https://www.facebook.com"}
+    : en
     ? {desktop:"Amazon Canada", origin:"https://www.amazon.ca"}
     : {desktop:"Google", origin:"https://accounts.google.com"})}} }
 function App() {
@@ -547,8 +813,8 @@ createRoot(document.querySelector("#root")).render(<App/>)
     desktop = await fixture(dir, chromium, executablePath)
     browser = await chromium.launch({ executablePath })
     for (const phone of [false, true]) {
-      await check(dir, browser, desktop, phone, true)
-      await check(dir, browser, desktop, phone, false)
+      for (const flow of ["recovery", "combined", "fallback"])
+        await check(dir, browser, desktop, phone, flow)
     }
   } finally {
     await browser?.close()

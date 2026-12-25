@@ -1,7 +1,15 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from "react"
+import {
+  type KeyboardEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 import type { WebsiteResult } from "./WebsiteLogin"
 import {
+  connectionFields,
   connectWebsiteViewer,
+  fieldCrops,
   type ViewerEvent,
   type ViewerFrame,
 } from "./website-viewer"
@@ -14,6 +22,11 @@ export type ViewerProps = {
   interacted: boolean
   busy: boolean
   stage?: string
+  connection?: boolean
+  entryCheck?: { current: string | undefined }
+  revision?: string
+  identifier?: WebsiteResult["identifier"]
+  recover?: () => Promise<boolean>
   attach: () => Promise<WebsiteResult>
   run: (action: string, data?: Record<string, unknown>) => void
 }
@@ -45,6 +58,8 @@ type Notice =
   | "opening"
   | "paused"
   | "occupied"
+  | "restoring"
+  | "check"
 const keys = new Set([
   "Backspace",
   "Delete",
@@ -75,16 +90,34 @@ function fieldLabel(field: Control, en: boolean, site: string) {
 }
 
 export function PrivateChromeView(props: ViewerProps) {
-  const { en, manual, readOnly, run, site, stage, busy } = props
+  const { en, manual, readOnly, run, site, stage, busy, connection } = props
   const t = (fr: string, english: string) => (en ? english : fr)
   const current = useRef(props)
   current.current = props
-  const surface = useRef<HTMLButtonElement>(null)
-  const canvas = useRef<HTMLCanvasElement>(null)
+  const viewer = useRef<HTMLDivElement>(null)
+  const focusField = () =>
+    viewer.current
+      ?.querySelector<HTMLButtonElement>(
+        "[data-active-field], .ob-private-pixels",
+      )
+      ?.focus({ preventScroll: true })
+  const focusNext = useRef(false)
   const client = useRef<Client | null>(null)
   const displayed = useRef("")
+  const selected = useRef("")
   const changing = useRef(0)
+  const pasteClient = useRef<Client | null>(null)
+  const [pasting, setPasting] = useState(false)
   const submitting = useRef(false)
+  const committed = useRef(false)
+  const retried = useRef(false)
+  // This gate survives a reconnect, a minimized modal and changes to
+  // transient messages (e.g. a failed paste). Never retain the input.
+  const localCheck = useRef<string | undefined>(undefined)
+  const revision = props.revision ?? "current"
+  const checkEntry = props.entryCheck ?? localCheck
+  const [requiresCheck, setRequiresCheck] = useState(false)
+  const interrupt = useRef<() => void>(undefined)
   const [reload, setReload] = useState(0)
   const [notice, setNotice] = useState<Notice | null>("opening")
   const [controls, setControls] = useState<Control[]>([])
@@ -92,15 +125,39 @@ export function PrivateChromeView(props: ViewerProps) {
   const [keyboard, setKeyboard] = useState(false)
   const [zoom, setZoom] = useState(false)
   const [waiting, setWaiting] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  const [options, setOptions] = useState(false)
   const width = manual ? 960 : 480,
     height = manual ? 720 : 216
 
+  useLayoutEffect(() => {
+    if (
+      ready &&
+      focusNext.current &&
+      viewer.current &&
+      foreground(viewer.current)
+    ) {
+      focusNext.current = false
+      focusField()
+    }
+  })
+
   useEffect(() => {
-    const button = surface.current
-    const screen = canvas.current
-    if (!button || !screen) return
+    if (notice !== "restoring" || busy) return
+    const timer = setTimeout(() => {
+      setNotice("opening")
+      setReload((n) => n + 1)
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [notice, busy])
+
+  useEffect(() => {
+    const root = viewer.current
+    if (!root) return
+    const screens = Array.from(root.querySelectorAll("canvas"))
     let ended = false,
-      started = false
+      started = false,
+      resume = false
     let serial = 0,
       drawn = 0
     let timeout: ReturnType<typeof setTimeout>
@@ -108,21 +165,42 @@ export function PrivateChromeView(props: ViewerProps) {
       if (ended) return
       ended = true
       clearTimeout(timeout)
+      if (connection && (client.current?.unsettled() || pasteClient.current))
+        checkEntry.current = revision
+      pasteClient.current = null
       client.current?.close()
       client.current = null
       displayed.current = ""
+      selected.current = ""
+      focusNext.current = false
       // Reset the backing store synchronously, even when the page is frozen.
-      screen.width = width
+      for (const screen of screens) screen.width = 0
     }
-    const stop = (why: Notice) => {
+    const stop = (why: Notice, retryable = false) => {
       if (ended) return
       close()
       setControls([])
       setKeyboard(false)
+      setOptions(false)
+      setSwitching(false)
       setReady(false)
       setWaiting(false)
+      setPasting(false)
       setNotice(why)
+      // Try one ordinary disconnect per revision. Returning to a paused
+      // tab and choosing Reconnect are separate owner actions.
+      if (
+        connection &&
+        current.current.recover &&
+        !committed.current &&
+        (why === "paused" || (retryable && !retried.current))
+      ) {
+        if (retryable) retried.current = true
+        resume = true
+        if (foreground(root)) check()
+      }
     }
+    interrupt.current = () => stop("interrupted")
     const render = (frame: ViewerFrame) => {
       if (ended) return
       if (
@@ -136,46 +214,70 @@ export function PrivateChromeView(props: ViewerProps) {
       image.onerror = () => stop("interrupted")
       image.onload = () => {
         if (ended || order <= drawn) return
-        if (!foreground(button)) return stop("paused")
-        const context = screen.getContext("2d")
-        if (
-          !context ||
-          image.naturalWidth !== width ||
-          image.naturalHeight !== height
-        )
+        if (!foreground(root)) return stop("paused")
+        if (image.naturalWidth !== width || image.naturalHeight !== height)
           return stop("interrupted")
-        context.drawImage(image, 0, 0)
+        if (connection) {
+          const crops = fieldCrops(frame, stage)
+          if (!crops || crops.length !== screens.length)
+            return stop("interrupted")
+          for (const [i, { x, y, width, height }] of crops.entries()) {
+            const screen = screens[i]
+            screen.width = width
+            screen.height = height
+            const context = screen.getContext("2d")
+            if (!context) return stop("interrupted")
+            context.drawImage(image, x, y, width, height, 0, 0, width, height)
+          }
+          selected.current = frame.controls.find((c) => c.focused)?.id ?? ""
+        } else {
+          const screen = screens[0]
+          if (screen.width !== width) screen.width = width
+          const context = screen.getContext("2d")
+          if (!context) return stop("interrupted")
+          context.drawImage(image, 0, 0)
+        }
         clearTimeout(timeout)
         drawn = order
         displayed.current = frame.generation
         setControls(frame.controls)
         setReady(true)
         client.current?.displayed(frame.generation, frame.sequence)
-        if (frame.sequence >= changing.current) changing.current = 0
+        if (changing.current && frame.sequence >= changing.current) {
+          changing.current = 0
+          setSwitching(false)
+          if (connection) focusNext.current = true
+        }
         if (!started) {
           started = true
-          setNotice(null)
+          setRequiresCheck(checkEntry.current === revision)
+          setNotice(checkEntry.current === revision ? "check" : null)
           if ((reload || current.current.interacted) && !manual)
-            requestAnimationFrame(() => {
-              if (!ended && foreground(button))
-                button.focus({ preventScroll: true })
-            })
+            focusNext.current = true
         }
       }
       image.src = `data:image/jpeg;base64,${frame.image}`
     }
     const begin = async () => {
-      if (ended || !foreground(button)) return stop("paused")
+      if (ended || !foreground(root)) return stop("paused")
       submitting.current = false
+      committed.current = false
       changing.current = 0
       setNotice("opening")
       try {
+        if (connection && reload) {
+          if (!(await current.current.recover?.())) return stop("interrupted")
+          if (ended || !foreground(root)) return stop("paused")
+        }
         // Do not broadcast attach receipts to the sibling card or store the
         // ticket in React state, history, a URL or a reconnect cache.
         const response = await current.current.attach()
-        if (ended || !foreground(button)) return stop("paused")
+        if (ended) return
         if (response.state !== "ticket" || !response.ticket) {
-          stop(response.state === "busy" ? "occupied" : "interrupted")
+          stop(
+            response.state === "busy" ? "occupied" : "interrupted",
+            response.state === "offline",
+          )
           if (
             response.state === "stale" ||
             response.state === "gone" ||
@@ -184,14 +286,18 @@ export function PrivateChromeView(props: ViewerProps) {
             current.current.run("status")
           return
         }
-        timeout = setTimeout(() => stop("interrupted"), 10000)
+        if (!foreground(root)) return stop("paused")
+        timeout = setTimeout(() => stop("interrupted", true), 10000)
         client.current = connectWebsiteViewer(
           response.ticket,
           render,
-          (reason) => {
+          (reason, retryable) => {
             if (ended) return
-            stop("interrupted")
-            if (reason === "changed" && !submitting.current)
+            stop("interrupted", retryable)
+            if (
+              reason === "changed" &&
+              !(connection ? committed.current : submitting.current)
+            )
               current.current.run("status")
           },
         )
@@ -201,7 +307,11 @@ export function PrivateChromeView(props: ViewerProps) {
     }
     const pause = () => stop("paused")
     const check = () => {
-      if (!ended && !foreground(button)) pause()
+      if (!foreground(root)) return pause()
+      if (resume) {
+        resume = false
+        setNotice("restoring")
+      }
     }
     const observer = new MutationObserver(check)
     observer.observe(document.body, {
@@ -212,6 +322,7 @@ export function PrivateChromeView(props: ViewerProps) {
     })
     document.addEventListener("visibilitychange", check)
     window.addEventListener("pagehide", pause)
+    window.addEventListener("pageshow", check)
     // Wait for a dialog to enter the top layer and for Strict Mode cleanup.
     const task = setTimeout(begin, 0)
     return () => {
@@ -219,44 +330,61 @@ export function PrivateChromeView(props: ViewerProps) {
       observer.disconnect()
       document.removeEventListener("visibilitychange", check)
       window.removeEventListener("pagehide", pause)
+      window.removeEventListener("pageshow", check)
+      interrupt.current = undefined
       close()
     }
-  }, [reload, width, height, manual])
+  }, [reload, width, height, manual, connection, stage, checkEntry, revision])
 
   const active = controls.find((c) => c.focused && c.role !== "button")
+  const missedInput = () => {
+    if (connection) {
+      checkEntry.current = revision
+      setRequiresCheck(true)
+    }
+    setNotice("changed")
+  }
   const input = (event: ViewerEvent) => {
-    const button = surface.current
+    const root = viewer.current
     if (
-      !button ||
-      !foreground(button) ||
+      !root ||
+      !foreground(root) ||
       !ready ||
       readOnly ||
       busy ||
       submitting.current
     )
       return
+    if (pasteClient.current) return missedInput()
+    if (connection && active?.id !== selected.current) return missedInput()
     const sent = !changing.current && client.current?.input(event)
-    if (!sent) return setNotice("changed")
+    if (!sent) return missedInput()
     if (
       event.type === "focus" ||
       event.type === "pointer" ||
       event.type === "scroll" ||
       (event.type === "key" &&
         ["Tab", "Shift+Tab", "Enter"].includes(event.key))
-    )
+    ) {
       changing.current = sent
-    if (notice !== "changed") setNotice(null)
+      if (connection) setSwitching(true)
+    } else if (notice !== "changed" && checkEntry.current !== revision) {
+      setNotice(null)
+    }
   }
   const submit = async () => {
     const c = client.current
     if (
       !c ||
+      pasteClient.current ||
+      checkEntry.current === revision ||
       notice === "changed" ||
+      (connection && (changing.current || selected.current !== active?.id)) ||
       !ready ||
       submitting.current ||
       busy ||
-      !surface.current ||
-      !foreground(surface.current)
+      !viewer.current ||
+      !foreground(viewer.current)
     )
       return
     submitting.current = true
@@ -265,18 +393,15 @@ export function PrivateChromeView(props: ViewerProps) {
       const receipt = await c.commit()
       if (
         client.current === c &&
-        surface.current &&
-        foreground(surface.current)
-      )
+        viewer.current &&
+        foreground(viewer.current)
+      ) {
+        committed.current = true
         run(manual ? "finish" : "commit", receipt)
+      }
     } catch {
       if (client.current !== c) return
-      c.close()
-      client.current = null
-      if (canvas.current) canvas.current.width = width
-      setReady(false)
-      setWaiting(false)
-      setNotice("interrupted")
+      interrupt.current?.()
       run("status")
     }
   }
@@ -293,15 +418,26 @@ export function PrivateChromeView(props: ViewerProps) {
   const pasteOnce = async () => {
     const generation = displayed.current,
       c = client.current
+    if (!c || pasteClient.current || submitting.current) return
+    pasteClient.current = c
+    setPasting(true)
+    let value: string
     try {
-      const value = await navigator.clipboard.readText()
-      if (c !== client.current || generation !== displayed.current)
-        return setNotice("changed")
-      paste(value)
-      surface.current?.focus({ preventScroll: true })
+      value = await navigator.clipboard.readText()
     } catch {
-      setNotice("paste")
+      if (c === client.current) setNotice("paste")
+      return
+    } finally {
+      if (pasteClient.current === c) {
+        pasteClient.current = null
+        setPasting(false)
+      }
     }
+    if (c !== client.current) return
+    if (generation !== displayed.current || changing.current)
+      return missedInput()
+    paste(value)
+    focusField()
   }
 
   const keyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -318,6 +454,7 @@ export function PrivateChromeView(props: ViewerProps) {
     )
       return
     if (key === "Tab") {
+      if (connection) return
       const fields = controls.filter((c) => c.role !== "button")
       const index = fields.findIndex((c) => c.focused)
       if (index < 0 || !fields[index + (event.shiftKey ? -1 : 1)]) return
@@ -328,11 +465,17 @@ export function PrivateChromeView(props: ViewerProps) {
     if (key === "Enter" || keys.has(key) || /^[^\p{C}]$/u.test(key)) {
       event.preventDefault()
       event.stopPropagation()
-      if (!active) return setNotice("changed")
+      if (
+        !active ||
+        (connection && event.currentTarget.dataset.activeField !== active.role)
+      )
+        return missedInput()
       if (key === "Enter" && !manual) {
         if (event.repeat) return
-        if (stage === "credentials" && active.role === "username")
+        if (stage === "credentials" && active.role === "username") {
+          if (connection) return input({ type: "focus", id: controls[1].id })
           return input({ type: "key", key: "Tab" })
+        }
         return void submit()
       }
       input({ type: "key", key })
@@ -340,10 +483,20 @@ export function PrivateChromeView(props: ViewerProps) {
   }
   const notes: Record<Notice, string> = {
     opening: t("Ouverture de la connexion…", "Opening sign-in…"),
-    changed: t(
-      "Vérifiez le champ actif avant de poursuivre. La dernière saisie n’a pas été envoyée.",
-      "Check the active field before continuing. Your last input wasn’t sent.",
+    restoring: t("Reconnexion…", "Reconnecting…"),
+    check: t(
+      "Vérifiez votre saisie. Votre dernière modification a peut-être été perdue.",
+      "Check your entry. Your last change may be missing.",
     ),
+    changed: connection
+      ? t(
+          "Une partie de votre saisie n’a pas été envoyée. Vérifiez le champ.",
+          "Some input wasn’t sent. Check your entry.",
+        )
+      : t(
+          "Vérifiez le champ actif avant de poursuivre. La dernière saisie n’a pas été envoyée.",
+          "Check the active field before continuing. Your last input wasn’t sent.",
+        ),
     paste: t(
       "Impossible de coller. Sélectionnez le champ, puis collez une seule ligne.",
       "Couldn’t paste. Select a field, then paste a single line.",
@@ -352,10 +505,15 @@ export function PrivateChromeView(props: ViewerProps) {
       "La fenêtre de connexion a été masquée. Reconnectez-vous pour continuer.",
       "The sign-in window was hidden. Reconnect to continue.",
     ),
-    occupied: t(
-      "La fenêtre de connexion est déjà ouverte. Fermez-la sur l’autre écran pour continuer.",
-      "The sign-in window is already open. Close it on the other screen to continue.",
-    ),
+    occupied: connection
+      ? t(
+          "Cette connexion est déjà ouverte. Fermez l’autre fenêtre ou attendez un instant avant de vous reconnecter.",
+          "Sign-in is already open. Close the other window or wait a moment, then reconnect.",
+        )
+      : t(
+          "La fenêtre de connexion est déjà ouverte. Fermez-la sur l’autre écran pour continuer.",
+          "The sign-in window is already open. Close it on the other screen to continue.",
+        ),
     interrupted: t(
       "La connexion a été interrompue. Reconnectez-vous ou annulez.",
       "The sign-in window disconnected. Reconnect or cancel.",
@@ -372,33 +530,61 @@ export function PrivateChromeView(props: ViewerProps) {
         ? t("Continuer", "Continue")
         : t("Se connecter", "Sign in")
   const disabled = busy || waiting
+  const pending = notice === "opening" || notice === "restoring"
   const key = (key: string) => input({ type: "key", key })
+  const commit = (
+    <button
+      type="button"
+      data-private-action={manual ? "finish" : "commit"}
+      className={readOnly ? "" : "ob-private-primary"}
+      disabled={
+        disabled ||
+        pasting ||
+        switching ||
+        requiresCheck ||
+        notice === "changed"
+      }
+      onClick={(e) => {
+        if (e.isTrusted) void submit()
+      }}
+    >
+      {commitLabel}
+    </button>
+  )
   return (
-    <div className="ob-private-viewer">
+    <div ref={viewer} className="ob-private-viewer">
       {notice && !busy && (
-        <output className={notice === "opening" ? "" : "ob-private-error"}>
+        <output className={pending ? "" : "ob-private-error"}>
           {notes[notice]}
         </output>
       )}
-      {ready && notice === "changed" && (
+      {ready && requiresCheck && notice !== "changed" && notice !== "check" && (
+        <output className="ob-private-error">{notes.check}</output>
+      )}
+      {ready && (requiresCheck || notice === "changed") && (
         <button
           type="button"
+          disabled={disabled || switching || pasting}
           onClick={(event) => {
-            if (!event.isTrusted) return
+            if (!event.isTrusted || !foreground(event.currentTarget)) return
+            setRequiresCheck(false)
             setNotice(null)
-            surface.current?.focus({ preventScroll: true })
+            checkEntry.current = undefined
+            focusField()
           }}
         >
           {t("J’ai vérifié le champ", "I checked the field")}
         </button>
       )}
-      {!ready && notice !== "opening" && (
+      {!ready && !pending && (
         <button
           type="button"
           disabled={busy}
           onClick={(e) => {
-            if (e.isTrusted) {
-              run("status")
+            if (e.isTrusted && foreground(e.currentTarget)) {
+              if (!connection) run("status")
+              setNotice("opening")
+              retried.current = false
               setReload((n) => n + 1)
             }
           }}
@@ -414,48 +600,111 @@ export function PrivateChromeView(props: ViewerProps) {
           )}
         </p>
       )}
-      <div className="ob-private-screen" data-zoom={zoom} data-ready={ready}>
-        <button
-          ref={surface}
-          type="button"
-          className="ob-private-pixels"
-          disabled={!ready || disabled || readOnly}
-          aria-label={label}
-          onPointerUp={(event) => {
-            if (event.isTrusted && event.pointerType === "touch")
-              setKeyboard(true)
-          }}
-          onClick={(e) => {
-            if (!e.isTrusted || !e.detail) return
-            e.currentTarget.focus({ preventScroll: true })
-            const rect = e.currentTarget.getBoundingClientRect()
-            const x = Math.floor(((e.clientX - rect.left) * width) / rect.width)
-            const y = Math.floor(
-              ((e.clientY - rect.top) * height) / rect.height,
-            )
-            const hit = controls.find(
-              (c) =>
-                x >= c.x && y >= c.y && x < c.x + c.width && y < c.y + c.height,
-            )
-            if (hit && (!hit.focused || hit.role === "button"))
-              input({ type: "pointer", x, y })
-          }}
-          onKeyDown={keyDown}
-          onPaste={(e) => {
-            e.preventDefault()
-            e.stopPropagation()
-            if (e.isTrusted) paste(e.clipboardData.getData("text/plain"))
-          }}
-          style={{ width: zoom ? width : "100%" }}
+      {connection ? (
+        <div
+          className="ob-private-fields"
+          data-zoom={zoom}
+          data-ready={ready}
+          hidden={!ready}
         >
-          <canvas
-            ref={canvas}
-            width={width}
-            height={height}
-            data-private-viewer={manual ? "manual" : "guided"}
-          />
-        </button>
-      </div>
+          {connectionFields(stage).map((role, i) => {
+            const field = controls[i]
+            const name =
+              field &&
+              fieldLabel(
+                role === "username" && props.identifier === "email"
+                  ? { ...field, label: "Email" }
+                  : field,
+                en,
+                site,
+              )
+            return (
+              <button
+                type="button"
+                key={role}
+                className="ob-private-field"
+                disabled={!ready || disabled || readOnly}
+                data-private-control={field?.role}
+                data-active-field={field?.focused ? role : undefined}
+                aria-label={name}
+                aria-pressed={field?.focused}
+                onFocus={(e) => {
+                  if (e.isTrusted && field && !field.focused)
+                    input({ type: "focus", id: field.id })
+                }}
+                onPointerUp={(e) => {
+                  if (e.isTrusted && e.pointerType === "touch")
+                    setKeyboard(true)
+                }}
+                onClick={(e) => {
+                  if (e.isTrusted)
+                    e.currentTarget.focus({ preventScroll: true })
+                }}
+                onKeyDown={keyDown}
+                onPaste={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  if (!e.isTrusted) return
+                  if (!field?.focused) return missedInput()
+                  paste(e.clipboardData.getData("text/plain"))
+                }}
+              >
+                <span>{name}</span>
+                <canvas
+                  data-private-viewer="guided"
+                  style={{ width: zoom ? "150%" : "100%" }}
+                />
+              </button>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="ob-private-screen" data-zoom={zoom} data-ready={ready}>
+          <button
+            type="button"
+            className="ob-private-pixels"
+            disabled={!ready || disabled || readOnly}
+            aria-label={label}
+            onPointerUp={(event) => {
+              if (event.isTrusted && event.pointerType === "touch")
+                setKeyboard(true)
+            }}
+            onClick={(e) => {
+              if (!e.isTrusted || !e.detail) return
+              e.currentTarget.focus({ preventScroll: true })
+              const rect = e.currentTarget.getBoundingClientRect()
+              const x = Math.floor(
+                ((e.clientX - rect.left) * width) / rect.width,
+              )
+              const y = Math.floor(
+                ((e.clientY - rect.top) * height) / rect.height,
+              )
+              const hit = controls.find(
+                (c) =>
+                  x >= c.x &&
+                  y >= c.y &&
+                  x < c.x + c.width &&
+                  y < c.y + c.height,
+              )
+              if (hit && (!hit.focused || hit.role === "button"))
+                input({ type: "pointer", x, y })
+            }}
+            onKeyDown={keyDown}
+            onPaste={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              if (e.isTrusted) paste(e.clipboardData.getData("text/plain"))
+            }}
+            style={{ width: zoom ? width : "100%" }}
+          >
+            <canvas
+              width={width}
+              height={height}
+              data-private-viewer={manual ? "manual" : "guided"}
+            />
+          </button>
+        </div>
+      )}
       {ready && (
         <>
           {!readOnly && manual && !controls.length && (
@@ -466,7 +715,7 @@ export function PrivateChromeView(props: ViewerProps) {
               )}
             </small>
           )}
-          {!readOnly && (
+          {!connection && !readOnly && (
             <div className="ob-private-semantics">
               <span aria-live="polite">{label}</span>
               {controls.map((c) => (
@@ -488,7 +737,7 @@ export function PrivateChromeView(props: ViewerProps) {
                     if (!e.isTrusted) return
                     if (!c.focused || c.role === "button")
                       input({ type: "focus", id: c.id })
-                    surface.current?.focus({ preventScroll: true })
+                    focusField()
                   }}
                 >
                   {fieldLabel(c, en, site)}
@@ -496,58 +745,65 @@ export function PrivateChromeView(props: ViewerProps) {
               ))}
             </div>
           )}
-          <div className="ob-login-tools">
-            {!readOnly && (
-              <>
-                <button
-                  type="button"
-                  disabled={!active || disabled}
-                  onClick={(e) => {
-                    if (e.isTrusted) void pasteOnce()
-                  }}
-                >
-                  {t("Coller", "Paste")}
-                </button>
-                <button
-                  type="button"
-                  aria-expanded={keyboard}
-                  disabled={!active || disabled}
-                  onClick={(e) => {
-                    if (e.isTrusted) setKeyboard(!keyboard)
-                  }}
-                >
-                  {t("Clavier", "Keyboard")}
-                </button>
-              </>
-            )}
-            <button type="button" onClick={() => setZoom(!zoom)}>
-              {zoom ? t("Ajuster", "Fit") : t("Agrandir", "Zoom")}
-            </button>
-            {manual && !readOnly && (
-              <>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={(e) => {
-                    if (e.isTrusted) input({ type: "scroll", dy: -460 })
-                  }}
-                >
-                  ↑ {t("Haut", "Up")}
-                </button>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={(e) => {
-                    if (e.isTrusted) input({ type: "scroll", dy: 460 })
-                  }}
-                >
-                  ↓ {t("Bas", "Down")}
-                </button>
-              </>
-            )}
-          </div>
+          {(!connection || options) && (
+            <div className="ob-login-tools">
+              {!readOnly && (
+                <>
+                  <button
+                    type="button"
+                    disabled={!active || disabled || switching || pasting}
+                    onClick={(e) => {
+                      if (e.isTrusted) void pasteOnce()
+                    }}
+                  >
+                    {t("Coller", "Paste")}
+                  </button>
+                  <button
+                    type="button"
+                    aria-expanded={keyboard}
+                    disabled={!active || disabled || switching}
+                    onClick={(e) => {
+                      if (e.isTrusted) setKeyboard(!keyboard)
+                    }}
+                  >
+                    {t("Clavier", "Keyboard")}
+                  </button>
+                </>
+              )}
+              <button type="button" onClick={() => setZoom(!zoom)}>
+                {zoom ? t("Ajuster", "Fit") : t("Agrandir", "Zoom")}
+              </button>
+              {manual && !readOnly && (
+                <>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={(e) => {
+                      if (e.isTrusted) input({ type: "scroll", dy: -460 })
+                    }}
+                  >
+                    ↑ {t("Haut", "Up")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={(e) => {
+                      if (e.isTrusted) input({ type: "scroll", dy: 460 })
+                    }}
+                  >
+                    ↓ {t("Bas", "Down")}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           {!readOnly && keyboard && active && (
-            <TouchKeyboard en={en} press={key} disabled={disabled} />
+            <TouchKeyboard
+              en={en}
+              digitsFirst={connection && stage === "code"}
+              press={key}
+              disabled={disabled}
+            />
           )}
           {readOnly && (
             <button
@@ -562,17 +818,21 @@ export function PrivateChromeView(props: ViewerProps) {
               {t("Continuer ici", "Continue here")}
             </button>
           )}
-          <button
-            type="button"
-            data-private-action={manual ? "finish" : "commit"}
-            className={readOnly ? "" : "ob-private-primary"}
-            disabled={disabled || notice === "changed"}
-            onClick={(e) => {
-              if (e.isTrusted) void submit()
-            }}
-          >
-            {commitLabel}
-          </button>
+          {connection ? (
+            <div className="ob-private-actions">
+              <button
+                type="button"
+                data-private-action="options"
+                aria-expanded={options}
+                onClick={() => setOptions(!options)}
+              >
+                {t("Plus d’options", "More options")}
+              </button>
+              {commit}
+            </div>
+          ) : (
+            commit
+          )}
         </>
       )}
     </div>
@@ -588,13 +848,17 @@ function TouchKeyboard({
   en,
   press,
   disabled,
+  digitsFirst,
 }: {
   en: boolean
+  digitsFirst?: boolean
   press: (key: string) => void
   disabled: boolean
 }) {
   const [caps, setCaps] = useState(false)
-  const [layout, setLayout] = useState<keyof typeof layouts>("letters")
+  const [layout, setLayout] = useState<keyof typeof layouts>(
+    digitsFirst ? "numbers" : "letters",
+  )
   const send = (key: string) => {
     press(key)
     setCaps(false)

@@ -86,10 +86,16 @@ async function exercise(host: string, run: (f: Fixture) => Promise<void>) {
             )
           if (pathname === "/ap/signin") {
             if (!fields.password) return html(amazonPassword)
+            if (fields.password !== password)
+              return html(
+                `<div role="alert">Wrong password</div>${amazonPassword}`,
+              )
             const next =
               site.name === "Amazon Canada" ? "/ap/challenge/device" : "/ap/mfa"
             return Response.redirect(new URL(next, req.url), 303)
           }
+          if (pathname === "/ap/mfa" && fields.otpCode !== code)
+            return html(`<div role="alert">Code expired</div>${amazonCode}`)
           if (pathname === "/signin/v2/identifier")
             return Response.redirect(
               new URL("/signin/v2/challenge/pwd", req.url),
@@ -194,6 +200,10 @@ async function inspect(guide: DesktopGuide, phase: string) {
 
 async function editor(guide: DesktopGuide, stage: string) {
   await inspect(guide, stage)
+  return openEditor(guide, stage)
+}
+
+async function openEditor(guide: DesktopGuide, stage: string) {
   const view = await guide.run({ action: "editor", stage, en: true })
   expect(view.generation).toBeTruthy()
   expect(view.controls).toMatchObject(
@@ -291,6 +301,397 @@ headed(
   },
   30000,
 )
+
+async function submitFacebook(guide: DesktopGuide) {
+  const empty = await editor(guide, "credentials")
+  const name = await input(guide, empty, { type: "paste", text: owner })
+  const next = await input(guide, name, { type: "key", key: "Tab" })
+  const filled = await input(guide, next, { type: "paste", text: "wrong" })
+  await commit(guide, filled)
+  return filled
+}
+
+async function rejectInPlace(guide: DesktopGuide, tab: CdpSocket) {
+  await evaluate(
+    tab,
+    `window.clicks = 0
+     document.body.insertAdjacentHTML("afterbegin", '<p hidden id="login_error">Wrong password</p>')
+     document.forms[0].oninput = () => { login_error.hidden = true }
+     document.forms[0].onsubmit = () => {
+       window.clicks++
+       login_error.hidden = false
+       return false
+     }`,
+  )
+  await submitFacebook(guide)
+}
+
+for (const [reason, message] of [
+  ["unknown", "Cannot find an account"],
+  ["changed", "Changed form action"],
+  ["locked", "Wrong password. We've temporarily locked your account."],
+  [
+    "locked",
+    "Mot de passe incorrect. Nous avons temporairement verrouillé votre compte.",
+  ],
+  ["recovery", "Wrong password. Reset your password to continue."],
+  [
+    "recovery",
+    "Mot de passe incorrect. Réinitialisez votre mot de passe pour continuer.",
+  ],
+  ["limited", "Wrong password. You have tried to log in too many times."],
+  [
+    "limited",
+    "Mot de passe incorrect. Vous avez essayé de vous connecter trop de fois.",
+  ],
+]) {
+  headed(
+    `Facebook stops after a second submit with ${message}`,
+    async () => {
+      await exercise("facebook.com", async ({ guide, tab }) => {
+        await rejectInPlace(guide, tab)
+        expect((await inspect(guide, "rejected")).correctionStage).toBe(
+          "credentials",
+        )
+        const entry = await openEditor(guide, "credentials")
+        const fixed = await input(guide, entry, {
+          type: "paste",
+          text: "edited",
+        })
+        expect(await evaluate(tab, "login_error.hidden")).toBe(true)
+        await commit(guide, fixed)
+        expect(await evaluate(tab, "window.clicks")).toBe(2)
+        if (reason === "unknown")
+          await evaluate(
+            tab,
+            `document.body.insertAdjacentHTML("afterbegin", '<p role="alert">${message}</p>')`,
+          )
+        else if (reason === "changed")
+          await evaluate(tab, "document.forms[0].action = '/login.php'")
+        else
+          await evaluate(
+            tab,
+            `login_error.innerText = ${JSON.stringify(message)}`,
+          )
+        expect(await guide.run({ action: "inspect" })).toMatchObject({
+          phase: "unsupported",
+          reason,
+        })
+      })
+    },
+    30000,
+  )
+}
+
+headed(
+  "Facebook rechecks restrictions before restarting an unavailable form",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab }) => {
+      await rejectInPlace(guide, tab)
+      await evaluate(tab, "document.forms[0].remove()")
+      const rejected = await inspect(guide, "rejected")
+      expect(rejected.correctionStage).toBeUndefined()
+      await evaluate(tab, "login_error.innerText = 'Your account is locked'")
+      expect(await guide.run({ action: "retry" })).toMatchObject({
+        phase: "unsupported",
+        reason: "locked",
+      })
+      expect(
+        await evaluate(tab, "window.clicks === 1 && !document.forms.length"),
+      ).toBe(true)
+    })
+  },
+  30000,
+)
+
+for (const mutation of [
+  'button.type = "reset"',
+  'button.type = "button"',
+  'button.setAttribute("form", "missing")',
+  'button.formTarget = "_blank"',
+  'button.form.target = "_blank"',
+  'document.head.append(Object.assign(document.createElement("base"), {target: "other"}))',
+]) {
+  headed(
+    `Facebook keeps a correction intact when the site repurposes a button with ${mutation}`,
+    async () => {
+      await exercise("facebook.com", async ({ guide, tab }) => {
+        await rejectInPlace(guide, tab)
+        await inspect(guide, "rejected")
+        const entry = await openEditor(guide, "credentials")
+        const fixed = await input(guide, entry, {
+          type: "paste",
+          text: "edited",
+        })
+        await evaluate(
+          tab,
+          `const button = document.querySelector("button"); ${mutation}`,
+        )
+        expect(
+          await guide.run({ action: "commit", generation: fixed.generation }),
+        ).toMatchObject({
+          phase: "unsupported",
+          reason: "changed",
+        })
+        expect(
+          await evaluate(tab, 'window.clicks === 1 && pass.value === "edited"'),
+        ).toBe(true)
+        expect(await guide.run({ action: "inspect" })).toMatchObject({
+          phase: "unsupported",
+          reason: "correction_changed",
+        })
+      })
+    },
+    30000,
+  )
+}
+
+headed(
+  "Facebook cannot reopen a correction after the site replaces its field",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab }) => {
+      await rejectInPlace(guide, tab)
+      expect((await inspect(guide, "rejected")).correctionStage).toBe(
+        "credentials",
+      )
+      await openEditor(guide, "credentials")
+      await evaluate(
+        tab,
+        "login_error.remove(); pass.replaceWith(pass.cloneNode())",
+      )
+      expect(await guide.run({ action: "frame" })).toMatchObject({
+        phase: "unsupported",
+        reason: "changed",
+      })
+      expect(await guide.run({ action: "inspect" })).toMatchObject({
+        phase: "unsupported",
+        reason: "correction_changed",
+      })
+      expect(await evaluate(tab, "window.clicks")).toBe(1)
+    })
+  },
+  30000,
+)
+
+headed(
+  "Facebook selects the failed password once, requires a change and never recounts a lingering refusal",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab, posts }) => {
+      await evaluate(
+        tab,
+        `window.clicks = 0
+         document.forms[0].onsubmit = () => {
+          if (!window.clicks++) document.body.insertAdjacentHTML(
+            "afterbegin", '<div id="login_error">Wrong password</div>')
+          return false
+         }`,
+      )
+      const filled = await submitFacebook(guide)
+      const rejected = await inspect(guide, "rejected")
+      expect(rejected).toEqual({
+        phase: "rejected",
+        reason: "password",
+        correctionStage: "credentials",
+        identifier: "email_or_phone",
+      })
+      const correction = () => openEditor(guide, "credentials")
+      const unchanged = async (view: View) => {
+        expect(
+          await guide.run({ action: "commit", generation: view.generation }),
+        ).toMatchObject({ phase: "credentials", error: "correction_required" })
+        expect(await evaluate(tab, "window.clicks")).toBe(1)
+      }
+      const focused = await correction()
+      expect(focused.generation).not.toBe(filled.generation)
+      expect(focused.controls?.[1]).toMatchObject({ focused: true })
+      expect(
+        await evaluate(
+          tab,
+          "pass.selectionStart === 0 && pass.selectionEnd === pass.value.length",
+        ),
+      ).toBe(true)
+      await unchanged(focused)
+      const end = await input(guide, await correction(), {
+        type: "key",
+        key: "End",
+      })
+      const edit = await input(guide, end, { type: "key", key: "x" })
+      const undo = await input(guide, edit, { type: "key", key: "Backspace" })
+      await unchanged(undo)
+      const username = await input(guide, await correction(), {
+        type: "focus",
+        id: "username",
+      })
+      await unchanged(await input(guide, username, { type: "key", key: "z" }))
+      const resumed = await correction()
+      expect(resumed.controls?.[0]).toMatchObject({ focused: true })
+      const field = await input(guide, resumed, {
+        type: "focus",
+        id: "password",
+      })
+      const fixed = await input(guide, field, { type: "key", key: "y" })
+      await guide.run({ action: "discardEditor" })
+      expect(
+        await guide.run({ action: "commit", generation: fixed.generation }),
+      ).toMatchObject({ phase: "unsupported" })
+      const ready = await correction()
+      expect(ready.generation).not.toBe(fixed.generation)
+      const send = () =>
+        guide.run({ action: "commit", generation: ready.generation })
+      const [first, duplicate] = await Promise.all([send(), send()])
+      expect(first).toEqual({ phase: "checking" })
+      expect(duplicate.phase).toBe("unsupported")
+      expect(await evaluate(tab, "window.clicks")).toBe(2)
+      expect(await guide.run({ action: "inspect" })).toEqual({
+        phase: "checking",
+      })
+      await evaluate(
+        tab,
+        "login_error.outerHTML = '<p role=\"alert\">Wrong password</p>'",
+      )
+      expect(await guide.run({ action: "inspect" })).toEqual({
+        phase: "checking",
+      })
+      await evaluate(
+        tab,
+        'document.querySelector("[role=alert]").innerText += ". Account locked."',
+      )
+      expect(await guide.run({ action: "inspect" })).toMatchObject({
+        phase: "unsupported",
+        reason: "locked",
+      })
+      expect(posts).toEqual([])
+    })
+  },
+  30000,
+)
+
+headed(
+  "Google counts a second identifier refusal only after it disappears before a new submission",
+  async () => {
+    await exercise("google.com", async ({ guide, tab, posts }) => {
+      await evaluate(
+        tab,
+        `document.body.insertAdjacentHTML("afterbegin", '<p hidden role="alert">Cannot find an account</p>')
+         const message = document.querySelector('[role=alert]')
+         document.forms[0].oninput = () => { message.hidden = true }
+         document.forms[0].onsubmit = () => { message.hidden = false; return false }`,
+      )
+      const first = await editor(guide, "username")
+      await commit(
+        guide,
+        await input(guide, first, { type: "paste", text: owner }),
+      )
+      expect(await inspect(guide, "rejected")).toMatchObject({
+        reason: "identifier",
+        correctionStage: "username",
+      })
+      const entry = await openEditor(guide, "username")
+      const fixed = await input(guide, entry, {
+        type: "paste",
+        text: "new@example.test",
+      })
+      expect(
+        await evaluate(tab, 'document.querySelector("[role=alert]").hidden'),
+      ).toBe(true)
+      await commit(guide, fixed)
+      expect(await inspect(guide, "rejected")).toMatchObject({
+        reason: "identifier",
+      })
+      expect(posts).toEqual([])
+    })
+  },
+  30000,
+)
+
+headed(
+  "Amazon binds a correction to the verified field, button and form action",
+  async () => {
+    await exercise("amazon.com", async ({ guide, tab, posts }) => {
+      const stage = "username"
+      await evaluate(
+        tab,
+        `document.forms[0].onsubmit = () => {
+          document.body.insertAdjacentHTML("afterbegin", '<div role="alert">Cannot find an account</div>')
+          return false
+        }`,
+      )
+      await commit(
+        guide,
+        await input(guide, await editor(guide, stage), {
+          type: "paste",
+          text: owner,
+        }),
+      )
+      expect((await inspect(guide, "rejected")).correctionStage).toBe(stage)
+      await evaluate(
+        tab,
+        "window.original = ap_email; original.replaceWith(original.cloneNode())",
+      )
+      expect(await guide.run({ action: "editor", stage })).toMatchObject({
+        phase: "unsupported",
+        reason: "changed",
+      })
+      await evaluate(tab, "ap_email.replaceWith(original)")
+      const entry = await openEditor(guide, stage)
+      const fixed = await input(guide, entry, {
+        type: "paste",
+        text: "new@example.test",
+      })
+      await evaluate(tab, "document.forms[0].action = '/ap/mfa'")
+      expect(
+        await guide.run({ action: "commit", generation: fixed.generation }),
+      ).toMatchObject({ phase: "unsupported", reason: "changed" })
+      expect(posts).toEqual([])
+    })
+  },
+  30000,
+)
+
+for (const stage of ["password", "code"]) {
+  headed(
+    `Amazon corrects only the rejected ${stage} on a fresh page`,
+    async () => {
+      await exercise("amazon.com", async ({ guide, posts }) => {
+        const submit = async (phase: string, text: string) =>
+          commit(
+            guide,
+            await input(guide, await editor(guide, phase), {
+              type: "paste",
+              text,
+            }),
+          )
+        await submit("username", owner)
+        if (stage === "code") await submit("password", password)
+        await submit(stage, "000000")
+        expect(await inspect(guide, "rejected")).toMatchObject({
+          reason: stage === "code" ? "expired_code" : "password",
+          correctionStage: stage,
+        })
+        const corrected = await openEditor(guide, stage)
+        await commit(
+          guide,
+          await input(guide, corrected, {
+            type: "paste",
+            text: stage === "code" ? code : password,
+          }),
+        )
+        if (stage === "password") await submit("code", code)
+        await inspect(guide, "account")
+        expect(posts).toEqual([
+          { email: owner },
+          ...(stage === "password"
+            ? [{ email: owner, password: "000000" }]
+            : []),
+          { email: owner, password },
+          ...(stage === "code" ? [{ otpCode: "000000" }] : []),
+          { otpCode: code },
+        ])
+      })
+    },
+    30000,
+  )
+}
 
 for (const host of ["amazon.com", "amazon.ca", "google.com"]) {
   headed(

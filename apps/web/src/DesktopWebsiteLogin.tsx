@@ -1,4 +1,11 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState } from "react"
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { vncFrameSrc } from "./chat-view"
 import { useOverlayA11y } from "./dialog-a11y"
 import { CloseIcon, KeyIcon, LockIcon } from "./icons"
@@ -249,19 +256,27 @@ function DesktopAccountReview({
         {t("Est-ce le bon compte ?", "Is this the right account?")}
       </strong>
       <div className="ob-login-viewport" style={{ maxHeight: "58dvh" }}>
-        <img
-          className="ob-private-account"
-          src={`data:image/jpeg;base64,${image}`}
-          style={zoom ? { width: "auto", maxWidth: "none" } : undefined}
-          alt={t("Aperçu du compte", "Account preview")}
-          onLoad={() => setStatus("ready")}
-          onError={() => setStatus("error")}
-        />
-      </div>
-      <div className="ob-login-tools">
-        <button type="button" onClick={() => setZoom(!zoom)}>
-          {zoom ? t("Ajuster", "Fit") : t("Agrandir", "Zoom in")}
+        <button
+          type="button"
+          className="ob-connect-preview"
+          aria-label={zoom ? t("Ajuster", "Fit") : t("Agrandir", "Zoom in")}
+          aria-pressed={zoom}
+          onClick={() => setZoom(!zoom)}
+        >
+          <img
+            className="ob-private-account"
+            src={`data:image/jpeg;base64,${image}`}
+            style={zoom ? { width: "auto", maxWidth: "none" } : undefined}
+            alt={t("Aperçu du compte", "Account preview")}
+            onLoad={() => setStatus("ready")}
+            onError={() => setStatus("error")}
+          />
+          <span aria-hidden="true">
+            {zoom ? t("Ajuster", "Fit") : t("Agrandir", "Zoom in")}
+          </span>
         </button>
+      </div>
+      <div className="ob-connect-actions">
         <button
           type="button"
           disabled={busy}
@@ -271,33 +286,59 @@ function DesktopAccountReview({
         >
           {t("Actualiser", "Refresh")}
         </button>
+        <button
+          type="button"
+          className="ob-private-primary"
+          disabled={busy || status !== "ready"}
+          onClick={(event) => {
+            if (event.isTrusted) finish()
+          }}
+        >
+          {t("Utiliser ce compte", "Use this account")}
+        </button>
       </div>
-      <p>
-        {t(
-          "Open-Bot poursuivra votre tâche avec ce compte.",
-          "Open-Bot will continue your task with this account.",
-        )}
-      </p>
-      <button
-        type="button"
-        className="ob-private-primary"
-        disabled={busy || status !== "ready"}
-        onClick={(event) => {
-          if (event.isTrusted) finish()
-        }}
-      >
-        {t("Utiliser ce compte", "Use this account")}
-      </button>
     </>
   )
 }
 
+// Chat and Requests can show the same question. Share only the identifier
+// of a step with uncertain input, even if its dialog is closed and remounted.
+const unchecked = new Map<string, { revision: string; expires: number }>()
+function entryGuard(id: string, expires: number) {
+  return {
+    get current() {
+      const record = unchecked.get(id)
+      return record && record.expires > Date.now() ? record.revision : undefined
+    },
+    set current(revision: string | undefined) {
+      if (unchecked.get(id)?.revision === revision) return
+      if (!revision) {
+        unchecked.delete(id)
+        return
+      }
+      const record = { revision, expires }
+      unchecked.set(id, record)
+      setTimeout(
+        () => {
+          if (unchecked.get(id) === record) unchecked.delete(id)
+        },
+        Math.max(0, expires - Date.now()),
+      )
+    },
+  }
+}
+
 export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   const { item, en = false } = props
-  const { result, busy, send, live, time, attach } = useWebsiteRequest(props)
+  const { result, busy, send, live, time, attach, recover } =
+    useWebsiteRequest(props)
   const { state, reason, path, stage, attemptsUsed, revision, image } = result
   const t = (fr: string, english: string) => (en ? english : fr)
   const site = item.spec.signIn?.desktop ?? "Chrome"
+  const entryCheck = useMemo(
+    () => entryGuard(item.id, item.expiresAt),
+    [item.id, item.expiresAt],
+  )
   const title = t(`Connexion à ${site}`, `Sign in to ${site}`)
   const name = useId()
   const heading = useRef<HTMLHeadingElement>(null)
@@ -400,19 +441,24 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   const messages: Record<string, string> = {
     ready: t("Vous pouvez vous connecter.", "You can now sign in."),
     guided: t(
-      "Les champs ont changé. Vérifiez à nouveau pour continuer.",
-      "The sign-in fields changed. Check again to continue.",
+      "Vérification des champs en cours…",
+      "Checking the latest sign-in fields…",
     ),
     checking:
-      reason === "device"
+      reason === "slow"
         ? t(
-            `Confirmez la connexion à ${site} sur votre appareil. Nous attendons votre réponse…`,
-            `Approve the ${site} sign-in on your device. Waiting for your response…`,
+            `${site} prend plus de temps que prévu. Nous continuons à vérifier sans renvoyer vos informations.`,
+            `${site} is taking longer than usual. We’ll keep checking without sending your details again.`,
           )
-        : t(
-            `Vérification de la connexion à ${site}…`,
-            `Checking your ${site} sign-in…`,
-          ),
+        : reason === "device"
+          ? t(
+              `Confirmez la connexion à ${site} sur votre appareil. Nous attendons votre réponse…`,
+              `Approve the ${site} sign-in on your device. Waiting for your response…`,
+            )
+          : t(
+              `Vérification de la connexion à ${site}…`,
+              `Checking your ${site} sign-in…`,
+            ),
     loading: t("Vérification en cours…", "Checking sign-in…"),
     otherDevice: t(
       "Continuez sur l’appareil où vous avez commencé.",
@@ -462,10 +508,32 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
         ))
 
   function problem() {
+    if (guided && result.error === "correction_required")
+      return stage === "code"
+        ? t("Entrez un autre code.", "Enter a different code.")
+        : stage === "password" || reason === "password"
+          ? t(
+              "Corrigez le mot de passe saisi avant de réessayer.",
+              "Correct the password you entered before trying again.",
+            )
+          : stage === "username" || reason === "identifier"
+            ? t(
+                "Corrigez votre identifiant avant de réessayer.",
+                "Correct your email, phone number or username before trying again.",
+              )
+            : t(
+                "Corrigez vos identifiants avant de réessayer.",
+                "Change your sign-in details before trying again.",
+              )
     if (review && result.error === "review_again")
       return t(
         "Impossible de confirmer le compte. Vérifiez l’aperçu mis à jour et réessayez.",
         "We couldn’t confirm the account. Check the updated preview and try again.",
+      )
+    if (state === "unsupported" && reason === "correction_changed")
+      return t(
+        "Le site a remplacé le formulaire. Annulez et demandez une nouvelle connexion.",
+        "The site replaced the sign-in form. Cancel and request a new sign-in.",
       )
     if (state === "unsupported" && reason === "timeout")
       return t(
@@ -481,7 +549,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
       rejected ||
       state === "unsupported" ||
       (desktop && refusal) ||
-      (guided && result.error)
+      (guided && (result.error || refusal))
     )
       return reasonText({ identifier: "email_or_phone", ...result }, site, en)
   }
@@ -671,12 +739,13 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
               {issue && (
                 <p className="ob-private-error" role="alert">
                   {issue}
+                  {(rejected || guided) && attemptsUsed === 1 && (
+                    <strong>
+                      {" "}
+                      {t("Il vous reste un essai.", "You have one try left.")}
+                    </strong>
+                  )}
                 </p>
-              )}
-              {(rejected || guided) && attemptsUsed === 1 && (
-                <strong>
-                  {t("Il vous reste un essai.", "You have one try left.")}
-                </strong>
               )}
               {desktop ? (
                 <>
@@ -700,7 +769,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                 </>
               ) : guided ? (
                 <>
-                  <strong aria-live="polite">
+                  <strong className="ob-connect-instruction" aria-live="polite">
                     {stage === "code"
                       ? t(
                           `Entrez votre code de vérification ${site}`,
@@ -728,7 +797,12 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                   </strong>
                   <PrivateChromeView
                     key={revision}
+                    connection
+                    entryCheck={entryCheck}
+                    revision={revision}
+                    identifier={result.identifier}
                     attach={attach}
+                    recover={recover}
                     run={(action, data) => void send(action, revision, data)}
                     en={en}
                     site={site}
@@ -736,7 +810,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                     manual={false}
                     readOnly={false}
                     interacted={true}
-                    busy={!!busy}
+                    busy={!!busy && busy !== "status"}
                   />
                 </>
               ) : review ? (

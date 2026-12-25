@@ -3911,10 +3911,107 @@ test("desktop login unlocks VNC only after two distinct owner submissions with c
   }
 })
 
+for (const [stage, reason] of [
+  ["username", "identifier"],
+  ["credentials", "credentials"],
+  ["password", "password"],
+  ["code", "invalid_code"],
+] as const) {
+  test(
+    "desktop login corrects a rejected " +
+      stage +
+      " in place without replay or displacing a live editor",
+    async () => {
+      const rejected = {
+        phase: "rejected",
+        reason,
+        correctionStage: stage,
+      } as const
+      const w = await desktopLoginWorld(
+        "https://www.amazon.ca",
+        { phase: stage },
+        { phase: "checking" },
+        rejected,
+        { phase: stage, error: "correction_required" },
+        { phase: "checking" },
+        rejected,
+      )
+      try {
+        const { owner, editor, denyDesktop } = await w.request()
+        const first = await editor((await owner("open")).revision)
+        expect((await owner("commit", first)).state).toBe("checking")
+        const correction = await owner("status")
+        expect(correction).toMatchObject({
+          state: "guided",
+          stage,
+          reason,
+          attemptsUsed: 1,
+        })
+        expect(await owner("commit", first)).toEqual(correction)
+        expect(await owner("retry", { revision: correction.revision })).toEqual(
+          correction,
+        )
+        const receipt = await editor(correction.revision)
+        expect(
+          await owner("attach", { revision: correction.revision }),
+        ).toEqual({ state: "busy" })
+        const unchanged = await owner("commit", receipt)
+        expect({ ...unchanged }).toMatchObject({
+          ...correction,
+          revision: expect.any(String),
+          error: "correction_required",
+        })
+        expect(unchanged.revision).not.toBe(correction.revision)
+        expect(await owner("status")).toEqual(unchanged)
+        await denyDesktop()
+        const revised = await editor(unchanged.revision)
+        expect((await owner("commit", revised)).state).toBe("checking")
+        expect((await owner("commit", revised)).attemptsUsed).toBe(1)
+        await denyDesktop()
+        expect(await owner("status")).toMatchObject({
+          state: "desktop",
+          reason,
+          attemptsUsed: 2,
+        })
+        expect(w.guide.run.mock.calls.some(([c]) => c.action === "retry")).toBe(
+          false,
+        )
+        await owner("cancel")
+      } finally {
+        await w.close()
+      }
+    },
+  )
+}
+
+test("desktop login never charges a code refusal against a password submission", async () => {
+  const w = await desktopLoginWorld(
+    "https://www.amazon.com",
+    { phase: "password" },
+    { phase: "checking" },
+    { phase: "rejected", reason: "invalid_code", correctionStage: "code" },
+  )
+  try {
+    const { owner, editor, denyDesktop } = await w.request()
+    const first = await editor((await owner("open")).revision)
+    expect((await owner("commit", first)).state).toBe("checking")
+    expect(await owner("status")).toMatchObject({
+      state: "unsupported",
+      reason: "unknown",
+      attemptsUsed: 0,
+    })
+    await denyDesktop()
+    await owner("cancel")
+  } finally {
+    await w.close()
+  }
+})
+
 test("desktop login counts a delayed refusal once after a timeout without replay", async () => {
   const w = await desktopLoginWorld(
     "https://www.facebook.com",
     { phase: "credentials" },
+    { phase: "checking" },
     { phase: "checking" },
     { phase: "checking" },
     { phase: "rejected", reason: "password" },
@@ -3924,6 +4021,12 @@ test("desktop login counts a delayed refusal once after a timeout without replay
     const fields = await owner("open")
     await owner("commit", await editor(fields.revision))
     setSystemTime(Date.now() + 35000)
+    expect(await owner("status")).toMatchObject({
+      state: "checking",
+      reason: "slow",
+      attemptsUsed: 0,
+    })
+    setSystemTime(Date.now() + 20000)
     const late = await owner("status")
     expect(late).toMatchObject({
       state: "unsupported",

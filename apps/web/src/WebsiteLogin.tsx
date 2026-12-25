@@ -85,7 +85,8 @@ async function request(
 
 // Keep simultaneous cards in chat and Request Center aligned without persisting owner data.
 const updates = new Set<(id: string, action: string, result?: Result) => void>()
-const inflight = new Map<string, { action: string }>()
+type Pending = { action: string; response: Promise<Result | undefined> }
+const inflight = new Map<string, Pending>()
 const accessUpdates = new Set<() => void>()
 const clock = (seconds: number) =>
   Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
@@ -122,12 +123,19 @@ export function useWebsiteRequest({
       revision?: string,
       data?: Record<string, unknown>,
     ) => {
-      if (sending.current && action !== "cancel") return
+      // A visibility change and a viewer reconnect can ask for status at
+      // once. Share that read, never an action or a one-use viewer ticket.
+      const current = inflight.get(item.id)
+      if (current && action !== "cancel") {
+        if (desktop && current.action === "status" && action === "status")
+          return current.response
+        // A sibling card may have started a read while the owner was
+        // waiting for the final frame. The explicit, revision-bound commit
+        // takes its place. Its late read cannot overwrite the outcome.
+        if (!desktop || action !== "commit" || current.action !== "status")
+          return
+      }
       if (!["observe", "status"].includes(action)) interacted.current = true
-      if (inflight.has(item.id) && action !== "cancel") return
-      const op = { action }
-      inflight.set(item.id, op)
-      for (const receive of updates) receive(item.id, action)
       // The desktop card submits a viewer receipt, never website field values.
       const body = !desktop
         ? { action, revision, ...data }
@@ -136,8 +144,16 @@ export function useWebsiteRequest({
           : action === "retry" || action === "refresh" || action === "finish"
             ? { action, revision }
             : { action }
-      const next = await request(item.id, body, desktop)
-      if (inflight.get(item.id) !== op) return
+      const op: Pending = {
+        action,
+        response: request(item.id, body, desktop).then((next) =>
+          inflight.get(item.id) === op ? next : undefined,
+        ),
+      }
+      inflight.set(item.id, op)
+      for (const receive of updates) receive(item.id, action)
+      const next = await op.response
+      if (!next || inflight.get(item.id) !== op) return
       inflight.delete(item.id)
       for (const receive of updates) receive(item.id, action, next)
       if (desktop) {
@@ -148,7 +164,7 @@ export function useWebsiteRequest({
               ? t("Connexion réussie.", "Connected.")
               : undefined,
           )
-        return
+        return next
       }
       if (next.privateLogin && next.state === "stopped") {
         const site = next.siteName || item.spec.signIn?.origin || "Chrome"
@@ -227,6 +243,14 @@ export function useWebsiteRequest({
     }
   }, [send, item.id])
   useEffect(() => {
+    if (!desktop || !live || result.state !== "offline") return
+    const online = () => {
+      if (!document.hidden) void send("status")
+    }
+    window.addEventListener("online", online)
+    return () => window.removeEventListener("online", online)
+  }, [desktop, live, result.state, send])
+  useEffect(() => {
     if (busy || !live || document.hidden) return
     const { state, revision } = result
     const observe =
@@ -234,14 +258,21 @@ export function useWebsiteRequest({
       (state === "device" || state === "checking" || result.watching)
     const recover =
       ["busy", "stale", "offline", "loading"].includes(state) ||
-      (desktop && (state === "opening" || state === "checking"))
+      (desktop &&
+        (state === "opening" ||
+          state === "checking" ||
+          (state === "guided" && result.error === "stale")))
     if (!observe && !recover) return
     poll.current = setTimeout(
       () => {
         if (!document.hidden)
           void send(observe ? "observe" : "status", revision)
       },
-      state === "device" ? 2500 : state === "offline" ? 3000 : 850,
+      state === "device" || result.reason === "slow"
+        ? 2500
+        : state === "offline"
+          ? 3000
+          : 850,
     )
     return () => clearTimeout(poll.current)
   }, [result, busy, send, live, desktop])
@@ -254,6 +285,17 @@ export function useWebsiteRequest({
     left,
     live,
     time: clock(left),
+    recover: async () => {
+      if (!desktop || !live || !result.revision) return false
+      const next = await send("status")
+      return (
+        next?.state === "guided" &&
+        next.revision === result.revision &&
+        next.stage === result.stage &&
+        next.attemptsUsed === result.attemptsUsed &&
+        next.error !== "stale"
+      )
+    },
     attach: () =>
       request(
         item.id,

@@ -54,6 +54,7 @@ test("website sign-in prompts direct the owner to the connection modal and reser
     expect(prompt).toContain("login HTTPS_LOGIN_URL")
     expect(prompt).not.toContain("use the vault by default")
   }
+  expect(desktop).toContain("correct the first confirmed rejection in place")
   expect(desktop).toContain(
     "**Continue on [site]** only after two confirmed rejections",
   )

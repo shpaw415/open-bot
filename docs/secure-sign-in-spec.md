@@ -8,7 +8,7 @@ See the [discovery plan](website-login-discovery-plan.md) and [review record](we
 
 After the site checks pass, **Use this account** confirms the owner's choice and resumes the task automatically in the same Chrome profile. Closing or minimizing the modal pauses the view. **Resume sign-in** reopens it from the card. **Cancel** ends the request without signing out.
 
-The first confirmed refusal permits **Try again**. Only a second distinct, confirmed refusal in this request unlocks **Continue on [site]**. It embeds the full desktop viewer in the same modal, where the owner checks the account and selects **I’m signed in** to finish. Empty fields, interruptions, redirects, unclear results, unsupported steps, lockouts and recovery never count.
+On the first confirmed refusal the modal explains the problem and focuses the field for correction when the same form is still available. The owner must edit and submit it. If the site requires a fresh form, choose **Try again**. A brief interruption triggers a status check and an attempt to reconnect to the same step without replaying input. Only a second distinct, confirmed refusal in this request unlocks **Continue on [site]**. It embeds the full desktop viewer in the same modal, where the owner checks the account and selects **I’m signed in** to finish. Empty fields, interruptions, redirects, unclear results, unsupported steps, lockouts and recovery never count.
 
 [Other supported sites](website-login-pilot.md) use a separate, disposable Chrome by default. Their guided attempts, manual completion inside the private viewer and optional vault saving are independent of desktop sign-in. The configured one-time report is unchanged.
 

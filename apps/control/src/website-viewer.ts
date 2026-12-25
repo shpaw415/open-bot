@@ -176,8 +176,11 @@ export class WebsiteViewer {
     this.poll.unref()
     return true
   }
+  get connected() {
+    return !this.ended && !!this.socket
+  }
   private live() {
-    return !this.ended && !!this.socket && this.options.current()
+    return this.connected && this.options.current()
   }
   private send(payload: string | Buffer) {
     if (

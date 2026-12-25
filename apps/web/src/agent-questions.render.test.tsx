@@ -23,6 +23,7 @@ import { CouncilRail } from "./CouncilView"
 import { noticeFromQuestionEvent } from "./notices"
 import { setNoticeFocus } from "./notify"
 import { trustedClick } from "./test-trusted"
+import { useWebsiteRequest } from "./WebsiteLogin"
 
 /**
  * A conversation's agent files a request (`ob-ask`): it is answered in
@@ -1607,7 +1608,7 @@ test("only a trusted click in Request Center opens the sign-in dialog and a lost
       expect(document.querySelector("iframe, input")).toBeNull()
       expect(
         document.querySelectorAll('[data-private-viewer="guided"]'),
-      ).toHaveLength(1)
+      ).toHaveLength(2)
       expect(
         dialog.querySelector('[data-private-viewer="guided"]'),
       ).toBeTruthy()
@@ -1643,10 +1644,10 @@ test("a stale receipt unlocks only a status check, even with the same field revi
     async (card, calls) => {
       const dialog = await resumeConnection(card)
       await flush(20)
-      expect(dialog.textContent).toContain("The sign-in fields changed")
+      expect(dialog.textContent).toContain("Checking the latest sign-in fields")
       expect(dialog.querySelector("iframe, input, canvas")).toBeNull()
       expect(calls).toEqual([{ action: "status" }, { action: "status" }])
-      await act(async () => trustedClick(button(dialog, "Check again")))
+      await flush(950)
       await flush(20)
       expect(dialog.textContent).toContain("Enter your Amazon Canada password")
       expect(calls).toEqual([
@@ -1655,6 +1656,152 @@ test("a stale receipt unlocks only a status check, even with the same field revi
         { action: "status" },
         { action: "attach", revision: "r1", en: true },
       ])
+    },
+  )
+})
+
+test("the first refusal opens the same field for correction without a retry click or a second submission", async () => {
+  const failed = {
+    state: "guided",
+    stage: "password",
+    reason: "password",
+    revision: "password-1",
+    attemptsUsed: 1,
+  }
+  for (const correction of [false, true]) {
+    const step = correction
+      ? { ...failed, error: "correction_required" }
+      : failed
+    await desktopWebsite(
+      [step, step, { state: "busy" }],
+      async (card, calls) => {
+        const dialog = await resumeConnection(card)
+        await flush(20)
+        const alert = dialog.querySelector('[role="alert"]')?.textContent
+        expect(alert).toContain(
+          correction
+            ? "Correct the password you entered"
+            : "Amazon Canada didn’t accept that password.",
+        )
+        expect(alert).toContain("You have one try left.")
+        expect(dialog.textContent).not.toMatch(
+          /Try again|Continue on Amazon Canada/,
+        )
+        expect(
+          dialog.querySelectorAll('[data-private-viewer="guided"]'),
+        ).toHaveLength(1)
+        expect(dialog.querySelector("iframe, input, textarea")).toBeNull()
+        expect(calls).toEqual([
+          { action: "status" },
+          { action: "status" },
+          { action: "attach", revision: "password-1", en: true },
+        ])
+      },
+    )
+  }
+})
+
+test("a sibling status read cannot swallow an owner submission waiting for the last frame", async () => {
+  const late = Promise.withResolvers<DesktopReply>()
+  let request!: ReturnType<typeof useWebsiteRequest>
+  function Sibling() {
+    request = useWebsiteRequest({
+      item: {
+        ...question(),
+        spec: {
+          ...spec,
+          kind: "information",
+          signIn: {
+            desktop: "Amazon Canada",
+            origin: "https://www.amazon.ca",
+            report: "Chrome",
+          },
+        },
+      },
+      answered: () => {},
+    })
+    return null
+  }
+  const fields = {
+    state: "guided",
+    stage: "password",
+    attemptsUsed: 0,
+    revision: "old",
+  }
+  const review = { state: "review", revision: "next", image: "YWJj" }
+  await desktopWebsite([fields, late.promise, review], async (_, calls) => {
+    const sibling = await mount(<Sibling />)
+    try {
+      expect(request.busy).toBe("status")
+      const receipt = { epoch: "session", sequence: 7 }
+      await act(async () => {
+        await request.send("commit", "old", receipt)
+      })
+      await act(async () => {
+        late.resolve(fields)
+      })
+      expect(calls).toEqual([
+        { action: "status" },
+        { action: "status" },
+        { action: "commit", revision: "old", ...receipt },
+      ])
+      expect(request.result).toMatchObject(review)
+      expect(request.busy).toBe("")
+    } finally {
+      await sibling.close()
+    }
+  })
+})
+
+test("a lost viewer ticket retries the attachment once after verifying the same step", async () => {
+  const fields = {
+    state: "guided",
+    stage: "password",
+    revision: "r2",
+    attemptsUsed: 0,
+  }
+  await desktopWebsite(
+    [fields, fields, "lost", fields, "lost"],
+    async (card, calls) => {
+      const dialog = await resumeConnection(card)
+      await flush(25)
+      await flush(325)
+      await flush(25)
+      await flush(325)
+      expect(dialog.textContent).toContain("Reconnect")
+      expect(dialog.textContent).not.toContain("try left")
+      expect(calls).toEqual([
+        { action: "status" },
+        { action: "status" },
+        { action: "attach", revision: "r2", en: true },
+        { action: "status" },
+        { action: "attach", revision: "r2", en: true },
+      ])
+    },
+  )
+})
+
+test("a slow response stays in the connection dialog and resumes by checking status only", async () => {
+  const slow = { state: "checking", reason: "slow", attemptsUsed: 0 }
+  await desktopWebsite(
+    [
+      slow,
+      slow,
+      "lost",
+      { state: "review", image: "YWJj", revision: "result", attemptsUsed: 0 },
+    ],
+    async (card, calls) => {
+      const dialog = await resumeConnection(card)
+      expect(dialog.textContent).toContain("without sending your details again")
+      expect(dialog.textContent).not.toMatch(/try left|Try again|Continue on/)
+      await flush(2650)
+      expect(dialog.textContent).toContain("Connection lost")
+      await act(async () => {
+        window.dispatchEvent(new Event("online"))
+      })
+      expect(connectionDialog()).toBe(dialog)
+      expect(dialog.textContent).toContain("Is this the right account?")
+      expect(calls).toEqual(Array(4).fill({ action: "status" }))
     },
   )
 })
@@ -1840,6 +1987,7 @@ test("closing a French sign-in hides the account and resuming checks it again wi
 test("unsupported and uncertain outcomes can check status or cancel without another attempt or desktop fallback", async () => {
   const failures = {
     changed: "page changed",
+    correction_changed: "The site replaced the sign-in form",
     unknown: "couldn’t tell",
     destination: "unexpected site",
     locked: "locked this account",

@@ -14,6 +14,7 @@ import {
   type DesktopSite,
   desktopSite,
   loginLanding,
+  matchesLoginRefusal,
   reviewStamp,
 } from "./desktop-login-sites"
 
@@ -24,7 +25,16 @@ type Clip = {
   height: number
   scale: number
 }
-type Snapshot = WebsiteView & { clip?: Clip; stamp?: string }
+type Snapshot = WebsiteView & {
+  clip?: Clip
+  stamp?: string
+  visibleRefusal?: boolean
+}
+type Correction = {
+  target: string
+  reason: NonNullable<WebsiteView["reason"]>
+  focus: boolean
+}
 type Input = {
   type: string
   key?: string
@@ -33,20 +43,52 @@ type Input = {
   x?: number
   y?: number
 }
-type Action = { action: string; stamp?: string; event?: Input; stage?: string }
+type Action = {
+  action: string
+  stamp?: string
+  event?: Input
+  stage?: string
+  correction?: Correction
+}
 
 // Executed in a dedicated isolated world in the pinned top-level frame.
 // No selectors, URLs, expressions or arbitrary clicks originate in the agent.
-function provider(
+async function provider(
   name: string,
   url: string,
   home: boolean,
   command: Action,
-): Snapshot {
+): Promise<Snapshot> {
   const changed: Snapshot = {
     phase: "unsupported",
     reason: "changed",
     refused: true,
+  }
+  const world = globalThis as typeof globalThis & {
+    nodes?: WeakMap<HTMLElement, { id: string; binding: string }>
+    edits?: Map<HTMLInputElement, { salt: string; initial: string }>
+  }
+  // The old value is never retained. Even the salted comparison lives
+  // only in this document's isolated world and is discarded on submit.
+  async function fingerprint(salt: string, value: string) {
+    const input = new TextEncoder().encode(salt + value)
+    return new Uint8Array(await crypto.subtle.digest("SHA-256", input)).join()
+  }
+  const correction = command.correction
+  let corrected: HTMLInputElement | undefined
+  if (correction && command.action === "commit" && world.edits) {
+    // Complete asynchronous comparisons before rechecking the live route,
+    // restrictions, fields and button together with the actual click.
+    for (const [field, { salt, initial }] of world.edits) {
+      const value = field.value
+      if (
+        initial !== (await fingerprint(salt, value)) &&
+        field.value === value
+      ) {
+        corrected = field
+        break
+      }
+    }
   }
   if (
     location.href !== url ||
@@ -72,24 +114,23 @@ function provider(
         : "#auth-error-message-box, #auth-warning-message-box, .a-alert-error, [role=alert]",
   )
   const notices = alerts.map((el) =>
-    el.innerText
-      .replace(/\s+/g, " ")
-      .replace(/[’]/g, "'")
-      .trim()
-      .slice(0, 2048),
+    el.innerText.replace(/\s+/g, " ").replace(/[’]/g, "'").trim(),
   )
+  // Never discard a possible restriction at the end of an oversized notice.
+  if (notices.some((message) => message.length > 2048))
+    return { phase: "unsupported", reason: "unknown" }
   const any = (pattern: RegExp) =>
     notices.some((message) => pattern.test(message))
   // A restriction in any of the site's alerts supersedes a retryable error.
   if (
     any(
-      /account (?:is |has been )?(?:temporarily |permanently )?(?:locked|suspended|disabled)|compte (?:est )?(?:temporairement )?(?:verrouillé|suspendu|désactivé)/i,
+      /account (?:is |has been |was )?(?:temporarily |permanently )?(?:locked|suspended|disabled|blocked)|(?:locked|suspended|disabled|blocked) (?:your|this|the) account|compte (?:est |a été )?(?:temporairement )?(?:verrouillé|suspendu|désactivé|bloqué)|(?:verrouillé|suspendu|désactivé|bloqué) (?:votre|ce|le) compte/i,
     )
   )
     return { phase: "unsupported", reason: "locked" }
   if (
     any(
-      /too many (?:failed |incorrect )?(?:sign[ -]?in |login |password |verification )?(?:attempts|requests|tries)|try again later|wait .{1,60}before (?:you try|trying) again|try again in \d+ (?:minutes?|hours?|seconds?)|trop de tentatives|réessayez plus tard/i,
+      /too many (?:failed |incorrect )?(?:sign[ -]?in |login |password |verification )?(?:attempts|requests|tries|times)|try again later|wait .{1,60}before (?:you try|trying) again|try again in \d+ (?:minutes?|hours?|seconds?)|trop de (?:tentatives|fois|demandes)|réessayez plus tard/i,
     )
   )
     return { phase: "unsupported", reason: "limited" }
@@ -97,7 +138,7 @@ function provider(
     return { phase: "unsupported", reason: "denied" }
   if (
     any(
-      /recover (?:your|this) account to continue|(?:you must|required to|need to) (?:recover your account|reset your password)|récupérez votre compte pour continuer|vous devez réinitialiser votre mot de passe/i,
+      /(?:recover (?:your|this) account|(?:reset|change) your password) to (?:continue|sign in|log in)|(?:you must|required to|need to) (?:recover your account|(?:reset|change) your password)|(?:récupérez votre compte|(?:réinitialisez|modifiez) votre mot de passe) pour (?:continuer|vous connecter)|vous devez (?:réinitialiser votre mot de passe|récupérer votre compte)/i,
     ) ||
     /\/(?:recover|recovery|forgotpassword|forgot_password)(?:\/|$)/i.test(path)
   )
@@ -142,18 +183,15 @@ function provider(
         : "input#auth-mfa-otpcode, input[name=otpCode]",
   )
   const fields = [...user, ...pass, ...code] as HTMLInputElement[]
+  let rejection: Snapshot | undefined
   if (login.test(path)) {
     // Only an explicit refusal counts. Do not assemble one from unrelated
     // notices, a help question, or a conditional recovery suggestion.
-    const match = (pattern: RegExp) =>
-      notices.some((text) =>
-        text
-          .split(/(?<=[.!?])\s+/)
-          .some(
-            (sentence) =>
-              !/\?|\b(?:if|si)\b/i.test(sentence) && pattern.test(sentence),
-          ),
-      )
+    const statements = notices.flatMap((text) =>
+      text
+        .split(/(?<=[.!?])\s+/)
+        .filter((sentence) => !/\?|\b(?:if|si)\b/i.test(sentence)),
+    )
     const errors: [WebsiteView["reason"], RegExp][] = [
       [
         "expired_code",
@@ -176,21 +214,34 @@ function provider(
         /couldn'?t find your google account|cannot find an account|can'?t find (?:your|an) account|(?:email|phone number|mobile number)(?: address)? (?:you entered )?(?:isn'?t|is not) (?:connected|associated|registered)|(?:impossible de trouver|aucun) (?:votre |un )?compte/i,
       ],
     ]
-    for (const [reason, pattern] of errors) {
-      if (!match(pattern)) continue
-      // A challenge can render before the old error disappears. Never
-      // charge a refusal for a step the provider has already advanced past.
-      if (
-        (code.length &&
-          reason !== "invalid_code" &&
-          reason !== "expired_code") ||
-        (pass.length && !user.length && reason === "identifier")
-      )
-        return { phase: "unsupported", reason: "unknown" }
-      return { phase: "rejected", reason }
+    for (let statement of statements) {
+      for (const [reason, pattern] of errors) {
+        if (!pattern.test(statement)) continue
+        // A combined "email or password" message is one refusal. Exclude
+        // its words before testing for a separate password-specific error.
+        if (reason === "credentials") statement = statement.replace(pattern, "")
+        if (
+          (rejection && rejection.reason !== reason) ||
+          (code.length &&
+            reason !== "invalid_code" &&
+            reason !== "expired_code") ||
+          (pass.length && !user.length && reason === "identifier")
+        )
+          return { phase: "unsupported", reason: "unknown" }
+        rejection = { phase: "rejected", reason }
+      }
     }
   }
+  // Only the refusal that opened this correction can linger while the
+  // owner edits. Restrictions and foreign destinations always win.
+  if (
+    rejection &&
+    command.action !== "inspect" &&
+    rejection.reason !== correction?.reason
+  )
+    return changed
   if (!fields.length) {
+    if (rejection) return rejection
     if (
       home &&
       document.body.childElementCount &&
@@ -262,10 +313,19 @@ function provider(
   })
   const submit = buttons[0] as HTMLButtonElement
   const form = fields[0].form
+  // Native form submission inherits the first base target when neither
+  // control sets one. The owner is reviewing only the tracked top frame.
+  const defaultTarget =
+    document.querySelector<HTMLBaseElement>("base[target]")?.target
   if (
     buttons.length !== 1 ||
     fields.some((field) => field.form !== form) ||
-    (submit.form && submit.form !== form) ||
+    submit.type === "reset" ||
+    (submit.hasAttribute("form") && !submit.form) ||
+    ((submit.form || correction || !google) && submit.form !== form) ||
+    !["", "_self"].includes(
+      (submit.formTarget || form?.target || defaultTarget || "").toLowerCase(),
+    ) ||
     (form &&
       (submit.formMethod || form.method).toLowerCase() !== "post" &&
       (submit.type === "submit" || !google)) ||
@@ -277,20 +337,44 @@ function provider(
   const roles = fields.map((el) =>
     el === pass[0] ? "password" : el === code[0] ? "code" : "username",
   )
-  const world = globalThis as typeof globalThis & {
-    nodes?: WeakMap<HTMLElement, string>
-  }
   world.nodes ??= new WeakMap()
   const ids = world.nodes
   const identity = (el: HTMLElement) => {
-    if (!ids.has(el)) ids.set(el, crypto.randomUUID())
-    return ids.get(el)
+    // Keep form destinations in the isolated world. A changed destination
+    // or repurposed input invalidates the opaque control identity too.
+    const binding =
+      el === form
+        ? JSON.stringify([
+            form.action,
+            form.method,
+            form.target,
+            form.noValidate,
+          ])
+        : el === submit
+          ? JSON.stringify([
+              submit.formAction,
+              submit.formMethod,
+              submit.formTarget,
+              submit.formNoValidate,
+              submit.type,
+              submit.name,
+              submit.form === form,
+            ])
+          : JSON.stringify([el.getAttribute("name"), el.getAttribute("type")])
+    let node = ids.get(el)
+    if (node?.binding !== binding) {
+      node = { id: crypto.randomUUID(), binding }
+      ids.set(el, node)
+    }
+    return node.id
   }
+  const target = [...fields, submit, ...(form ? [form] : [])]
+    .map(identity)
+    .join("/")
   const stamp = () =>
-    [...fields, submit].map(identity).join("/") +
-    "/" +
-    fields.findIndex((el) => el === document.activeElement)
+    target + "/" + fields.findIndex((el) => el === document.activeElement)
   if (
+    (correction && correction.target !== target) ||
     (command.stage && command.stage !== phase) ||
     (command.stamp && command.stamp !== stamp())
   )
@@ -301,11 +385,35 @@ function provider(
     phase,
     identifier: emailOnly ? "email" : "email_or_phone",
   }
-  if (command.action === "inspect") return base
+  if (command.action === "inspect") {
+    if (!rejection) return { ...base, stamp: target }
+    if (!form || submit.form !== form) return { ...rejection, stamp: target }
+    return {
+      ...rejection,
+      correctionStage: phase,
+      stamp: target,
+      identifier: base.identifier,
+    }
+  }
   const index = fields.findIndex((el) => el === document.activeElement)
-  if (command.action === "editor" && index < 0)
-    fields[0].focus({ preventScroll: true })
+  const failed =
+    correction?.reason === "identifier"
+      ? user[0]
+      : correction?.reason === "password"
+        ? pass[0]
+        : code[0]
+  if (command.action === "editor") {
+    if (correction?.focus) {
+      world.edits = new Map()
+      const field = (failed ?? fields[0]) as HTMLInputElement
+      field.focus({ preventScroll: true })
+      if (document.activeElement !== field) return changed
+      field.select()
+    } else if (index < 0) fields[0].focus({ preventScroll: true })
+  }
   if (command.action === "commit") {
+    if (correction && (!corrected || !fields.includes(corrected)))
+      return { ...base, error: "correction_required" }
     const missing = fields.findIndex(
       (el) => !el.value.length || (validate && !el.validity.valid),
     )
@@ -323,8 +431,14 @@ function provider(
     }
     if (submit.disabled || submit.getAttribute("aria-disabled") === "true")
       return changed
+    delete world.edits
     submit.click()
-    return { phase: "checking", confirmed: true }
+    return {
+      phase: "checking",
+      confirmed: true,
+      visibleRefusal: !!rejection,
+      stamp: target,
+    }
   }
   function layout() {
     const rects = fields.map((el) => el.getBoundingClientRect())
@@ -386,15 +500,30 @@ function provider(
       if (next >= 0) fields[next].focus({ preventScroll: true })
     } else if (
       e.type === "paste" ||
-      (e.type === "key" && /^[^\p{C}]$/u.test(key))
+      (e.type === "key" &&
+        (/^[^\p{C}]$/u.test(key) || key === "Backspace" || key === "Delete"))
     ) {
-      document.execCommand(
-        "insertText",
-        false,
-        e.type === "paste" ? e.text : key,
-      )
-    } else if (e.type === "key" && (key === "Backspace" || key === "Delete")) {
-      document.execCommand(key === "Backspace" ? "delete" : "forwardDelete")
+      const field = fields[index]
+      // Focus, cursor movement and ineffective edits do not permit a retry.
+      const before =
+        correction && (!failed || field === failed) && !world.edits?.has(field)
+          ? field.value
+          : undefined
+      if (key === "Backspace" || key === "Delete")
+        document.execCommand(key === "Backspace" ? "delete" : "forwardDelete")
+      else
+        document.execCommand(
+          "insertText",
+          false,
+          e.type === "paste" ? e.text : key,
+        )
+      if (before !== undefined && field.value !== before && world.edits) {
+        const salt = crypto.randomUUID()
+        world.edits.set(field, {
+          salt,
+          initial: await fingerprint(salt, before),
+        })
+      }
     } else if (
       e.type === "key" &&
       ["Home", "End", "ArrowLeft", "ArrowRight"].includes(key)
@@ -425,7 +554,26 @@ export class DesktopGuide {
     loader: string
     phase: string
   }
-  private pending?: string
+  private refused?: {
+    loader: string
+    url: string
+    reason: string
+    target?: string
+  }
+  private pending?: {
+    phase: string
+    url: string
+    loader: string
+    target: string
+    visibleRefusal: boolean
+  }
+  private correction?: {
+    stage: string
+    loader: string
+    url: string
+    field: Correction
+  }
+  private active = false
   private closed = false
   constructor(
     private site: DesktopSite,
@@ -445,9 +593,14 @@ export class DesktopGuide {
     return { ...frame, url: frame.url + (frame.urlFragment ?? "") }
   }
   async run(cmd: Record<string, unknown>): Promise<WebsiteView> {
-    if (this.closed || !this.current()) return changed
-    if (cmd.action === "discardEditor") return {}
-    const inspect = cmd.action === "inspect"
+    if (this.closed || !this.current() || this.active) return changed
+    if (cmd.action === "discardEditor") {
+      this.displayed = undefined
+      return {}
+    }
+    const retry = cmd.action === "retry"
+    const inspect = cmd.action === "inspect" || retry
+    this.active = true
     try {
       if (!this.socket) {
         const tab = (await listPageTargets(this.port)).find(
@@ -461,19 +614,9 @@ export class DesktopGuide {
         )
       }
       const socket = this.socket
-      if (cmd.action === "retry") {
-        this.displayed = undefined
-        this.pending = undefined
-        if (!this.current()) return changed
-        const nav = (await socket.call("Page.navigate", {
-          url: this.site.entry,
-        })) as { errorText?: string }
-        return nav.errorText ? changed : { phase: "checking" }
-      }
       if (
-        !["inspect", "frame", "editor", "input", "commit"].includes(
-          String(cmd.action),
-        )
+        !inspect &&
+        !["frame", "editor", "input", "commit"].includes(String(cmd.action))
       )
         return changed
       const frame = await this.frame(socket)
@@ -486,7 +629,9 @@ export class DesktopGuide {
         (!home && url.origin !== this.site.origin)
       )
         return { phase: "unsupported", reason: "destination", refused: true }
-      const action: Action = { action: String(cmd.action) }
+      const action: Action = {
+        action: inspect ? "inspect" : String(cmd.action),
+      }
       const last = this.displayed
       if (!inspect && cmd.action !== "editor") {
         if (
@@ -499,7 +644,20 @@ export class DesktopGuide {
         action.stamp = last.stamp
         action.stage = last.phase
         if (cmd.action === "input") action.event = cmd.event as Input
+        if (cmd.action === "commit") this.displayed = undefined
       } else if (cmd.action === "editor") action.stage = String(cmd.stage)
+      const correction = this.correction
+      if (!inspect) {
+        if (correction) {
+          if (
+            correction.loader !== frame.loaderId ||
+            correction.url !== frame.url ||
+            correction.stage !== action.stage
+          )
+            return changed
+          action.correction = correction.field
+        } else if (this.pending) return changed
+      }
       const { executionContextId } = (await socket.call(
         "Page.createIsolatedWorld",
         {
@@ -513,6 +671,7 @@ export class DesktopGuide {
         {
           executionContextId,
           functionDeclaration: provider.toString(),
+          awaitPromise: true,
           returnByValue: true,
           arguments: [this.site.name, frame.url, home, action].map((value) => ({
             value,
@@ -520,40 +679,123 @@ export class DesktopGuide {
         },
       )) as { result: { value: Snapshot }; exceptionDetails?: unknown }
       if (exceptionDetails || !result.value) return changed
-      const { clip, stamp, ...view } = result.value
-      if (cmd.action === "commit") {
+      const { clip, stamp, visibleRefusal, correctionStage, ...view } =
+        result.value
+      if (retry) {
+        // A user may leave the refusal open while the site changes its
+        // instructions. A retry cannot dismiss a lockout or a new challenge.
+        const prior = this.refused
+        this.refused = undefined
+        if (view.phase === "unsupported") return view
+        if (
+          !prior ||
+          view.phase !== "rejected" ||
+          view.reason !== prior.reason ||
+          frame.loaderId !== prior.loader ||
+          frame.url !== prior.url ||
+          stamp !== prior.target
+        )
+          return changed
+        const observed = await this.frame(socket)
+        if (
+          !this.current() ||
+          this.closed ||
+          observed.loaderId !== prior.loader ||
+          observed.url !== prior.url
+        )
+          return changed
         this.displayed = undefined
-        if (view.phase !== "checking" || !view.confirmed)
-          return view.phase === last?.phase && view.error ? view : changed
-        this.pending = last!.phase
+        this.pending = undefined
+        this.correction = undefined
+        const nav = (await socket.call("Page.navigate", {
+          url: this.site.entry,
+        })) as { errorText?: string }
+        return nav.errorText ? changed : { phase: "checking" }
+      }
+      if (cmd.action === "commit") {
+        if (view.phase !== "checking" || !view.confirmed || !stamp)
+          return view.phase === last?.phase && view.error
+            ? view
+            : { ...changed, reason: view.reason ?? "changed" }
+        this.refused = undefined
+        this.pending = {
+          phase: last!.phase,
+          url: frame.url,
+          loader: frame.loaderId,
+          target: stamp,
+          visibleRefusal: !!visibleRefusal,
+        }
+        this.correction = undefined
         return { phase: "checking" }
       }
       if (inspect) {
-        if (view.phase === "rejected") {
-          const relevant =
-            this.pending === "code"
-              ? ["invalid_code", "expired_code"]
-              : this.pending === "password"
-                ? ["password", "credentials"]
-                : this.pending === "username"
-                  ? ["identifier"]
-                  : this.pending === "credentials"
-                    ? ["identifier", "password", "credentials"]
-                    : []
-          return relevant.includes(view.reason ?? "")
-            ? view
-            : { phase: "unsupported", reason: "unknown" }
+        // Never return to an editor pinned to a form the site replaced.
+        if (
+          correction &&
+          view.phase !== "account" &&
+          view.phase !== "checking"
+        ) {
+          if (view.phase === "unsupported" && view.reason !== "changed")
+            return view
+          if (
+            correction.loader !== frame.loaderId ||
+            correction.url !== frame.url ||
+            correction.field.target !== stamp ||
+            (view.phase !== "rejected" && view.phase !== correction.stage)
+          )
+            return { phase: "unsupported", reason: "correction_changed" }
         }
-        if (this.pending && view.phase === this.pending)
+        if (view.phase === "rejected") {
+          // A POST may render a new document at the same URL between the
+          // frame lookup and evaluation. Observe again with the right loader.
+          const observed = await this.frame(socket)
+          if (
+            observed.loaderId !== frame.loaderId ||
+            observed.url !== frame.url
+          )
+            return { phase: "checking" }
+          const pending = this.pending
+          if (
+            !pending ||
+            !view.reason ||
+            !matchesLoginRefusal(pending.phase, view.reason)
+          )
+            return { phase: "unsupported", reason: "unknown" }
+          // Changing a banner's wording or replacing its DOM node does not
+          // prove a second refusal. Require a new document or an error that
+          // wasn't present immediately before the owner's click.
+          const sameDocument = pending.loader === frame.loaderId
+          if (
+            sameDocument &&
+            (frame.url !== pending.url ||
+              (stamp && stamp !== pending.target) ||
+              (correctionStage && correctionStage !== pending.phase))
+          )
+            return changed
+          if (sameDocument && pending.visibleRefusal)
+            return { phase: "checking" }
+          this.refused = {
+            url: frame.url,
+            loader: frame.loaderId,
+            reason: view.reason,
+            target: stamp,
+          }
+          if (stamp && correctionStage === pending.phase) {
+            this.correction = {
+              stage: correctionStage,
+              loader: frame.loaderId,
+              url: frame.url,
+              field: { target: stamp, reason: view.reason, focus: true },
+            }
+            return { ...view, correctionStage }
+          }
+          return view
+        }
+        if (this.pending && view.phase === this.pending.phase)
           return { phase: "checking" }
         if (view.phase !== "checking") this.pending = undefined
         if (view.phase !== "account") return view
-      } else if (
-        !stamp ||
-        !clip ||
-        !view.phase ||
-        this.pending === view.phase
-      ) {
+      } else if (!stamp || !clip || !view.phase) {
         return { ...changed, reason: view.reason ?? "changed" }
       }
       if (!this.current() || this.closed) return changed
@@ -591,9 +833,15 @@ export class DesktopGuide {
         loader: frame.loaderId,
         phase: view.phase!,
       }
+      if (correction) {
+        this.pending = undefined
+        correction.field.focus = false
+      }
       return { ...view, generation, image: data }
     } catch {
       return inspect ? { phase: "checking" } : changed
+    } finally {
+      this.active = false
     }
   }
 }

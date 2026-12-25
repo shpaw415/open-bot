@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
 import type { Db } from "@open-bot/db"
 import { names } from "./env"
+import { matchesLoginRefusal } from "./nav/desktop-login-sites"
 import {
   type WebsiteBrowser,
   type WebsiteView,
@@ -50,15 +51,9 @@ type Step = {
   error?: string
 }
 
-const failures = new Set([
-  "identifier",
-  "credentials",
-  "password",
-  "invalid_code",
-  "expired_code",
-])
 const stopReasons = new Set([
   "changed",
+  "correction_changed",
   "destination",
   "locked",
   "limited",
@@ -74,7 +69,7 @@ export class DesktopSteps {
   private step: Step = { state: "checking", reason: "loading" }
   private revision: string = crypto.randomUUID()
   private viewer?: WebsiteViewer
-  private submitted = false
+  private submitted?: string
   private deadline = Date.now() + 30000
   private failures = 0
   private stamp?: string
@@ -125,7 +120,7 @@ export class DesktopSteps {
     return this.result
   }
   private stop(reason?: string) {
-    this.submitted = false
+    this.submitted = undefined
     return this.set({
       state: "unsupported",
       reason: reason && stopReasons.has(reason) ? reason : "unknown",
@@ -138,9 +133,14 @@ export class DesktopSteps {
     if (!this.current()) return this.stop("closed")
     if (view.identifier) this.identifier = view.identifier
     if (view.phase === "rejected") {
-      if (!this.submitted || !view.reason || !failures.has(view.reason))
+      if (
+        !this.submitted ||
+        !view.reason ||
+        !matchesLoginRefusal(this.submitted, view.reason)
+      )
         return this.stop(view.reason)
-      this.submitted = false
+      const submitted = this.submitted
+      this.submitted = undefined
       if (++this.failures === 2) {
         this.close()
         return this.set({
@@ -149,26 +149,35 @@ export class DesktopSteps {
           identifier: this.identifier,
         })
       }
+      // The browser verified that the same provider form is still editable.
+      // A retry must be a new user edit and a separate, explicit submission.
+      const stage = view.correctionStage
       return this.set({
-        state: "rejected",
+        ...(stage === submitted
+          ? { state: "guided" as const, stage }
+          : { state: "rejected" as const }),
         reason: view.reason,
         identifier: this.identifier,
       })
     }
     if (view.phase === "checking" || view.phase === "device") {
-      if (view.phase === "device") this.submitted = false
+      if (view.phase === "device") this.submitted = undefined
       if (view.phase === "device" && this.step.reason !== "device")
         this.deadline = Date.now() + 120000
       // A slow response is inconclusive. Refresh can still observe the one
       // outstanding submission without sending it again.
-      if (Date.now() > this.deadline)
+      const overdue = Date.now() - this.deadline
+      if (overdue > 0) {
+        if (this.submitted && overdue <= 20000)
+          return this.set({ state: "checking", reason: "slow" })
         return this.set({ state: "unsupported", reason: "timeout" })
+      }
       return this.set({
         state: "checking",
         reason: view.phase === "device" ? "device" : "loading",
       })
     }
-    this.submitted = false
+    this.submitted = undefined
     if (
       view.phase === "account" &&
       view.image &&
@@ -189,7 +198,10 @@ export class DesktopSteps {
       return this.set({
         state: "guided",
         stage: view.phase,
-        identifier: view.identifier,
+        identifier: view.identifier ?? this.identifier,
+        ...(view.error &&
+          this.step.stage === view.phase &&
+          this.step.reason && { reason: this.step.reason }),
         error: view.error,
       })
     return this.stop(view.reason)
@@ -225,6 +237,9 @@ export class DesktopSteps {
     const stage = this.step.stage
     if (this.step.state !== "guided" || !stage) return this.result
     if (action === "attach") {
+      // Only replace an unclaimed ticket. A reconnect or a second tab must
+      // never take the fields away from someone who is typing.
+      if (this.viewer?.connected) return { state: "busy" }
       this.viewer?.close(true)
       const revision = this.revision
       const viewer: WebsiteViewer = new WebsiteViewer({
@@ -252,7 +267,7 @@ export class DesktopSteps {
     if (action === "commit") {
       const generation = this.viewer?.take(input.epoch, input.sequence)
       if (!generation) return { ...this.result, error: "stale" }
-      this.submitted = true
+      this.submitted = stage
       this.deadline = Date.now() + 30000
       return this.run({ action: "commit", generation })
     }

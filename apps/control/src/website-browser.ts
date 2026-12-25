@@ -7,6 +7,7 @@ import { publicAddress } from "./secret-requests"
 import { docker } from "./shell"
 
 export type WebsiteView = {
+  correctionStage?: "username" | "credentials" | "password" | "code"
   error?: string
   reason?:
     | "identifier"
@@ -21,6 +22,7 @@ export type WebsiteView = {
     | "denied"
     | "unknown"
     | "changed"
+    | "correction_changed"
     | "destination"
     | "timeout"
     | "unavailable"
