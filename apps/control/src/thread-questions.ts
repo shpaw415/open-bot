@@ -301,7 +301,11 @@ async function fileQuestion(
       )
     const register =
       website && verified
-        ? prepareWebsite(userId, website.loginPath, verified)
+        ? prepareWebsite(
+            userId,
+            verified.loginPath ?? website.loginPath,
+            verified,
+          )
         : undefined
     const row = db.createAgentQuestion({
       id: crypto.randomUUID(),

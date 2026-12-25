@@ -111,12 +111,12 @@ function user(db: ReturnType<typeof openDatabase>, id: string) {
   })
 }
 
-function world(catalog?: () => Response) {
+function world(catalog?: () => Response, owner = "u") {
   const db = openDatabase(":memory:")
-  user(db, "u")
+  user(db, owner)
   user(db, "other")
   db.ensureDesktop({
-    userId: "u",
+    userId: owner,
     opencodePassword: "pw",
     llmToken: "agent",
     vikingKey: "unused",
@@ -128,7 +128,7 @@ function world(catalog?: () => Response) {
   for (const id of ["phone", "other-phone"])
     db.createSession({
       id,
-      userId: id === "other-phone" ? "other" : "u",
+      userId: id === "other-phone" ? "other" : owner,
       tokenHash: sha256(id),
       expiresAt: Date.now() + 60000,
     })
@@ -3107,6 +3107,7 @@ for (const [route, language, width] of [
         const choice = await ask("discover", service)
         expect(choice.state).toBe("choice_required")
         expect(choice.choices[0].label).toBe("facebook")
+        expect(choice.choices[0].handle).toMatch(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)
         expect(w.db.threadQuestion("u", SESSION)).toBeFalsy()
         w.daemon.tail.push(step("msg_select", Date.now()))
         const form = await ask(
@@ -3203,5 +3204,165 @@ for (const [route, language, width] of [
       }
     },
     75000,
+  )
+}
+
+for (const mode of ["manual", "corrected", "saved-split"]) {
+  test.skipIf(process.env.TEST_WEBSITE_WIZARD !== "1")(
+    "private viewer signs in and grants access once via " + mode,
+    async () => {
+      const old = process.env.OPEN_BOT_PRIVATE_LOGIN
+      process.env.OPEN_BOT_PRIVATE_LOGIN = "1"
+      const chrome = await import("./website-browser")
+      const { isolatedLogin } = await import("./website-discovery-fixture")
+      const { protectedVault } = await import("./protected-vault")
+      const vault = spyOn(protectedVault, "website").mockReturnValue(
+        mode === "saved-split"
+          ? { username: "owner", password: "wrong", revision: "r1" }
+          : null,
+      )
+      const write = spyOn(protectedVault, "updateWebsite").mockReturnValue(
+        false,
+      )
+      // Exercise the split site in its own vault and throttle scope, just
+      // as it would run for two different services in the same process.
+      const service = mode === "saved-split"
+        ? "https://vault.example.org"
+        : "https://business.example.org"
+      const drivers: import("./website-browser").WebsiteBrowser[] = []
+      const operations: string[] = []
+      const launch = spyOn(chrome, "startWebsiteBrowser").mockImplementation(
+        () => {
+          const driver = isolatedLogin(false, "", service)
+          drivers.push(driver)
+          return {
+            ...driver,
+            run: (cmd) => {
+              operations.push(String(cmd.action))
+              return driver.run(cmd)
+            },
+          }
+        },
+      )
+      // Per-owner discovery quotas also apply to fixtures. Keep these
+      // requests independent of the earlier provider and refusal cases.
+      const owner = "viewer-" + mode
+      const w = world(undefined, owner)
+      const now = Date.now()
+      w.daemon.tail = [
+        said("msg_private_" + mode, now - 2000),
+        step("msg_ask", now - 1000),
+      ]
+      try {
+        const result = await w.ask([
+          "website",
+          "--session",
+          SESSION,
+          "--origin",
+          service,
+          "--path",
+          mode === "saved-split" ? "/login-split" : "/login-private",
+        ])
+        expect(result.code).toBe(0)
+        const issued = JSON.parse(result.stdout)
+        expect(issued.waiting, issued.reason).toBe(true)
+        expect(w.emit).toHaveBeenCalledTimes(1)
+        // Tabs from before the pilot must never get fields that trigger a
+        // dashboard password prompt or claim the browser without a viewer.
+        const legacy = await fetch(
+          w.base + "/api/questions/" + issued.question + "/website",
+          {
+            method: "POST",
+            headers: {
+              ...w.cookie("phone"),
+              origin: w.base,
+              "x-open-bot-sign-in": "1",
+              "sec-fetch-site": "same-origin",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ action: "status" }),
+          },
+        )
+        expect(legacy.status).toBe(409)
+        expect(await legacy.json()).toEqual({ state: "interrupted" })
+        const proc = Bun.spawn(
+          [
+            "node",
+            "scripts/verify-website-login.cjs",
+            "--integration",
+            w.base,
+            issued.question,
+            mode === "manual" ? "en" : "fr",
+            mode === "corrected" ? "1120" : "360",
+            "private",
+            mode,
+            service,
+          ],
+          {
+            cwd: join(import.meta.dir, "../../.."),
+            stderr: "inherit",
+            stdout: "inherit",
+          },
+        )
+        const code = await proc.exited
+        if (code) console.log(operations)
+        expect(code).toBe(0)
+        expect(operations.filter((x) => x === "login")).toHaveLength(2)
+        expect(operations.filter((x) => x === "username")).toHaveLength(
+          mode === "saved-split" ? 2 : 0,
+        )
+        expect(operations.filter((x) => x === "manualReview")).toHaveLength(
+          mode === "corrected" ? 0 : 1,
+        )
+        expect(operations.filter((x) => x === "review")).toHaveLength(
+          mode === "corrected" ? 1 : 0,
+        )
+        expect(write).not.toHaveBeenCalled()
+        expect(operations.filter((x) => x === "confirm")).toHaveLength(1)
+        expect(drivers).toHaveLength(mode === "corrected" ? 2 : 3)
+        const question = w.db.userQuestion(issued.question, owner)
+        expect(question?.state).toBe("answered")
+        expect(JSON.stringify(question)).not.toMatch(
+          /right|wrong|Private Owner|password|ticket/i,
+        )
+        w.daemon.busy = false
+        w.daemon.tail = [
+          said("msg_private_" + mode, now - 2000),
+          step("msg_ask", now - 1000, "stop"),
+        ]
+        resumeThreadAnswers(w.db, w.hub)
+        await until(
+          () => w.db.userQuestion(issued.question, owner)?.state === "resumed",
+        )
+        const action = async (verb: string) =>
+          fetch(w.base + "/api/ask", {
+            method: "POST",
+            headers: {
+              authorization: "Bearer agent",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              kind: "website-action",
+              id: issued.question,
+              session: SESSION,
+              args: [verb],
+            }),
+          })
+        expect((await (await action("read")).json()).text).toContain(
+          "Private Owner",
+        )
+        expect((await action("close")).ok).toBeTrue()
+        expect((await action("read")).status).toBe(403)
+      } finally {
+        launch.mockRestore()
+        vault.mockRestore()
+        write.mockRestore()
+        for (const driver of drivers) driver.close()
+        await w.close()
+        if (old === undefined) delete process.env.OPEN_BOT_PRIVATE_LOGIN
+        else process.env.OPEN_BOT_PRIVATE_LOGIN = old
+      }
+    },
+    80000,
   )
 }

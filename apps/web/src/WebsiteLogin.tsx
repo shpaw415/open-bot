@@ -2,9 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import type { Question } from "./AgentQuestions"
 import { useOverlayA11y } from "./dialog-a11y"
 import { LockIcon } from "./icons"
+import { PrivateWebsiteCard, reasonText } from "./PrivateWebsiteCard"
 import "./secure-sign-in.css"
 
-type Result = {
+export type WebsiteResult = {
+  privateLogin?: boolean
+  siteName?: string
+  attemptsUsed?: number
+  reason?: string
+  canManual?: boolean
+  readOnly?: boolean
+  manual?: boolean
+  identity?: string
+  ticket?: string
   state: string
   error?: string
   loginPath?: string
@@ -28,6 +38,8 @@ type Result = {
     resumed?: boolean
   }[]
 }
+type Result = WebsiteResult
+
 const messages: Record<string, string> = {
   forbidden: "Ouvrez le tableau de bord dans une fenêtre sécurisée.",
   interrupted:
@@ -55,6 +67,7 @@ async function request(
         headers: {
           "content-type": "application/json",
           "x-open-bot-sign-in": "1",
+          "x-open-bot-website-viewer": "1",
         },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(26000),
@@ -123,6 +136,23 @@ export function WebsiteLogin({
       if (inflight.get(item.id) !== op) return
       inflight.delete(item.id)
       for (const receive of updates) receive(item.id, action, next)
+      if (next.privateLogin && next.state === "stopped") {
+        const site = next.siteName || item.spec.signIn?.origin || "Chrome"
+        const reason = reasonText(next, site, en)
+        done.current(
+          item.id,
+          [
+            reason,
+            t(
+              "L’agent n’a pas accès à votre compte.",
+              "The agent has no access to your account.",
+            ),
+          ]
+            .filter(Boolean)
+            .join(" "),
+        )
+        return
+      }
       if (["cancelled", "shared", "gone"].includes(next.state)) {
         for (const sync of accessUpdates) sync()
         done.current(
@@ -136,7 +166,7 @@ export function WebsiteLogin({
         return
       }
     },
-    [item.id, en],
+    [item.id, item.spec.signIn?.origin, en],
   )
   useEffect(() => {
     const sync = () => {
@@ -146,7 +176,25 @@ export function WebsiteLogin({
       if (id !== item.id) return
       sending.current = !next
       setBusy(next ? "" : action)
-      if (next) setResult(next)
+      if (next)
+        setResult((prior) => {
+          // Once a request has selected the protected viewer, an interrupted
+          // response must never bring back the legacy dashboard form.
+          if (!prior.privateLogin || next.privateLogin) return next
+          return {
+            privateLogin: true,
+            state: [
+              "offline",
+              "busy",
+              "stale",
+              "forbidden",
+              "otherDevice",
+              "interrupted",
+            ].includes(next.state)
+              ? next.state
+              : "interrupted",
+          }
+        })
     }
     updates.add(receive)
     const current = inflight.get(item.id)
@@ -218,6 +266,19 @@ export function WebsiteLogin({
         .querySelector<HTMLInputElement>("form input:not([type=checkbox])")
         ?.focus({ preventScroll: true })
   }, [form, firstLogin, busy])
+  if (result.privateLogin)
+    return (
+      <PrivateWebsiteCard
+        item={item}
+        en={en}
+        result={result}
+        time={live ? clock(left) : ""}
+        busy={busy}
+        interacted={interacted.current}
+        run={run}
+        attach={() => request(item.id, { action: "attach", revision, en })}
+      />
+    )
   const stage = entry ? result.fields : state
   const identifier =
     result.identifier === "email"

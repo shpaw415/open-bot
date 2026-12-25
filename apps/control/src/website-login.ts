@@ -1,5 +1,4 @@
 import type { AgentQuestion, Db, QuestionSpec } from "@open-bot/db"
-import { rediscover, type Verified } from "./website-discovery"
 import type { EventHub } from "./events"
 import { protectedVault } from "./protected-vault"
 import {
@@ -7,8 +6,18 @@ import {
   type WebsiteBrowser,
   type WebsiteView,
 } from "./website-browser"
+import { rediscover, type Verified } from "./website-discovery"
+import { type PrivateState, privateOwner } from "./website-private"
+import { websiteRouteCurrent } from "./website-routes"
+import { countLogin } from "./website-routes/metrics"
 
-type Login = {
+export type Login = {
+  privateLogin?: boolean
+  manualOnly?: boolean
+  routeVersion?: string
+  privateState?: PrivateState
+  heartbeat?: ReturnType<typeof setInterval>
+  interrupt?: () => Response
   owner: string
   thread: string
   origin: string
@@ -49,6 +58,16 @@ type Login = {
 
 const logins = new Map<string, Login>()
 const attempts = new Map<string, number[]>()
+// A close event and the last status request can cross on the wire. Retain
+// only the safe reason for the original dashboard session, never the browser.
+const stopped = new Map<
+  string,
+  {
+    owner: string
+    browser: string
+    reason: WebsiteView["reason"]
+  }
+>()
 const reply = (
   state: string,
   status = 200,
@@ -61,10 +80,18 @@ const reply = (
 function close(id: string) {
   const row = logins.get(id)
   logins.delete(id)
+  clearInterval(row?.heartbeat)
+  row?.privateState?.viewer?.close(true)
   row?.chrome?.close()
 }
 export function logoutWebsites(browser: string) {
-  for (const [id, row] of logins) if (row.browser === browser) close(id)
+  for (const [id, row] of logins) {
+    if (row.browser !== browser) continue
+    if (row.interrupt && !row.shared) row.interrupt()
+    else close(id)
+  }
+  for (const [id, receipt] of stopped)
+    if (receipt.browser === browser) stopped.delete(id)
 }
 
 function validOrigin(origin: unknown): origin is string {
@@ -105,11 +132,16 @@ export function hasWebsiteBrowser(id: string) {
 }
 export function websiteOccupancy(owner: string, origin: string) {
   for (const [id, r] of logins)
-    if (r.owner === owner && r.chrome?.closed?.()) close(id)
+    if (r.owner === owner && r.chrome?.closed?.()) {
+      if (r.interrupt && !r.shared) r.interrupt()
+      else close(id)
+    }
   const active = [...logins.values()].filter(
     (r) => r.owner === owner && r.chrome,
   )
-  return active.some((r) => r.origin === origin) ? 2 : active.length
+  return active.some((r) => r.origin === origin || r.recipient === origin)
+    ? 2
+    : active.length
 }
 export function prepareWebsite(
   owner: string,
@@ -117,13 +149,24 @@ export function prepareWebsite(
   verified: Verified,
 ) {
   // Read the vault only after verifying the form and before inserting a row.
-  const saved =
-    protectedVault.website(owner, verified.recipient)?.revision ?? null
+  const saved = verified.manualOnly
+    ? null
+    : (protectedVault.website(owner, verified.recipient)?.revision ?? null)
+  const privateState: PrivateState | undefined = verified.privateLogin
+    ? {
+        state: verified.manualOnly ? "manual_ready" : "ready",
+        attempts: 0,
+        codes: 0,
+        manual: false,
+        stamp: protectedVault.websiteStamp(owner, verified.recipient),
+      }
+    : undefined
   return (q: AgentQuestion) => {
     const origin = q.spec.signIn?.origin
     if (!origin) return
     logins.set(q.id, {
       ...verified,
+      privateState,
       owner: q.userId,
       thread: q.threadId,
       origin,
@@ -159,8 +202,12 @@ function valid(db: Db, id: string, row: Login) {
     q?.threadId === row.thread &&
     q.spec.signIn?.chrome === true &&
     q.spec.signIn.origin === row.origin &&
-    (protectedVault.website(row.owner, row.recipient)?.revision ?? null) ===
-      row.saved
+    (row.privateState
+      ? websiteRouteCurrent(row.origin, row.routeVersion) &&
+        protectedVault.websiteStamp(row.owner, row.recipient) ===
+          row.privateState.stamp
+      : (protectedVault.website(row.owner, row.recipient)?.revision ?? null) ===
+        row.saved)
   )
 }
 export function canResumeWebsite(db: Db, q: AgentQuestion) {
@@ -280,10 +327,21 @@ export async function websiteOwner(
       protectedVault.updateWebsite(owner, input.origin, revision, null)
     ) {
       for (const [key, r] of logins)
-        if (r.owner === owner && r.recipient === input.origin) close(key)
+        if (r.owner === owner && r.recipient === input.origin) {
+          if (r.interrupt && !r.shared) r.interrupt()
+          else close(key)
+        }
       return reply("deleted")
     }
     return reply("stale", 409)
+  }
+  const receipt = stopped.get(id)
+  if (
+    action === "status" &&
+    receipt?.owner === owner &&
+    receipt.browser === browser
+  ) {
+    return reply("stopped", 200, { privateLogin: true, reason: receipt.reason })
   }
   const q = db.userQuestion(id, owner)
   if (
@@ -294,6 +352,8 @@ export async function websiteOwner(
     return reply("gone", 409)
   const changed = () => hub.emit(owner, { type: "questions.changed" })
   if (action === "cancel") {
+    const active = logins.get(id)
+    if (active?.privateState) countLogin(active.routeVersion, "cancelled")
     close(id)
     db.answerQuestion(id, owner, null)
     changed()
@@ -308,6 +368,75 @@ export async function websiteOwner(
   )
     return reply("interrupted", 409)
   if (row.browser && row.browser !== browser) return reply("otherDevice", 409)
+  const pilot = row.privateState
+  if (pilot) {
+    // Older tabs would render local credential fields for "ready". Refuse
+    // before claiming the dashboard session or returning a form description.
+    if (req.headers.get("x-open-bot-website-viewer") !== "1")
+      return reply("interrupted", 409)
+    if (!row.browser && action === "status") row.browser = browser
+    const pending = () =>
+      valid(db, id, row) && db.userQuestion(id, owner)?.state === "pending"
+    const settle = (reason?: WebsiteView["reason"]) => {
+      if (logins.get(id) !== row || row.shared) return
+      close(id)
+      if (reason) {
+        stopped.set(id, { owner, browser, reason })
+        setTimeout(() => stopped.delete(id), 30000).unref()
+      }
+      if (db.answerQuestion(id, owner, null)) {
+        // Allow the active viewer's final status to reach its owner before
+        // removing the card on the other dashboard surfaces.
+        if (reason) setTimeout(changed, 1500).unref()
+        else changed()
+      }
+    }
+    const interrupt = () => {
+      settle("closed")
+      return reply("stopped", 409, { privateLogin: true, reason: "closed" })
+    }
+    if (!row.browser) return reply("stale", 409)
+    if (!pending()) return interrupt()
+    if (!row.heartbeat) {
+      row.interrupt = interrupt
+      row.heartbeat = setInterval(() => {
+        try {
+          if (!pending()) interrupt()
+        } catch {
+          interrupt()
+        }
+      }, 1000)
+      row.heartbeat.unref()
+    }
+    return privateOwner(row, pilot, input, {
+      db,
+      pending,
+      interrupt,
+      settle,
+      reply,
+      limited,
+      share: () => {
+        if (!pending()) throw Error()
+        const resolved = db.answerQuestion(id, owner, "Chrome")
+        if (!resolved) throw Error()
+        row.shared = true
+        countLogin(
+          row.routeVersion,
+          pilot.manual ? "manualCompleted" : "guidedCompleted",
+        )
+        clearInterval(row.heartbeat)
+        row.interrupt = undefined
+        row.busy = false
+        row.credentials = undefined
+        row.username = undefined
+        row.image = undefined
+        pilot.identity = undefined
+        changed()
+        resume(resolved)
+        return reply("shared")
+      },
+    })
+  }
   const current = protectedVault.website(owner, row.recipient)
   if ((current?.revision ?? null) !== row.saved)
     return reply("interrupted", 409)
@@ -346,7 +475,8 @@ export async function websiteOwner(
       row.busy = false
       if (!valid(db, id, row)) return reply("interrupted", 409)
       if (
-        view?.phase !== row.fields ||
+        !view ||
+        view.phase !== row.fields ||
         view.identifier !== row.identifier ||
         (view.recipient ?? row.origin) !== row.recipient
       )

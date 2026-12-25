@@ -359,7 +359,7 @@ export function QuestionsProvider({
           onClose={closeDialog}
         />
       )}
-      <output className="ob-private-receipt" aria-live="polite">
+      <output className="ob-private-receipt" aria-live="polite" data-ob-ui-protected="true">
         {receipt}
       </output>
       {account && <ControlRecovery account={account} fr={lang === "fr"} />}

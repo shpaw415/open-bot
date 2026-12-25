@@ -7,6 +7,28 @@ import { publicAddress } from "./secret-requests"
 import { docker } from "./shell"
 
 export type WebsiteView = {
+  reason?:
+    | "identifier"
+    | "different_account"
+    | "password"
+    | "credentials"
+    | "invalid_code"
+    | "expired_code"
+    | "locked"
+    | "limited"
+    | "recovery"
+    | "denied"
+    | "unknown"
+    | "changed"
+    | "destination"
+    | "timeout"
+    | "unavailable"
+    | "closed"
+    | "isolation"
+  manualSafe?: boolean
+  generation?: string
+  editorValues?: { username?: string; password?: string; code?: string }
+  identity?: string
   ambiguous?: boolean
   entries?: { handle: string; label: "sign_in" | "facebook" }[]
   identifier?: "email" | "phone" | "email_or_phone" | "username"
@@ -45,6 +67,96 @@ export type WebsiteBrowser = {
 
 export function startWebsiteBrowser(): WebsiteBrowser {
   const name = "ob-login-" + crypto.randomUUID()
+  if (process.env.OPEN_BOT_PRIVATE_LOGIN !== "1") return launch(name)
+  // Defer until the trusted discovery command supplies its exact origin.
+  // The sidecar has its own disposable volume, no host bind or published port.
+  const proxy = name + "-egress"
+  let closed = false
+  let starting: Promise<WebsiteBrowser> | undefined
+  let active: WebsiteBrowser | undefined
+  const stop = () =>
+    docker(["rm", "-f", "-v", proxy], undefined, 5000).catch(() => {})
+  async function start(origin: unknown) {
+    if (
+      typeof origin !== "string" ||
+      !/^https:\/\/[a-z0-9.-]+$/.test(origin) ||
+      new URL(origin).origin !== origin
+    )
+      throw Error()
+    const script = readFileSync(
+      join(import.meta.dir, "website-egress.cjs"),
+      "utf8",
+    )
+    try {
+      await docker(
+        [
+          "run",
+          "--rm",
+          "-d",
+          "--name",
+          proxy,
+          "--log-driver",
+          "none",
+          "--read-only",
+          "--cap-drop",
+          "ALL",
+          "--security-opt",
+          "no-new-privileges",
+          "--memory",
+          "128m",
+          "--pids-limit",
+          "48",
+          "-v",
+          "/run/ob-egress",
+          "-e",
+          "OB_WEBSITE_HOST=" + new URL(origin).hostname,
+          "--entrypoint",
+          "timeout",
+          opencodeImage,
+          "-k",
+          "2",
+          "965",
+          "node",
+          "-e",
+          'const {isIPv4}=require("node:net")\n' +
+            publicAddress.toString() +
+            "\n" +
+            script,
+        ],
+        undefined,
+        10000,
+      )
+      if (closed) throw Error()
+      active = launch(name, proxy, () => void stop())
+      return active
+    } catch {
+      closed = true
+      void stop()
+      throw Error("Private browser unavailable")
+    }
+  }
+  return {
+    run(cmd) {
+      if (closed) return Promise.reject(Error())
+      starting ??= start(cmd.origin)
+      return starting.then((browser) => {
+        if (closed) throw Error()
+        return browser.run(cmd)
+      })
+    },
+    closed: () => closed || !!active?.closed?.(),
+    close() {
+      closed = true
+      active?.close()
+    },
+  }
+}
+
+function launch(
+  name: string,
+  proxy?: string,
+  cleanup?: () => void,
+): WebsiteBrowser {
   const source = readFileSync(
     join(import.meta.dir, "website-chrome.cjs"),
     "utf8",
@@ -59,6 +171,16 @@ export function startWebsiteBrowser(): WebsiteBrowser {
       "none",
       "--name",
       name,
+      ...(proxy
+        ? [
+            "--network",
+            "none",
+            "--volumes-from",
+            proxy + ":ro",
+            "-e",
+            "OB_WEBSITE_PROXY=/run/ob-egress/proxy.sock",
+          ]
+        : []),
       "--user",
       "agent",
       "--cap-drop",
@@ -92,7 +214,9 @@ export function startWebsiteBrowser(): WebsiteBrowser {
     { stdio: ["pipe", "pipe", "ignore"] },
   )
   return websitePipe(child, () => {
-    void docker(["rm", "-f", name], undefined, 5000).catch(() => {})
+    void docker(["rm", "-f", "-v", name], undefined, 5000)
+      .catch(() => {})
+      .finally(cleanup)
   })
 }
 
@@ -105,6 +229,7 @@ export function websitePipe(
   destroy: () => void,
 ): WebsiteBrowser {
   const lines = createInterface({ input: child.stdout })
+  const privateLogin = process.env.OPEN_BOT_PRIVATE_LOGIN === "1"
   let stopped = false
   const close = () => {
     if (stopped) return
@@ -145,7 +270,13 @@ export function websitePipe(
                 reject(Error())
               }
             })
-            child.stdin.write(JSON.stringify({ ...cmd, requestId: id }) + "\n")
+            child.stdin.write(
+              JSON.stringify({
+                ...cmd,
+                ...(privateLogin ? { privateLogin: true } : {}),
+                requestId: id,
+              }) + "\n",
+            )
           }),
       )
       queue = operation.then(

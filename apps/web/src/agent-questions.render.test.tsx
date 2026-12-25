@@ -1226,3 +1226,182 @@ test("display-only views have no waiting mark or request for an answer and show 
     net.restore()
   }
 })
+
+async function privateWebsite(
+  reply: (action: string) => Record<string, unknown>,
+  test: (
+    element: HTMLElement,
+    calls: Record<string, unknown>[],
+  ) => Promise<void>,
+  { en = true, secondSurface = false } = {},
+) {
+  const previous = globalThis.fetch
+  const secure = Object.getOwnPropertyDescriptor(window, "isSecureContext")
+  Object.defineProperty(window, "isSecureContext", {
+    value: true,
+    configurable: true,
+  })
+  const { WebsiteLogin } = await import("./WebsiteLogin")
+  const calls: Record<string, unknown>[] = []
+  globalThis.fetch = (async (url, init) => {
+    expect(String(url)).toBe("/api/questions/q1/website")
+    expect(init?.mode).toBe("same-origin")
+    expect(new Headers(init?.headers).get("x-open-bot-website-viewer")).toBe("1")
+    const body = JSON.parse(String(init?.body))
+    calls.push(body)
+    return Response.json({
+      privateLogin: true,
+      revision: String(calls.length),
+      recipient: "https://accounts.example.org",
+      siteName: "Example",
+      fields: "credentials",
+      siteError: "never-display-this-raw-page-message",
+      ...reply(body.action),
+    })
+  }) as typeof fetch
+  const card = (
+    <WebsiteLogin
+      en={en}
+      item={{
+        ...question(),
+        expiresAt: Date.now() + 60000,
+        spec: {
+          ...spec,
+          kind: "information" as const,
+          signIn: {
+            chrome: true,
+            origin: "https://shop.example.org",
+            report: "Chrome",
+          },
+        },
+      }}
+      answered={() => {}}
+    />
+  )
+  const view = await mount(
+    <>
+      {card}
+      {secondSurface && (
+        <div role="dialog" aria-label="Requests">
+          {card}
+        </div>
+      )}
+    </>,
+  )
+  try {
+    await flush(10)
+    expect(view.container.textContent).not.toContain(
+      "never-display-this-raw-page-message",
+    )
+    expect(
+      view.container.querySelector(
+        "input:not([type=checkbox]),textarea,[contenteditable=true]",
+      ),
+    ).toBeNull()
+    expect(
+      view.container.querySelector('[data-ob-ui-protected="true"]'),
+    ).toBeTruthy()
+    await test(view.container, calls)
+  } finally {
+    await view.close()
+    globalThis.fetch = previous
+    if (secure) Object.defineProperty(window, "isSecureContext", secure)
+    else Reflect.deleteProperty(window, "isSecureContext")
+  }
+}
+
+test("private Chrome offers one deliberate saved login, gives the precise reason and never guesses from an uncertain result", async () => {
+  await privateWebsite(
+    (action) =>
+      action === "status"
+        ? { state: "ready", saved: true, hint: "m•••" }
+        : action === "open"
+          ? { state: "rejected", reason: "password", attemptsUsed: 1 }
+          : {
+              state: "manual_ready",
+              attemptsUsed: 2,
+              reason: "unknown",
+              canManual: true,
+            },
+    async (element, calls) => {
+      expect(element.textContent).toContain("https://shop.example.org")
+      expect(element.textContent).toContain("https://accounts.example.org")
+      const useSaved = button(element, "Use saved Example account")
+      await act(async () => useSaved.click())
+      expect(calls).toHaveLength(1)
+      await act(async () => trustedClick(useSaved))
+      expect(calls[1]).toEqual({ action: "open", revision: "1", saved: true })
+      expect(element.textContent).toContain("didn’t accept that password")
+      expect(element.textContent).toContain("one try left")
+      expect(element.textContent).not.toContain("m•••")
+      await act(async () => trustedClick(button(element, "Check my details")))
+      expect(element.textContent).toContain(
+        "couldn’t tell whether Example signed you in",
+      )
+      expect(element.textContent).not.toMatch(
+        /password|one try left|Check my details|m•••/,
+      )
+      expect(button(element, "Finish signing in yourself")).toBeTruthy()
+      expect(element.querySelector("input,form")).toBeNull()
+      expect(calls.map((c) => c.action)).toEqual(["status", "open", "correct"])
+    },
+  )
+})
+
+test("the active Requests copy alone attaches a private editor, without a local form or automatic retry", async () => {
+  await privateWebsite(
+    (action) =>
+      action === "status" ? { state: "ready" } : { state: "offline" },
+    async (element, calls) => {
+      expect(
+        element.querySelectorAll('canvas[data-private-viewer="guided"]'),
+      ).toHaveLength(2)
+      expect(calls.filter((c) => c.action === "attach")).toEqual([
+        { action: "attach", en: false, revision: "1" },
+      ])
+      expect(element.querySelector('[role="dialog"]')?.textContent).toContain(
+        "Reconnecter",
+      )
+      expect(calls.some((c) => c.action === "commit")).toBe(false)
+      expect(element.querySelector("input,form")).toBeNull()
+    },
+    { en: false, secondSurface: true },
+  )
+})
+
+test("a lock ends private Chrome submissions and no manual handoff is offered", async () => {
+  await privateWebsite(
+    () => ({ state: "stopped", reason: "locked", attemptsUsed: 2 }),
+    async (element, calls) => {
+      expect(element.textContent).toContain("a verrouillé ce compte")
+      expect(buttons(element).map((b) => b.textContent)).toEqual(["Annuler"])
+      expect(calls).toHaveLength(1)
+    },
+    { en: false },
+  )
+})
+
+test("manual account review needs a trusted grant, cannot save and never falls back to the dashboard password form", async () => {
+  await privateWebsite(
+    (action) =>
+      action === "status"
+        ? {
+            state: "review",
+            manual: true,
+            identity: "Account A",
+            canSave: true,
+          }
+        : { state: "ready", privateLogin: false },
+    async (element, calls) => {
+      expect(element.textContent).toContain("Account A")
+      expect(element.querySelector("input")).toBeNull()
+      const grant = button(element, "Allow access")
+      await act(async () => grant.click())
+      expect(calls).toHaveLength(1)
+      await act(async () => trustedClick(grant))
+      expect(calls[1]).toEqual({ action: "share", revision: "1", save: false })
+      expect(element.textContent).toContain("Request a new sign-in")
+      expect(element.querySelector("form,input")).toBeNull()
+    },
+  )
+})

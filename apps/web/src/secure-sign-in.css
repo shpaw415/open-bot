@@ -287,3 +287,160 @@
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
+
+.ob-private-login > .ob-private-top {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ob-surface);
+}
+.ob-private-login > .ob-private-top button {
+  color: var(--ob-danger);
+}
+.ob-private-login .ob-private-primary {
+  color: var(--ob-accent-btn-text);
+  background: var(--ob-accent-btn);
+  padding-inline: 14px;
+}
+.ob-private-login button:disabled:not(.ob-private-pixels) {
+  opacity: 0.64;
+}
+.ob-private-login .ob-private-destinations {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+}
+.ob-private-destinations small {
+  max-height: 4.5em;
+  overflow: auto;
+}
+.ob-private-account {
+  width: 100%;
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+}
+.ob-private-viewer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.ob-manual-login {
+  overscroll-behavior: contain;
+  overflow-y: auto;
+}
+.ob-manual-login > header {
+  position: sticky;
+  z-index: 1;
+  top: -1px;
+  background: var(--ob-surface);
+  border-bottom: 1px solid var(--ob-border);
+  padding-bottom: 8px;
+}
+.ob-manual-login .ob-private-top {
+  gap: 4px;
+}
+.ob-manual-login > header button {
+  font-size: 0.88rem;
+}
+.ob-manual-login > header button:last-child {
+  color: var(--ob-danger);
+}
+.ob-manual-login > * {
+  flex-shrink: 0;
+}
+.ob-private-screen {
+  overflow: auto;
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+  max-height: 58dvh;
+  scroll-padding: 4px;
+}
+.ob-private-screen[data-ready="false"] {
+  height: 0;
+  border: 0;
+  overflow: hidden;
+}
+.ob-private-screen .ob-private-pixels {
+  display: block;
+  padding: 0;
+  min-height: 0;
+  border-radius: 0;
+  cursor: text;
+  user-select: none;
+}
+.ob-private-pixels canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.ob-private-screen .ob-private-pixels:focus-visible {
+  outline-offset: -3px;
+}
+.ob-private-semantics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.84rem;
+}
+.ob-private-login .ob-private-semantics span {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.ob-private-login .ob-private-semantics button {
+  border: 1px solid var(--ob-border);
+  min-height: 36px;
+}
+.ob-private-semantics button[aria-pressed="true"] {
+  border-color: var(--ob-accent);
+  background: color-mix(in srgb, var(--ob-accent) 10%, var(--ob-surface));
+}
+.ob-private-viewer .ob-login-tools {
+  gap: 2px;
+  font-size: 0.86rem;
+}
+.ob-private-viewer fieldset.ob-private-keys {
+  display: grid;
+  gap: 4px;
+  padding: 6px 0;
+  user-select: none;
+  touch-action: manipulation;
+}
+.ob-private-keys div {
+  display: flex;
+  gap: 3px;
+}
+.ob-private-login .ob-private-keys button {
+  min-width: 0;
+  flex: 1;
+  background: var(--ob-elevated);
+  color: var(--ob-text);
+  border: 1px solid var(--ob-border);
+  padding: 0;
+  border-radius: 5px;
+}
+.ob-private-keys button:active,
+.ob-private-keys button[aria-pressed="true"] {
+  background: var(--ob-accent-btn);
+  color: var(--ob-accent-btn-text);
+}
+.ob-private-keys div:last-child {
+  font-size: 0.78rem;
+}
+.ob-private-keys div:last-child > button:nth-child(4) {
+  flex: 1.6;
+}
+@media (max-width: 600px) {
+  .ob-manual-login[open] {
+    width: 100%;
+    margin: 0;
+    padding: 0 12px max(16px, env(safe-area-inset-bottom));
+  }
+  .ob-manual-login > header {
+    padding-top: max(6px, env(safe-area-inset-top));
+  }
+}

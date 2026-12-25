@@ -1,5 +1,9 @@
 # open-bot
 
+## Private Chrome sign-in pilot (2026-12-25)
+
+See [private sign-in](docs/website-login-pilot.md) for the opt-in viewer, two guided attempts, account proof, tests and rollout. Keep website credentials off the shared desktop and out of dashboard forms, the agent and chat. Control owns route selection. Keep live service contracts disabled until verified. Ship control, web, CLI and rebuilt desktop together. No migration.
+
 ## Plugin dashboard actions (2026-12-23)
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.

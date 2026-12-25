@@ -306,6 +306,7 @@ import {
 import { chatModelRequests } from "./chat-model-request"
 import { providerSecretsFor } from "./provider-secret-store"
 import { secretRequests } from "./secret-requests"
+import { websiteViewerSocket } from "./website-viewer"
 import { websiteOwner } from "./website-login"
 import { closeBrowserSignIns, handleSignIn } from "./secure-sign-in"
 import { handleSetup, initializeSetup, isSetupPath, setupMe } from "./setup"
@@ -600,6 +601,7 @@ type LoginSocket = {
 type EventsSocket = Required<EventsSocketData>
 
 type SocketData =
+  | ReturnType<typeof websiteViewerSocket>
   | import("./nodes/screen-socket").ScreenSocket
   | RoomSocket
   | ProxySocket
@@ -1816,6 +1818,27 @@ export function createServer(
           const subpath = url.pathname.slice("/viking".length) || "/"
           return await handleVikingRestGateway(req, url, subpath, db)
         }
+        if (url.pathname === "/api/questions/website-viewer") {
+          const user = userFrom(rawReq, db)
+          const origin = rpInfoFor(rawReq, url, db).origin
+          if (
+            process.env.OPEN_BOT_PRIVATE_LOGIN !== "1" ||
+            !user ||
+            user.disabled ||
+            user.mustChangePassword ||
+            rawReq.method !== "GET" ||
+            url.search ||
+            rawReq.headers.has("authorization") ||
+            rawReq.headers.get("origin") !== origin ||
+            !/^https:\/\/|^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin) ||
+            rawReq.headers.get("upgrade")?.toLowerCase() !== "websocket"
+          )
+            return json({ error: "forbidden" }, 403)
+          const data = websiteViewerSocket(db, user.id, sha256(readCookie(rawReq)))
+          return server.upgrade(rawReq, { data })
+            ? undefined
+            : json({ error: "upgrade" }, 400)
+        }
         if (
           rawReq.headers.get("upgrade")?.toLowerCase() === "websocket" &&
           url.pathname === "/api/events"
@@ -1975,6 +1998,7 @@ export function createServer(
     },
     websocket: {
       open(ws) {
+        if (ws.data.kind === "website-viewer") return ws.data.open(ws)
         if (ws.data.kind === "assigned-screen") return ws.data.open(ws)
         if (ws.data.kind === "worker-room") return ws.data.open(ws)
         if (ws.data.kind === "dictation") {
@@ -2120,6 +2144,7 @@ export function createServer(
         })
       },
       message(ws, message) {
+        if (ws.data.kind === "website-viewer") return ws.data.message(message)
         if (ws.data.kind === "assigned-screen") return ws.data.message(message)
         if (ws.data.kind === "worker-room") return ws.data.message(message)
         if (ws.data.kind === "dictation") {
@@ -2203,6 +2228,7 @@ export function createServer(
         }
       },
       close(ws) {
+        if (ws.data.kind === "website-viewer") return ws.data.close()
         if (ws.data.kind === "assigned-screen") return ws.data.close()
         if (ws.data.kind === "worker-room") return ws.data.close()
         if (ws.data.kind === "dictation") return ws.data.stream?.close()

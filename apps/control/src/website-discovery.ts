@@ -4,21 +4,34 @@ import {
   type WebsiteBrowser,
   type WebsiteView,
 } from "./website-browser"
+import {
+  type Builtin,
+  websiteRoute,
+  websiteRouteCurrent,
+} from "./website-routes"
 
 export type Entry = { origin: string; path: string }
 export type Verified = {
   chrome: WebsiteBrowser
-  fields: "username" | "credentials"
+  privateLogin?: boolean
+  routeVersion?: string
+  loginPath?: string
   identifier?: WebsiteView["identifier"]
   route: string[]
   recipient: string
-}
+} & (
+  | { manualOnly?: false; fields: "username" | "credentials" }
+  | { manualOnly: true; fields: undefined }
+)
 type Probe = {
   id: string
   owner: string
   thread: string
   turn: string
   entry: Entry
+  privateLogin: boolean
+  builtin?: Builtin
+  routeVersion?: string
   revision: string
   chrome: WebsiteBrowser
   expires: number
@@ -29,6 +42,9 @@ type Probe = {
 }
 const launches = new Map<string, number[]>()
 const probes = new Map<string, Probe>()
+// Retain this after cancellation so another request from the issuing turn
+// cannot buy another pair of attempts. New owner turns have distinct keys.
+const published = new Set<string>()
 const receipts = new Map<
   string,
   { signature: string; result: Record<string, unknown> }
@@ -111,9 +127,8 @@ export function websiteOperation(
     })
 }
 
-function form(
-  view: WebsiteView,
-): view is WebsiteView & { phase: Verified["fields"] } {
+type FirstForm = WebsiteView & { phase: "username" | "credentials" }
+function form(view: WebsiteView): view is FirstForm {
   return (
     !view.external &&
     !view.refused &&
@@ -121,22 +136,119 @@ function form(
   )
 }
 
+function safeManual(view: WebsiteView, origin: string) {
+  return (
+    view.manualSafe === true &&
+    (view.phase === "password" || view.phase === "code") &&
+    !view.reason &&
+    view.recipient === origin &&
+    !view.external &&
+    !view.refused &&
+    !view.unavailable &&
+    !view.ambiguous
+  )
+}
+
+function approvedFirst(view: WebsiteView, origin: string, builtin?: Builtin) {
+  if (
+    view.recipient !== origin ||
+    view.reason ||
+    view.external ||
+    view.refused ||
+    view.unavailable ||
+    view.ambiguous
+  )
+    return false
+  if (!builtin) return true
+  return form(view) && !!builtin.forms[view.phase]
+}
+
+function open(chrome: WebsiteBrowser, entry: Entry, builtin?: Builtin) {
+  return chrome.run({
+    action: "discover",
+    ...entry,
+    ...(builtin ? { builtin } : {}),
+  })
+}
+
+export function rediscover(
+  entry: Entry,
+  route: string[],
+  chrome: WebsiteBrowser,
+  recipient: string,
+  live: () => boolean,
+  routeVersion?: string,
+  manualOnly?: false,
+): Promise<FirstForm | undefined>
+export function rediscover(
+  entry: Entry,
+  route: string[],
+  chrome: WebsiteBrowser,
+  recipient: string,
+  live: () => boolean,
+  routeVersion: string | undefined,
+  manualOnly: boolean,
+): Promise<WebsiteView | undefined>
 export async function rediscover(
   entry: Entry,
   route: string[],
   chrome: WebsiteBrowser,
   recipient: string,
   live: () => boolean,
+  routeVersion?: string,
+  manualOnly = false,
 ) {
-  let view = await chrome.run({ action: "discover", ...entry })
+  const privateLogin = process.env.OPEN_BOT_PRIVATE_LOGIN === "1"
+  const decision = privateLogin ? websiteRoute(entry.origin, entry.path) : null
+  if (decision?.kind === "blocked") return
+  const builtin = decision?.kind === "builtin" ? decision.builtin : undefined
+  if (builtin && (route.length || entry.path !== builtin.path)) return
+  const current = () =>
+    live() &&
+    (privateLogin
+      ? websiteRouteCurrent(entry.origin, routeVersion) &&
+        recipient === entry.origin
+      : !routeVersion &&
+        !manualOnly &&
+        process.env.OPEN_BOT_PRIVATE_LOGIN !== "1")
+  if (!current()) return
+  let view = await open(chrome, entry, builtin)
   for (const label of route) {
-    if (!live()) return
+    if (!current()) return
+    if (
+      privateLogin &&
+      (label !== "sign_in" ||
+        view.entries?.length !== 1 ||
+        !approvedFirst(view, entry.origin))
+    )
+      return
     const matches = view.entries?.filter((e) => e.label === label)
     if (matches?.length !== 1) return
     view = await chrome.run({ action: "enter", handle: matches[0].handle })
   }
-  if (live() && form(view) && (view.recipient ?? entry.origin) === recipient)
-    return view
+  if (!current()) return
+  if (privateLogin) {
+    if (manualOnly && !builtin && safeManual(view, entry.origin)) {
+      const fresh = await chrome.run({ action: "verify" })
+      return current() &&
+        fresh.phase === view.phase &&
+        safeManual(fresh, entry.origin)
+        ? fresh
+        : undefined
+    }
+    if (!approvedFirst(view, entry.origin, builtin) || view.manualSafe) return
+    if (!form(view)) return
+    const fresh = await chrome.run({ action: "verify" })
+    if (
+      !current() ||
+      !approvedFirst(fresh, entry.origin, builtin) ||
+      fresh.manualSafe ||
+      fresh.phase !== view.phase ||
+      fresh.identifier !== view.identifier
+    )
+      return
+  }
+  if (form(view) && (view.recipient ?? entry.origin) === recipient) return view
 }
 
 export async function discoverWebsite(
@@ -173,6 +285,16 @@ export async function discoverWebsite(
     )
   )
     return Response.json(blocked("invalid"))
+  const privateLogin = process.env.OPEN_BOT_PRIVATE_LOGIN === "1"
+  const decision = privateLogin ? websiteRoute(entry.origin, entry.path) : null
+  if (decision?.kind === "blocked")
+    return Response.json(blocked(decision.reason))
+  if (privateLogin && !start) return Response.json(blocked("stale"))
+  const turnKey = JSON.stringify([owner, thread, turn, entry.origin])
+  if (privateLogin && published.has(turnKey))
+    return Response.json(blocked("already_requested"))
+  if (privateLogin && published.size >= 4096)
+    return Response.json(blocked("limited"))
   let p: Probe
   if (start) {
     for (const previous of probes.values()) {
@@ -204,7 +326,14 @@ export async function discoverWebsite(
       owner,
       thread,
       turn,
-      entry,
+      entry:
+        decision?.kind === "builtin"
+          ? { ...entry, path: decision.builtin.path }
+          : entry,
+      privateLogin,
+      ...(decision?.kind === "builtin"
+        ? { builtin: decision.builtin, routeVersion: decision.version }
+        : {}),
       revision: uuid(),
       expires: Date.now() + 60000,
       busy: false,
@@ -220,6 +349,7 @@ export async function discoverWebsite(
       !found ||
       found.owner !== owner ||
       found.thread !== thread ||
+      found.privateLogin !== privateLogin ||
       found.busy ||
       found.revision !== revision
     )
@@ -239,14 +369,17 @@ export async function discoverWebsite(
   const deadline = setTimeout(() => discard(p), 29000)
   deadline.unref()
   const valid = () =>
-    probes.get(p.id) === p && Date.now() < p.expires && !p.chrome.closed?.()
+    probes.get(p.id) === p &&
+    Date.now() < p.expires &&
+    !p.chrome.closed?.() &&
+    (p.privateLogin
+      ? websiteRouteCurrent(p.entry.origin, p.routeVersion)
+      : process.env.OPEN_BOT_PRIVATE_LOGIN !== "1")
   p.busy = true
   p.revision = uuid()
   try {
     const result = { waiting: false, discovery: p.id, revision: p.revision }
-    let view = start
-      ? await p.chrome.run({ action: "discover", ...entry })
-      : p.view
+    let view = start ? await open(p.chrome, p.entry, p.builtin) : p.view
     if (!view) return fail("stale")
     if (mode === "request") {
       const map = body.mapping
@@ -268,10 +401,26 @@ export async function discoverWebsite(
     )
       return fail("stale")
     let selected = mode === "select" ? body.handle : undefined
-    while (view.entries?.length && !form(view)) {
+    while (
+      view.entries?.length &&
+      !form(view) &&
+      !(privateLogin && view.manualSafe)
+    ) {
+      if (
+        privateLogin &&
+        (p.builtin ||
+          !approvedFirst(view, p.entry.origin) ||
+          view.entries.length !== 1 ||
+          view.entries[0].label !== "sign_in")
+      )
+        return fail("ambiguous")
       if (!valid() || !(await live()) || !valid()) return fail("expired")
       if (p.route.length >= 3) return fail("no_form")
-      if (!selected && (mode !== "auto" || view.entries.length !== 1)) {
+      if (
+        !privateLogin &&
+        !selected &&
+        (mode !== "auto" || view.entries.length !== 1)
+      ) {
         p.view = view
         return Response.json({
           ...result,
@@ -288,6 +437,45 @@ export async function discoverWebsite(
       p.route.push(choice.label)
       view = await p.chrome.run({ action: "enter", handle: choice.handle })
     }
+    const complete = (verified: Verified) => {
+      const res = publish(verified)
+      if (privateLogin && res.ok) {
+        published.add(turnKey)
+        setTimeout(() => published.delete(turnKey), 16 * 60_000).unref()
+      }
+      discard(p, res.ok)
+      return res
+    }
+    if (privateLogin && view.manualSafe) {
+      // Only the driver can attest to a safe manual challenge. A missing
+      // form, unapproved provider or unrelated page never creates a card.
+      if (
+        p.builtin ||
+        !safeManual(view, p.entry.origin) ||
+        !valid() ||
+        !(await live()) ||
+        !valid()
+      )
+        return fail("unsupported_route")
+      const fresh = await p.chrome.run({ action: "verify" })
+      if (
+        !valid() ||
+        fresh.phase !== view.phase ||
+        !safeManual(fresh, p.entry.origin) ||
+        !(await live()) ||
+        !valid()
+      )
+        return fail("stale")
+      return complete({
+        chrome: p.chrome,
+        privateLogin: true,
+        manualOnly: true,
+        fields: undefined,
+        route: p.route,
+        recipient: p.entry.origin,
+        loginPath: p.entry.path,
+      })
+    }
     if (!form(view))
       return fail(
         view.ambiguous
@@ -299,7 +487,9 @@ export async function discoverWebsite(
               : "no_form",
       )
     if (!valid() || !(await live()) || !valid()) return fail("expired")
-    if (mode === "discover" || mode === "select") {
+    if (privateLogin && !approvedFirst(view, p.entry.origin, p.builtin))
+      return fail("unsupported_route")
+    if (!privateLogin && (mode === "discover" || mode === "select")) {
       p.view = view
       p.mapping = {
         identifier: uuid(),
@@ -317,6 +507,9 @@ export async function discoverWebsite(
     if (
       !valid() ||
       !form(verified) ||
+      (privateLogin &&
+        (verified.manualSafe ||
+          !approvedFirst(verified, p.entry.origin, p.builtin))) ||
       verified.phase !== view.phase ||
       verified.identifier !== view.identifier ||
       verified.recipient !== view.recipient ||
@@ -324,15 +517,20 @@ export async function discoverWebsite(
       !valid()
     )
       return fail("stale")
-    const res = publish({
+    return complete({
       chrome: p.chrome,
+      ...(privateLogin
+        ? {
+            privateLogin: true,
+            routeVersion: p.routeVersion,
+            loginPath: p.entry.path,
+          }
+        : {}),
       fields: view.phase,
       identifier: view.identifier,
       route: p.route,
       recipient: view.recipient ?? entry.origin,
     })
-    discard(p, res.ok)
-    return res
   } catch {
     return fail("interrupted")
   } finally {

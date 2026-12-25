@@ -153,6 +153,13 @@ export class ProtectedVault {
     const { username, password } = JSON.parse(entry.token)
     return { username, password, revision: entry.revision }
   }
+  // Check revocation without opening the encrypted record in the manual viewer.
+  websiteStamp(owner: string, origin: string) {
+    const file = join(this.dir(owner), filename(websiteSlot(origin)))
+    return existsSync(file)
+      ? createHash("sha256").update(readFileSync(file)).digest("hex")
+      : null
+  }
   websites(owner: string) {
     const dir = this.dir(owner)
     if (!existsSync(dir)) return []
