@@ -9,7 +9,16 @@ export type CouncilReceiptInfo = {
 const ISO_STAMP = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z"
 
 const WAKE_BANNER =
-  /^\[(late wake|stale snapshot)\] This wake was emitted at [^\n]+\r?\n\r?\n/
+  /^\[(late wake|stale snapshot)\] This wake was emitted at [^\n]+\r?\n/
+
+// A standalone banner has no trailing wake to identify it. Match the
+// membership sentence and optional status instruction through the end.
+const STALE_NOTICE = new RegExp(
+  "^\\[stale snapshot\\] This wake was emitted at " +
+    ISO_STAMP +
+    " and the council's membership changed since \\(\\d+ members? now\\)\\." +
+    "(?: Treat the list below as a historical snapshot, not proof that the present members finished: run `ob-thread council status ([a-z0-9][a-z0-9:_-]*)` before closing the council or resuming anyone\\.)?$",
+)
 
 const COUNCIL_HEADER = /^\[council: ([a-z0-9][a-z0-9:_-]*)\] ([\s\S]+)$/
 
@@ -100,7 +109,7 @@ function stripWakeBanners(text: string): {
   body: string
   staleSnapshot: boolean
 } {
-  let body = text.trimStart()
+  let body = text.trim()
   let staleSnapshot = false
   for (let stacked = 0; stacked < 4; stacked++) {
     const match = WAKE_BANNER.exec(body)
@@ -109,6 +118,17 @@ function stripWakeBanners(text: string): {
     body = body.slice(match[0].length).trimStart()
   }
   return { body, staleSnapshot }
+}
+
+function membershipChanged(
+  lang: "en" | "fr",
+  name?: string,
+): CouncilReceiptInfo {
+  return {
+    title: name ?? (lang === "en" ? "Council" : "Conseil"),
+    label: lang === "en" ? "Membership changed" : "Composition modifiée",
+    tone: "warning",
+  }
 }
 
 function cleanQuestionTitle(raw: string): string {
@@ -197,6 +217,10 @@ export function parseCouncilReceipt(
   lang: "en" | "fr" = "fr",
 ): CouncilReceiptInfo | null {
   const { body, staleSnapshot } = stripWakeBanners(text)
+  const notice = STALE_NOTICE.exec(body)
+  if (notice || body === "[stale snapshot]") {
+    return membershipChanged(lang, notice?.[1])
+  }
 
   const councilMatch = COUNCIL_HEADER.exec(body)
   if (councilMatch) {
@@ -205,6 +229,9 @@ export function parseCouncilReceipt(
 
     // 1. All members finished (standard or plugin review).
     const finished = /^All (\d+) members? finished their work\./.exec(rest)
+    if (staleSnapshot && finished?.[0] === rest) {
+      return membershipChanged(lang, name)
+    }
     if (
       finished &&
       /This is an automatic wake-up, not a user reply|Automatic plugin review wake, not a user reply/.test(
@@ -217,13 +244,7 @@ export function parseCouncilReceipt(
       const stalled = rest.includes(
         ". Possibly stopped mid-work (their last turn did not end cleanly): ",
       )
-      if (staleSnapshot) {
-        return {
-          title: name,
-          label: lang === "en" ? "Membership changed" : "Composition modifiée",
-          tone: "warning",
-        }
-      }
+      if (staleSnapshot) return membershipChanged(lang, name)
       if (stalled) {
         return {
           title: name,

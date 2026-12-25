@@ -206,7 +206,13 @@ describe("control-plane ↔ web receipt contract", () => {
     })
 
     // Real queue banners stacking [late wake] + [stale snapshot].
-    const bannered = `${lateWakeBanner(EMITTED, "15 minutes")}${staleSnapshotBanner(EMITTED, "auth-review", 2)}${clean}`
+    const stale = staleSnapshotBanner(EMITTED, "auth-review", 2)
+    const bannered = `${lateWakeBanner(EMITTED, "15 minutes")}${stale}${clean}`
+    expect(parseCouncilReceipt(stale, "en")).toEqual({
+      title: "auth-review",
+      label: "Membership changed",
+      tone: "warning",
+    })
     expect(isInternalPrompt(bannered)).toBe(true)
     expect(parseCouncilReceipt(bannered, "fr")).toEqual({
       title: "auth-review",
