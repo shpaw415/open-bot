@@ -138,7 +138,13 @@ test("sign-in alone blocks regular desktop commands and the recorder supervisor,
     ]) {
       const result = run(command, verb)
       expect(result.exitCode).toBe(1)
-      expect(result.stderr.toString()).toContain("user has this screen")
+      const message = result.stderr.toString()
+      expect(message).not.toContain("until they say")
+      expect(message).toContain(
+        command === "ob-app"
+          ? "Wait for sign-in to finish"
+          : "Wait for Open-Bot to resume the task",
+      )
     }
     expect(JSON.parse(run("ob-tab-sweep").stdout.toString()).swept).toBe(0)
     const nav = Bun.spawnSync(
@@ -152,7 +158,10 @@ test("sign-in alone blocks regular desktop commands and the recorder supervisor,
       ],
       { env },
     )
-    expect(JSON.parse(nav.stdout.toString()).status).toBe("held")
+    expect(JSON.parse(nav.stdout.toString())).toMatchObject({
+      status: "held",
+      detail: expect.stringContaining("wait for Open-Bot to resume the task"),
+    })
 
     // The wrapper may have passed just before control claimed the screen.
     const state = join(root, "recordings/thread/current.json")

@@ -44,6 +44,7 @@ async function check(dir, browser, desktop, phone, success) {
   })
   const errors = []
   const actions = []
+  const discarded = []
   page.on("pageerror", (error) => errors.push(error.name))
   await page.routeWebSocket("**/*", (socket) => {
     if (socket.url() === "wss://viewer.test/api/questions/website-viewer") {
@@ -159,6 +160,7 @@ async function check(dir, browser, desktop, phone, success) {
           chrome: {
             async run(command) {
               if (command.manual) errors.push("unexpected manual viewer")
+              if (command.action === "discardEditor") discarded.push(stage)
               return {
                 image,
                 generation: revision,
@@ -257,66 +259,117 @@ async function check(dir, browser, desktop, phone, success) {
   })
   try {
     await page.goto(base + (phone ? "/fr" : "/en"))
+    const site = phone ? "Google" : "Amazon Canada"
     const card = page.locator("article").first()
-    const click = (en, fr) =>
-      card.getByText(phone ? fr : en, { exact: true }).click()
-    const enter = async (stage) => {
-      const field = card.locator(`[data-private-control=${stage}]`)
-      await field.waitFor()
-      assert.equal(
-        await page
-          .locator("input, textarea, [contenteditable=true], iframe")
-          .count(),
-        0,
-      )
-      assert.equal(sockets, 0)
+    const dialog = page.locator("dialog.ob-connect-dialog[open]")
+    const button = (scope, en, fr) =>
+      scope.getByRole("button", { name: phone ? fr : en, exact: true })
+    const activate = (target) => (phone ? target.tap() : target.click())
+    const choose = (en, fr) => activate(button(dialog, en, fr))
+    const forbidden = page.locator(
+      "input, textarea, [contenteditable=true], " +
+        ":is(.ob-private-viewer, [data-private-control], [data-private-action], " +
+        "canvas, img.ob-private-account, iframe):not(dialog.ob-connect-dialog[open] *)",
+    )
+    const launch = async (en, fr) => {
+      const trigger = button(card, en, fr)
+      await trigger.waitFor()
+      assert.equal(await page.locator("dialog[open]").count(), 0)
+      assert.equal(await forbidden.count(), 0)
       assert.ok(
         await card.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
       )
+      await activate(trigger)
+      return dialog.elementHandle()
+    }
+    let current = await launch(`Connect to ${site}`, `Se connecter à ${site}`)
+    const checkDialog = async () => {
+      // Chat and Request Center both render the question. Neither copy may
+      // mount a second viewer, even if the other card is hidden.
+      assert.equal(await page.locator("dialog[open]").count(), 1)
+      assert.equal(await forbidden.count(), 0)
+      assert.ok(
+        await dialog.evaluate(
+          (el, original) => el === original && el.matches(":modal"),
+          current,
+        ),
+      )
+      assert.ok(
+        await dialog.evaluate((el) => {
+          const rect = el.getBoundingClientRect()
+          return (
+            el.scrollWidth <= el.clientWidth + 1 &&
+            rect.left >= -1 &&
+            rect.right <= window.innerWidth + 1 &&
+            rect.top >= -1 &&
+            rect.bottom <= window.innerHeight + 1
+          )
+        }),
+        "The connection dialog must fit within the viewport",
+      )
+    }
+    const enter = async (stage) => {
+      const field = dialog.locator(`[data-private-control=${stage}]`)
+      await field.waitFor()
+      await checkDialog()
+      assert.equal(await page.locator("iframe").count(), 0)
+      assert.equal(sockets, 0)
+      await activate(field)
       if (phone) {
-        await field.tap()
-        await card
+        await dialog
           .locator(".ob-private-keys")
           .getByText("a", { exact: true })
           .tap()
-      } else {
-        await field.click()
-        await page.keyboard.type("a")
-      }
-      await card.locator("[data-private-action=commit]").click()
+        await checkDialog()
+      } else await page.keyboard.type("a")
+      await activate(dialog.locator("[data-private-action=commit]"))
       await field.waitFor({ state: "detached" })
     }
-    await click("Start guided sign-in", "Commencer la connexion guidée")
     await enter("username")
     if (success) {
+      // Closing releases the current viewer. Resume must check the existing
+      // request and reattach at the password without resubmitting the name.
+      await dialog.locator("[data-private-control=password]").waitFor()
+      await checkDialog()
+      if (phone) await choose("Close", "Fermer")
+      else {
+        await page.keyboard.press("Escape")
+        await button(card, "Resume sign-in", "Reprendre la connexion")
+          .and(page.locator(":focus"))
+          .waitFor()
+      }
+      current = await launch("Resume sign-in", "Reprendre la connexion")
       await enter("password")
-      await card
-        .getByText(phone ? /Confirmez la connexion/ : /Approve sign-in/)
+      assert.deepEqual(discarded, ["password"])
+      await dialog
+        .getByText(phone ? /Confirmez la connexion/ : /sign-in on your device/)
         .waitFor()
+      await checkDialog()
       await enter("code")
-      await card.locator("img.ob-private-account").waitFor()
+      await dialog.locator("img.ob-private-account").waitFor()
+      await checkDialog()
       assert.equal(await page.locator("iframe, input, canvas").count(), 0)
       assert.equal(actions.includes("finish"), false)
-      assert.equal(
-        await card
+      assert.ok(
+        await dialog
           .locator("h3")
           .evaluate((el) => el === document.activeElement),
-        true,
       )
-      await click("Refresh account view", "Actualiser le compte")
-      await click("Zoom in", "Agrandir")
-      await click("Fit", "Ajuster")
-      await click(
-        "Confirm account and return control",
-        "Confirmer le compte et rendre la main",
-      )
+      await choose("Refresh", "Actualiser")
+      await choose("Zoom in", "Agrandir")
+      await choose("Fit", "Ajuster")
+      await checkDialog()
+      await choose("Use this account", "Utiliser ce compte")
       await page.getByText("Done").waitFor()
+      assert.equal(await page.locator("dialog[open]").count(), 0)
       assert.equal(sockets, 0)
       assert.deepEqual(actions, [
         "status",
         "open",
         "attach",
         "commit",
+        "attach",
+        "status",
         "attach",
         "commit",
         "status",
@@ -332,30 +385,40 @@ async function check(dir, browser, desktop, phone, success) {
       )
       return
     }
-    await card.getByText(phone ? /reste un essai/ : /one try left/).waitFor()
-    assert.equal(await page.locator("iframe").count(), 0)
-    await click("Check my details", "Corriger mes informations")
+    const retry = button(dialog, "Try again", "Réessayer")
+    const fallback = button(
+      dialog,
+      `Continue on ${site}`,
+      `Continuer sur ${site}`,
+    )
+    await dialog.getByText(phone ? /reste un essai/ : /one try left/).waitFor()
+    await checkDialog()
+    assert.equal(await fallback.count(), 0)
+    assert.equal(await page.locator("iframe, canvas").count(), 0)
+    assert.equal(sockets, 0)
+    await activate(retry)
     await enter("username")
-    await card
+    await dialog
       .getByText(
         phone ? /deux essais ont échoué/ : /Both sign-in attempts failed/,
       )
       .waitFor()
+    await fallback.waitFor()
+    await checkDialog()
+    assert.equal(await retry.count(), 0)
     assert.equal(await page.locator("iframe, canvas").count(), 0)
     assert.equal(sockets, 0)
-    await click("Finish on desktop", "Terminer sur le bureau")
-    const dialog = page.locator("dialog[open]")
-    const finish = dialog.getByRole("button", {
-      name: phone ? /Rendre la main/ : /Return control/,
-    })
+    await activate(fallback)
+    const finish = button(dialog, "I’m signed in", "Je suis connecté")
     await dialog.locator("iframe:not([inert])").waitFor()
-    const frame = page.frameLocator("dialog iframe")
+    await checkDialog()
+    assert.equal(
+      await dialog.locator(".ob-desktop-login-escape").isVisible(),
+      !phone,
+    )
+    const frame = dialog.frameLocator("iframe")
     const canvas = frame.locator("#noVNC_container canvas")
     assert.equal(await page.locator("iframe").count(), 1)
-    assert.equal(
-      await page.locator("input, textarea, [contenteditable=true]").count(),
-      0,
-    )
     assert.equal(
       await frame.locator("#noVNC_control_bar_anchor").isVisible(),
       false,
@@ -400,12 +463,14 @@ async function check(dir, browser, desktop, phone, success) {
     )
     await page.keyboard.press("Escape")
     assert.ok(await finish.evaluate((el) => el === document.activeElement))
-    await finish.click()
+    await activate(finish)
     await dialog.getByRole("alert").waitFor()
     await dialog.locator("iframe:not([inert])").waitFor()
-    await finish.click()
-    if (phone) await page.getByText("Vérifier l’état").first().click()
+    await checkDialog()
+    await activate(finish)
+    if (phone) await choose("Check again", "Vérifier à nouveau")
     await page.getByText("Done").waitFor()
+    assert.equal(await page.locator("dialog[open]").count(), 0)
     assert.equal(sockets, 2)
     assert.deepEqual(actions, [
       "status",
@@ -449,11 +514,14 @@ import { createRoot } from "react-dom/client"
 import { useState } from "react"
 import "../../src/app.css"
 import { DesktopWebsiteLogin } from "../../src/DesktopWebsiteLogin"
+const en = location.pathname === "/en"
 const item = { id:"q1", threadId:"ses_test", label:"Review account", expiresAt:Date.now()+900000,
-  spec: {signIn:{desktop:"Google", chrome:true, origin:"https://accounts.google.com"}} }
+  spec: {signIn:{chrome:true, ...(en
+    ? {desktop:"Amazon Canada", origin:"https://www.amazon.ca"}
+    : {desktop:"Google", origin:"https://accounts.google.com"})}} }
 function App() {
   const [done,setDone] = useState(false)
-  const card = <DesktopWebsiteLogin item={item} en={location.pathname==="/en"} answered={()=>setDone(true)} />
+  const card = <DesktopWebsiteLogin item={item} en={en} answered={()=>setDone(true)} />
   return done ? <p>Done</p> : <>{card}<div hidden>{card}</div></>
 }
 createRoot(document.querySelector("#root")).render(<App/>)

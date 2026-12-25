@@ -37,9 +37,11 @@ confirm is ONE exact action — its targets and consequences in --message.
 For website login use ob-chrome --session ID login SERVICE once. Choose
 facebook, amazon or amazon-us (US), amazon-ca (Canada), or google (Google
 Account only, never third-party OAuth). Do not search for or open a login
-page, use the vault or ask for credentials. When waiting=true, point to the
-card and end the turn. Resume this thread's Chrome only after the owner
-returns control. For other sites use an HTTPS login URL instead of SERVICE.
+page, use the vault or ask for credentials. When waiting=true, point to
+“Connect to [site]” and end the turn. The owner signs in through Open-Bot's
+connection modal. Never give browser instructions or operate the screen.
+After the owner confirms the account, Open-Bot resumes the task automatically
+in this thread's Chrome. For other sites use an HTTPS login URL instead of SERVICE.
 On a blocker, stop without trying another path or a shared-screen login.
 attention hands the user the screen for a non-secret human check and their
 answer says it is done. Never ask for a secret, a key or a permission change.

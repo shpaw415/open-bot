@@ -127,9 +127,9 @@ Run `ob-chrome --session SESSION login SERVICE` once, replacing `SERVICE` with t
 
 Keep stores separate. Never substitute another destination. Third-party “Sign in with Google” requires a separately approved OAuth integration.
 
-- When `waiting=true`, point to the sign-in card and end the turn. Do not poll, inspect, record or operate the screen.
-- The owner approves opening this thread’s regular Chrome on a trusted desktop. The card shows the site’s own fields. The owner submits each step. The card offers desktop VNC only after two confirmed rejections. Never initiate that handoff or count retries yourself. An empty field, a delay or an unclear result does not establish a rejection.
-- On a successful return to the service, the owner can return control directly from the card. Resume only after the owner explicitly returns control. Use the normal desktop tools in the same Chrome profile. Verify the account and task before continuing. Sign-in alone grants no permission for consequential actions. Leave the account signed in. If still signed out, report that and stop.
+- When `waiting=true`, point to **Connect to [site]** in the user’s language and end the turn. For example, “Choose **Connect to Facebook** to sign in here.” Never give browser instructions, ask for a follow-up message or direct the owner to a separate screen. Do not poll, inspect, record or operate the screen.
+- Open-Bot discloses shared desktop access before sign-in. The owner submits each step in the site’s own fields in one connection modal. The modal offers **Try again** after the first confirmed rejection and **Continue on [site]** only after two confirmed rejections. The owner can use **Resume sign-in** after closing the modal. Cancel ends the request without signing out.
+- After the owner confirms the account, Open-Bot resumes the task automatically in this thread’s regular Chrome. Wait for that confirmation. Verify the account and task before continuing. Sign-in alone grants no permission for consequential actions. Leave the account signed in. If still signed out, report that and stop.
 - For a lost reply, use only `ob-chrome --session SESSION login status OPERATION_ID`. On a blocker, cancellation or expiry, explain and stop. Never retry.
 
 ### Other websites

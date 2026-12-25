@@ -18,19 +18,23 @@ case "$session" in
     ;;
 esac
 file=/home/agent/.open-bot/vnc/$session
-if [ -f "${file}.hold" ] || [ -f "${file}.login" ]; then
-  echo "The user has this screen. Stop input until they say they are done on the screen." >&2
-  exit 1
-fi
+check_screen_access() {
+  if [ -f "${file}.login" ]; then
+    echo "Sign-in is in progress. Wait for Open-Bot to resume the task." >&2
+    exit 1
+  fi
+  if [ -f "${file}.hold" ]; then
+    echo "The user has this screen. Stop input until they say they are done on the screen." >&2
+    exit 1
+  fi
+}
+check_screen_access
 /opt/open-bot/screen-heal.sh "$session" >&2 || exit $?
 if [ ! -s "$file" ]; then
   echo "no screen for $session. Do not try port 5900 or another host." >&2
   exit 1
 fi
-if [ -f "${file}.hold" ] || [ -f "${file}.login" ]; then
-  echo "The user has this screen. Stop input until they say they are done on the screen." >&2
-  exit 1
-fi
+check_screen_access
 host=$(cat "$file")
 case "$host" in
   computer::590[2-9]) ;;

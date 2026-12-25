@@ -460,9 +460,6 @@
 .ob-desktop-login > * {
   flex-shrink: 0;
 }
-.ob-desktop-login .ob-private-top button:last-child {
-  color: var(--ob-danger);
-}
 .ob-desktop-login .ob-login-tools {
   gap: 0;
 }
@@ -501,4 +498,135 @@
   .ob-desktop-login-escape {
     display: none;
   }
+}
+
+/* Named connections share one dialog from the first field to confirmation.
+   Only the full provider page needs the entire viewport. */
+.ob-connect-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.ob-connect-summary > small {
+  max-height: 3em;
+  overflow: auto;
+}
+.ob-connect-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.ob-connect-heading > div {
+  min-width: 0;
+}
+.ob-connect-symbol {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  color: var(--ob-accent);
+  background: color-mix(in srgb, var(--ob-accent) 10%, var(--ob-surface));
+}
+.ob-connect-address {
+  display: block;
+  color: var(--ob-text-2);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.ob-connect-notice {
+  font-size: 0.85rem;
+  color: var(--ob-text-2);
+}
+.ob-connect-actions,
+.ob-connect-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ob-connect-actions .ob-private-primary {
+  flex: 1;
+}
+.ob-connect .ob-connect-cancel,
+.ob-connect .ob-connect-close {
+  min-width: 44px;
+  color: var(--ob-text-2);
+}
+.ob-connect-close {
+  margin-inline-start: auto;
+}
+.ob-connect-end {
+  justify-content: center;
+  font-size: 0.85rem;
+}
+.ob-connect-end:empty {
+  display: none;
+}
+.ob-connect-end time {
+  color: var(--ob-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.ob-connect-dialog[open]:not(.ob-desktop-login) {
+  margin: auto;
+  width: min(530px, 100vw - 20px);
+  height: auto;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 clamp(12px, 4vw, 24px) 8px;
+  border-radius: 18px;
+  box-shadow: 0 16px 64px #0003;
+}
+.ob-connect-dialog[open]:not(.ob-desktop-login) > * {
+  flex: none;
+  min-width: 0;
+}
+.ob-connect-dialog:not(.ob-desktop-login) .ob-connect-heading {
+  background: var(--ob-surface);
+  padding-block: 12px;
+  border-bottom: 1px solid var(--ob-border);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.ob-connect-dialog .ob-login-viewport {
+  border-radius: 10px;
+}
+.ob-connect-dialog .ob-private-account {
+  box-sizing: border-box;
+  display: block;
+}
+.ob-connect-dialog .ob-login-tools {
+  justify-content: center;
+  font-size: 0.88rem;
+}
+.ob-connect-dialog .ob-private-viewer {
+  gap: 6px;
+}
+.ob-connect-dialog .ob-connect-wait {
+  text-align: center;
+  padding-block: 16px;
+}
+.ob-connect-dialog .ob-private-semantics {
+  justify-content: center;
+}
+.ob-connect-dialog.ob-desktop-login .ob-connect-heading {
+  gap: 8px;
+}
+.ob-connect-dialog.ob-desktop-login .ob-connect-symbol {
+  display: none;
+}
+@media (max-width: 540px) {
+  .ob-connect-dialog .ob-connect-symbol {
+    display: none;
+  }
+}
+.ob-connect-dialog.ob-desktop-login .ob-connect-cancel {
+  margin-inline-start: auto;
+}
+.ob-connect-dialog.ob-desktop-login .ob-connect-close {
+  margin-inline-start: 0;
 }

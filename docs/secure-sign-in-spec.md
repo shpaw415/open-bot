@@ -4,7 +4,11 @@ See the [discovery plan](website-login-discovery-plan.md) and [review record](we
 
 ## Default sign-in
 
-[Facebook, Amazon US and Canada, and Google Account](desktop-platform-login.md) use the conversation's regular Chrome profile with the owner's consent. The card shows the site's own fields one step at a time. The owner submits each step. Open-Bot never collects a password for the vault or retries a submission. Only two distinct, confirmed rejections in the same request unlock the full desktop viewer. Empty fields, interruptions, redirects, unclear results, unsupported steps, lockouts and recovery never count. Success goes directly to owner confirmation after the return page checks pass. The account stays signed in on the shared desktop, where apps and agents may have access.
+[Facebook, Amazon US and Canada, and Google Account](desktop-platform-login.md) use one Open-Bot connection modal. Before **Connect to [site]**, explain that the conversation's regular Chrome profile is shared with desktop agents and apps. They can see the screen and may use the account while it stays signed in. The owner submits each step in the site's own fields. The dashboard has no local credential fields for autofill. Open-Bot never saves a password to the vault or retries a submission for these services.
+
+After the site checks pass, **Use this account** confirms the owner's choice and resumes the task automatically in the same Chrome profile. Closing or minimizing the modal pauses the view. **Resume sign-in** reopens it from the card. **Cancel** ends the request without signing out.
+
+The first confirmed refusal permits **Try again**. Only a second distinct, confirmed refusal in this request unlocks **Continue on [site]**. It embeds the full desktop viewer in the same modal, where the owner checks the account and selects **I’m signed in** to finish. Empty fields, interruptions, redirects, unclear results, unsupported steps, lockouts and recovery never count.
 
 [Other supported sites](website-login-pilot.md) use a separate, disposable Chrome by default. Their guided attempts, manual completion inside the private viewer and optional vault saving are independent of desktop sign-in. The configured one-time report is unchanged.
 

@@ -2,7 +2,7 @@
 
 This guide covers the protected viewer for websites that use a disposable Chrome browser. It is enabled by default. Dashboard login, provider configuration and one-time reports are unchanged.
 
-[Facebook, Amazon US and Canada, and Google Account](desktop-platform-login.md) use a separate flow. With the owner's consent the card shows the site's own fields in the conversation's regular Chrome. Only two confirmed rejections unlock desktop VNC. On success the owner returns control from the card and the account stays signed in. The manual option, vault and attempt rules below apply only to the disposable browser.
+[Facebook, Amazon US and Canada, and Google Account](desktop-platform-login.md) use a different flow. After a shared desktop disclosure, **Connect to [site]** opens one Open-Bot connection modal with the site's own fields. The owner confirms the account in that window and the task resumes automatically in the same signed-in Chrome profile. Only two confirmed refusals unlock **Continue on [site]** in that same window. The manual option, vault and attempt rules below apply only to the disposable browser.
 
 ## What the owner sees
 
@@ -18,7 +18,7 @@ The dashboard has no website password, username or code input in this mode. The 
 
 Use `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once for other sites. Include a known sign-in path when available. Recover a lost reply with `login status OPERATION_ID`. A blocking receipt ends the attempt. The agent must never try alternate origins, choose providers, supply field mappings or request credentials in chat.
 
-The protected viewer supports unambiguous same-origin HTTPS forms. Account handback requires a single eligible Secure, HttpOnly, host-only `__Host-` cookie and verified account evidence on a clean service page. Many websites do not meet these requirements. Isolated Facebook and Amazon automated field recipes remain test fixtures. The normal desktop routes use the providers' own pages, without those recipes or session transfers.
+The protected viewer supports unambiguous same-origin HTTPS forms. Sharing the account requires a single eligible Secure, HttpOnly, host-only `__Host-` cookie and verified account evidence on a clean service page. Many websites do not meet these requirements. Isolated Facebook and Amazon automated field recipes remain test fixtures. The normal desktop routes use the providers' own pages, without those recipes or session transfers.
 
 ## Boundaries and recovery
 

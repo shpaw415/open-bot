@@ -1407,8 +1407,9 @@ test("manual account review needs a trusted grant, cannot save and never falls b
 })
 
 const desktopPath = "desktop/view/websockify?token=ses_a&login=q1"
+type DesktopReply = Record<string, unknown>
 async function desktopWebsite(
-  replies: (Record<string, unknown> | "lost")[],
+  replies: (DesktopReply | Promise<DesktopReply> | "lost")[],
   check: (element: HTMLElement, calls: unknown[]) => Promise<void>,
   { lang = "en" as "en" | "fr", center = false } = {},
 ) {
@@ -1463,7 +1464,7 @@ async function desktopWebsite(
       h.get("x-open-bot-website-viewer") ?? "",
     ])
     calls.push(JSON.parse(String(init?.body)))
-    const reply = replies.shift()
+    const reply = await replies.shift()
     if (!reply || reply === "lost") throw new Error("lost response")
     if (reply.state === "cancelled" || reply.state === "completed")
       owed.length = 0
@@ -1475,13 +1476,18 @@ async function desktopWebsite(
   }) as typeof fetch
   const view = await mount(
     <QuestionsProvider lang={lang}>
-      <ThreadQuestionCards threadId="ses_a" />
+      <div data-chat>
+        <ThreadQuestionCards threadId="ses_a" />
+      </div>
       {center && <QuestionsDialog open tab="pending" onClose={() => {}} />}
     </QuestionsProvider>,
   )
   try {
-    expect(view.container.querySelector("article")?.lang).toBe(lang)
-    await check(view.container, calls)
+    const chat = must(view.container.querySelector<HTMLElement>("[data-chat]"))
+    expect(chat.querySelector("article")?.lang).toBe(lang)
+    expect(calls).toEqual([{ action: "status" }])
+    expectConnectionHidden()
+    await check(chat, calls)
     expect(
       document.querySelector("input, textarea, [contenteditable=true]"),
     ).toBeNull()
@@ -1500,7 +1506,63 @@ async function desktopWebsite(
   }
 }
 
-test("desktop login opens guided fields with consent, recovers lost replies by status and attaches only in Request Center", async () => {
+function expectConnectionHidden() {
+  expect(
+    document.querySelector(
+      "dialog[open], iframe, canvas, img.ob-private-account, input, textarea",
+    ),
+  ).toBeNull()
+}
+
+function connectionDialog() {
+  expect(document.querySelectorAll("dialog[open]")).toHaveLength(1)
+  const dialog = must(
+    document.querySelector<HTMLDialogElement>("dialog.ob-connect-dialog[open]"),
+  )
+  expect(dialog.closest("[data-ob-ui-protected=true]")).toBeTruthy()
+  expect(
+    dialog.querySelector("input, textarea, [contenteditable=true]"),
+  ).toBeNull()
+  expect(dialog.textContent).not.toContain("do-not-echo-website-copy")
+  return dialog
+}
+
+async function resumeConnection(scope: ParentNode, lang = "en") {
+  expectConnectionHidden()
+  const resume = button(
+    scope,
+    lang === "en" ? "Resume sign-in" : "Reprendre la connexion",
+  )
+  await act(async () => trustedClick(resume))
+  return connectionDialog()
+}
+
+test("a lost initial status cannot skip the connection disclosure or start a second sign-in", async () => {
+  await desktopWebsite(
+    ["lost", { state: "ready" }, { state: "busy" }, { state: "ready" }],
+    async (card, calls) => {
+      expectConnectionHidden()
+      expect(card.textContent).not.toContain("Resume sign-in")
+      await act(async () => trustedClick(button(card, "Check again")))
+      expect(card.textContent).toContain("Agents and apps on your desktop")
+      await act(async () =>
+        trustedClick(button(card, "Connect to Amazon Canada")),
+      )
+      const dialog = connectionDialog()
+      await act(async () => trustedClick(button(dialog, "Check again")))
+      expect(dialog.textContent).toContain("Agents and apps on your desktop")
+      expect(button(dialog, "Connect to Amazon Canada")).toBeTruthy()
+      expect(calls).toEqual([
+        { action: "status" },
+        { action: "status" },
+        { action: "open" },
+        { action: "status" },
+      ])
+    },
+  )
+})
+
+test("only a trusted click in Request Center opens the sign-in dialog and a lost reply recovers without a second open", async () => {
   await desktopWebsite(
     [
       { state: "ready" },
@@ -1518,30 +1580,42 @@ test("desktop login opens guided fields with consent, recovers lost replies by s
     ],
     async (chat, calls) => {
       const center = must(document.querySelector(".ob-request-list"))
-      expect(chat.textContent).toContain("https://www.amazon.ca")
-      expect(center.textContent).toContain("regular desktop")
-      expect(center.textContent).toContain(
-        "Agents and desktop apps can see this screen and use your account until you sign out",
-      )
-      expect(center.querySelector("input, textarea, iframe")).toBeNull()
-      const open = button(center, "Start guided sign-in")
+      const connect = "Connect to Amazon Canada"
+      const disclosure =
+        "Agents and apps on your desktop can see the sign-in screen and use the account until you sign out, even if you cancel."
+      for (const card of [chat, center]) {
+        expect(card.textContent).toContain("https://www.amazon.ca")
+        expect(card.textContent).toContain(disclosure)
+        expect(card.textContent).not.toMatch(/guided|VNC|Chrome profile/i)
+      }
+      const open = button(center, connect)
       await act(async () => open.click())
+      await act(async () => trustedClick(button(chat, connect)))
+      await act(async () => trustedClick(button(chat, "Cancel")))
+      expectConnectionHidden()
       expect(calls).toEqual([{ action: "status" }])
       await act(async () => trustedClick(open))
-      expect(center.textContent).toContain("Response lost")
-      await act(async () => trustedClick(button(center, "Check status")))
-      expect(center.textContent).toContain("Opening Amazon Canada")
+      const dialog = connectionDialog()
+      expect(center.contains(dialog)).toBe(true)
+      expect(dialog.textContent).toContain("Connection lost")
+      await act(async () => trustedClick(button(dialog, "Check again")))
+      expect(dialog.textContent).toContain("Opening Amazon Canada")
       expect(document.querySelector("iframe")).toBeNull()
       await flush(950)
       await flush(20)
+      expect(connectionDialog()).toBe(dialog)
       expect(document.querySelector("iframe, input")).toBeNull()
       expect(
-        center.querySelector('[data-private-viewer="guided"]'),
+        document.querySelectorAll('[data-private-viewer="guided"]'),
+      ).toHaveLength(1)
+      expect(
+        dialog.querySelector('[data-private-viewer="guided"]'),
       ).toBeTruthy()
-      expect(center.textContent).toContain("Enter your password.")
-      expect(center.textContent).not.toContain("one try left")
-      expect(center.textContent).not.toContain("private window")
-      await act(async () => trustedClick(button(center, "Cancel request")))
+      expect(dialog.textContent).toContain("Enter your password.")
+      expect(dialog.textContent).not.toContain("one try left")
+      expect(dialog.textContent).not.toContain("private window")
+      expect(chat.textContent).not.toContain("Enter your password.")
+      await act(async () => trustedClick(button(dialog, "Cancel")))
       expect(calls).toEqual([
         { action: "status" },
         { action: "open" },
@@ -1551,6 +1625,7 @@ test("desktop login opens guided fields with consent, recovers lost replies by s
         { action: "cancel" },
       ])
       expect(chat.querySelector("article")).toBeNull()
+      expectConnectionHidden()
     },
     { center: true },
   )
@@ -1564,14 +1639,18 @@ test("a stale receipt unlocks only a status check, even with the same field revi
     attemptsUsed: 0,
   }
   await desktopWebsite(
-    [{ ...fields, error: "stale" }, fields, { state: "busy" }],
+    [fields, { ...fields, error: "stale" }, fields, { state: "busy" }],
     async (card, calls) => {
-      expect(card.textContent).toContain("Sign-in fields changed")
-      expect(card.querySelector("iframe, input, canvas")).toBeNull()
-      await act(async () => trustedClick(button(card, "Check status")))
+      const dialog = await resumeConnection(card)
       await flush(20)
-      expect(card.textContent).toContain("Enter your Amazon Canada password")
+      expect(dialog.textContent).toContain("The sign-in fields changed")
+      expect(dialog.querySelector("iframe, input, canvas")).toBeNull()
+      expect(calls).toEqual([{ action: "status" }, { action: "status" }])
+      await act(async () => trustedClick(button(dialog, "Check again")))
+      await flush(20)
+      expect(dialog.textContent).toContain("Enter your Amazon Canada password")
       expect(calls).toEqual([
+        { action: "status" },
         { action: "status" },
         { action: "status" },
         { action: "attach", revision: "r1", en: true },
@@ -1581,32 +1660,41 @@ test("a stale receipt unlocks only a status check, even with the same field revi
 })
 
 test("a confirmed refusal allows one explicit retry bound to the rejected revision", async () => {
+  const rejected = {
+    state: "rejected",
+    reason: "invalid_code",
+    revision: "r1",
+    attemptsUsed: 1,
+    path: desktopPath,
+  }
   await desktopWebsite(
     [
-      {
-        state: "rejected",
-        reason: "invalid_code",
-        revision: "r1",
-        attemptsUsed: 1,
-        path: desktopPath,
-      },
+      rejected,
+      rejected,
       { state: "guided", stage: "code", revision: "r2", attemptsUsed: 1 },
       { state: "busy" },
     ],
     async (card, calls) => {
-      expect(card.textContent).toContain("didn’t accept that verification code")
-      expect(card.textContent).toContain("one try left")
-      const retry = button(card, "Check my details")
+      expect(card.textContent).not.toMatch(/verification code|one try left/)
+      const dialog = await resumeConnection(card)
+      expect(dialog.textContent).toContain(
+        "didn’t accept that verification code",
+      )
+      expect(dialog.textContent).toContain("You have one try left.")
+      expect(dialog.textContent).not.toContain("Continue on Amazon Canada")
+      const retry = button(dialog, "Try again")
       await act(async () => retry.click())
-      expect(calls).toEqual([{ action: "status" }])
+      expect(calls).toEqual([{ action: "status" }, { action: "status" }])
       await act(async () => trustedClick(retry))
       await flush(20)
-      expect(card.textContent).toContain(
+      expect(connectionDialog()).toBe(dialog)
+      expect(dialog.textContent).toContain(
         "Enter your Amazon Canada verification code",
       )
-      expect(card.querySelector("iframe")).toBeNull()
-      expect(card.textContent).not.toContain("Finish on desktop")
+      expect(document.querySelector("iframe")).toBeNull()
+      expect(dialog.textContent).not.toContain("Continue on Amazon Canada")
       expect(calls).toEqual([
+        { action: "status" },
         { action: "status" },
         { action: "retry", revision: "r1" },
         { action: "attach", revision: "r2", en: true },
@@ -1615,34 +1703,137 @@ test("a confirmed refusal allows one explicit retry bound to the rejected revisi
   )
 })
 
-test("device approval polls by status and waits for owner review in the same Chrome profile", async () => {
+test("device approval polls by status and waits for explicit account review in the same dialog", async () => {
+  const checking = {
+    state: "checking",
+    reason: "device",
+    revision: "before",
+    attemptsUsed: 1,
+  }
   await desktopWebsite(
     [
-      {
-        state: "checking",
-        reason: "device",
-        revision: "before",
-        attemptsUsed: 1,
-      },
+      checking,
+      checking,
       { state: "review", image: "YWJj", revision: "after", attemptsUsed: 1 },
+      { state: "review", image: "ZGVm", revision: "fresh", attemptsUsed: 1 },
       { state: "completed" },
     ],
     async (card, calls) => {
-      expect(card.textContent).toContain("Approve sign-in on your device")
-      expect(card.textContent).not.toContain("one try left")
+      const dialog = await resumeConnection(card)
+      expect(dialog.textContent).toContain(
+        "Approve the Amazon Canada sign-in on your device",
+      )
+      expect(dialog.textContent).not.toContain("one try left")
       await flush(950)
-      expect(card.textContent).toContain("continue in this Chrome profile")
-      expect(card.querySelector("iframe, input, canvas")).toBeNull()
-      const image = must(card.querySelector("img"))
-      expect(image.src).toBe("data:image/jpeg;base64,YWJj")
-      const confirm = button(card, "Confirm account")
+      expect(connectionDialog()).toBe(dialog)
+      expect(dialog.querySelector("iframe, input, canvas")).toBeNull()
+      expect(must(dialog.querySelector("img")).src).toBe(
+        "data:image/jpeg;base64,YWJj",
+      )
+      await act(async () => trustedClick(button(dialog, "Refresh")))
+      expect(must(dialog.querySelector("img")).src).toBe(
+        "data:image/jpeg;base64,ZGVm",
+      )
+      const confirm = button(dialog, "Use this account")
       expect(confirm.disabled).toBe(false)
       await act(async () => confirm.click())
-      expect(calls).toEqual([{ action: "status" }, { action: "status" }])
+      expect(calls).toEqual([
+        { action: "status" },
+        { action: "status" },
+        { action: "status" },
+        { action: "refresh", revision: "after" },
+      ])
       await act(async () => trustedClick(confirm))
-      expect(calls.at(-1)).toEqual({ action: "finish", revision: "after" })
+      expect(calls.at(-1)).toEqual({ action: "finish", revision: "fresh" })
+      expect(card.querySelector("article")).toBeNull()
+      expectConnectionHidden()
+    },
+  )
+})
+
+test("a failed account confirmation explains the updated preview and requires a new choice", async () => {
+  const review = { state: "review", image: "YWJj", revision: "first" }
+  const updated = Promise.withResolvers<DesktopReply>()
+  await desktopWebsite(
+    [review, review, updated.promise, { state: "completed" }],
+    async (card, calls) => {
+      const dialog = await resumeConnection(card)
+      await act(async () => trustedClick(button(dialog, "Use this account")))
+      expect(dialog.textContent).toContain("Checking your account")
+      expect(dialog.querySelector("img,iframe")).toBeNull()
+      await act(async () => {
+        updated.resolve({ ...review, error: "review_again", revision: "second" })
+        await updated.promise
+      })
+      expect(connectionDialog()).toBe(dialog)
+      expect(dialog.textContent).toContain("Check the updated preview")
+      expect(document.activeElement).toBe(dialog.querySelector("h3"))
+      await act(async () => trustedClick(button(dialog, "Use this account")))
+      expect(calls.slice(2)).toEqual([
+        { action: "finish", revision: "first" },
+        { action: "finish", revision: "second" },
+      ])
+      expectConnectionHidden()
+    },
+  )
+})
+
+test("closing a French sign-in hides the account and resuming checks it again without reopening or submitting", async () => {
+  const review = { state: "review", image: "YWJj", revision: "r1" }
+  const updated = Promise.withResolvers<DesktopReply>()
+  await desktopWebsite(
+    [
+      { state: "ready" },
+      review,
+      review,
+      updated.promise,
+      { state: "cancelled" },
+    ],
+    async (card, calls) => {
+      expect(card.textContent).toContain("jusqu’à votre déconnexion")
+      await act(async () =>
+        trustedClick(button(card, "Se connecter à Amazon Canada")),
+      )
+      const dialog = connectionDialog()
+      expect(must(dialog.querySelector("img")).src).toBe(
+        "data:image/jpeg;base64,YWJj",
+      )
+      expect(button(dialog, "Utiliser ce compte")).toBeTruthy()
+      await act(async () =>
+        trustedClick(must(dialog.querySelector('button[aria-label="Fermer"]'))),
+      )
+      expectConnectionHidden()
+      expect(calls).toEqual([{ action: "status" }, { action: "open" }])
+      expect(card.textContent).not.toContain("Utiliser ce compte")
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
+      const resumed = await resumeConnection(card, "fr")
+      expect(document.querySelector("img.ob-private-account")).toBeNull()
+      expect(resumed.textContent).not.toContain("Utiliser ce compte")
+      await act(async () =>
+        updated.resolve({ ...review, image: "ZGVm", revision: "r2" }),
+      )
+      expect(must(resumed.querySelector("img")).src).toBe(
+        "data:image/jpeg;base64,ZGVm",
+      )
+      await act(async () =>
+        trustedClick(
+          must(resumed.querySelector('button[aria-label="Fermer"]')),
+        ),
+      )
+      expectConnectionHidden()
+      await act(async () => trustedClick(button(card, "Annuler")))
+      expect(calls).toEqual([
+        { action: "status" },
+        { action: "open" },
+        { action: "status" },
+        { action: "status" },
+        { action: "cancel" },
+      ])
       expect(card.querySelector("article")).toBeNull()
     },
+    { lang: "fr" },
   )
 })
 
@@ -1668,17 +1859,26 @@ test("unsupported and uncertain outcomes can check status or cancel without anot
       path: desktopPath,
     }
     await desktopWebsite(
-      [stopped, ...(refreshable ? [stopped] : []), { state: "cancelled" }],
+      [
+        stopped,
+        stopped,
+        ...(refreshable ? [stopped] : []),
+        { state: "cancelled" },
+      ],
       async (card, calls) => {
-        expect(card.textContent).toContain(message)
-        expect(card.querySelector("iframe, input, canvas")).toBeNull()
-        expect(card.textContent).not.toContain("one try left")
-        expect(card.textContent).not.toContain("Finish on desktop")
+        expect(card.textContent).not.toContain(message)
+        const dialog = await resumeConnection(card)
+        expect(dialog.textContent).toContain(message)
+        expect(dialog.querySelector("iframe, input, canvas")).toBeNull()
+        expect(dialog.textContent).not.toMatch(
+          /one try left|Try again|Continue on Amazon Canada/,
+        )
         if (refreshable)
-          await act(async () => trustedClick(button(card, "Check status")))
-        else expect(card.textContent).not.toContain("Check status")
-        await act(async () => trustedClick(button(card, "Cancel request")))
+          await act(async () => trustedClick(button(dialog, "Check again")))
+        else expect(dialog.textContent).not.toContain("Check again")
+        await act(async () => trustedClick(button(dialog, "Cancel")))
         expect(calls).toEqual([
+          { action: "status" },
           { action: "status" },
           ...(refreshable ? [{ action: "refresh", revision: "r1" }] : []),
           { action: "cancel" },
@@ -1688,90 +1888,96 @@ test("unsupported and uncertain outcomes can check status or cancel without anot
   }
 })
 
-test("only two rejections and a separate owner click can mount one request-bound desktop viewer", async () => {
+test("only two rejections and a separate owner click expand the same dialog to one request-bound desktop viewer", async () => {
+  const desktop = {
+    state: "desktop",
+    revision: "fallback",
+    path: desktopPath,
+    reason: "password",
+    attemptsUsed: 2,
+  }
   await desktopWebsite(
     [
+      desktop,
       ...[undefined, 0, 1, 3, 2].map((attemptsUsed) => ({
-        state: "desktop",
-        revision: "fallback",
-        path: desktopPath,
+        ...desktop,
         attemptsUsed,
-        reason: "password",
       })),
+      desktop,
       { state: "cancelled" },
     ],
     async (chat, calls) => {
       const center = must(document.querySelector(".ob-request-list"))
+      const fallback = "Continue on Amazon Canada"
+      expect(document.body.textContent).not.toContain(fallback)
+      await act(async () => trustedClick(button(chat, "Resume sign-in")))
+      await act(async () => button(center, "Resume sign-in").click())
+      expectConnectionHidden()
+      expect(calls).toEqual([{ action: "status" }])
+      const dialog = await resumeConnection(center)
       for (let i = 0; i < 4; i++) {
-        expect(center.textContent).not.toContain("Finish on desktop")
+        expect(dialog.textContent).not.toContain(fallback)
         expect(document.querySelector("iframe")).toBeNull()
-        await act(async () => trustedClick(button(center, "Check status")))
+        await act(async () => trustedClick(button(dialog, "Check again")))
       }
-      expect(center.textContent).toContain("Both sign-in attempts failed")
-      expect(center.textContent).toContain("didn’t accept that password")
+      expect(dialog.textContent).toContain("Both sign-in attempts failed")
+      expect(dialog.textContent).toContain("didn’t accept that password")
+      expect(chat.textContent).not.toContain("didn’t accept that password")
       expect(document.querySelector("iframe, input, canvas")).toBeNull()
-      await act(async () => trustedClick(button(center, "Finish on desktop")))
+      await act(async () => button(dialog, fallback).click())
+      expect(document.querySelector("iframe")).toBeNull()
+      await act(async () => trustedClick(button(dialog, fallback)))
+      expect(connectionDialog()).toBe(dialog)
       expect(document.querySelectorAll("iframe")).toHaveLength(1)
-      const dialog = must(center.querySelector("dialog[open]"))
       const frame = must(dialog.querySelector("iframe"))
       expect(new URL(frame.src).searchParams.get("path")).toBe(desktopPath)
       expect(frame.closest("[data-ob-ui-protected=true]")).toBeTruthy()
-      expect(button(dialog, "Return control").disabled).toBe(true)
-      await act(async () => trustedClick(button(dialog, "Minimize")))
-      expect(document.querySelector("iframe")).toBeNull()
-      await act(async () => trustedClick(button(center, "Finish on desktop")))
-      expect(document.querySelectorAll("iframe")).toHaveLength(1)
+      expect(button(dialog, "I’m signed in").disabled).toBe(true)
       await act(async () =>
-        trustedClick(
-          button(must(center.querySelector("dialog")), "Cancel request"),
-        ),
+        trustedClick(must(dialog.querySelector('button[aria-label="Close"]'))),
       )
-      expect(calls).toEqual(
-        ["status", "status", "status", "status", "status", "cancel"].map(
-          (action) => ({
-            action,
-          }),
-        ),
-      )
+      const resumed = await resumeConnection(center)
+      expect(document.querySelector("iframe")).toBeNull()
+      await act(async () => trustedClick(button(resumed, fallback)))
+      expect(connectionDialog()).toBe(resumed)
+      expect(document.querySelectorAll("iframe")).toHaveLength(1)
+      await act(async () => trustedClick(button(resumed, "Cancel")))
+      expect(calls).toEqual([
+        ...Array.from({ length: 7 }, () => ({ action: "status" })),
+        { action: "cancel" },
+      ])
       expect(chat.querySelector("article")).toBeNull()
+      expectConnectionHidden()
     },
     { center: true },
   )
 })
 
 test("French desktop login handles an existing session, stale socket paths and a lost cancellation without replay", async () => {
+  const desktop = {
+    state: "desktop",
+    revision: "fallback",
+    path: desktopPath,
+    reason: "credentials",
+    attemptsUsed: 2,
+  }
+  const stale = { ...desktop, path: desktopPath.replace("q1", "old") }
   await desktopWebsite(
-    [
-      {
-        state: "desktop",
-        revision: "fallback",
-        path: desktopPath.replace("q1", "old"),
-        reason: "credentials",
-        attemptsUsed: 2,
-      },
-      {
-        state: "desktop",
-        revision: "fallback",
-        path: desktopPath,
-        reason: "credentials",
-        attemptsUsed: 2,
-      },
-      "lost",
-      { state: "cancelled" },
-    ],
+    [stale, stale, desktop, "lost", { state: "cancelled" }],
     async (card, calls) => {
-      expect(card.textContent).toContain("votre bureau habituel")
-      expect(card.textContent).toContain("jusqu’à votre déconnexion")
-      expect(card.textContent).not.toContain("Terminer sur le bureau")
-      await act(async () => trustedClick(button(card, "Vérifier l’état")))
-      expect(card.textContent).toContain("Terminer sur le bureau")
-      expect(card.querySelector("iframe")).toBeNull()
-      await act(async () => trustedClick(button(card, "Annuler la demande")))
-      expect(card.textContent).toContain("Réponse perdue")
-      await act(async () => trustedClick(button(card, "Vérifier l’état")))
+      const dialog = await resumeConnection(card, "fr")
+      expect(dialog.textContent).not.toContain("Continuer sur Amazon Canada")
+      await act(async () => trustedClick(button(dialog, "Vérifier à nouveau")))
+      expect(dialog.textContent).toContain("Continuer sur Amazon Canada")
+      expect(dialog.querySelector("iframe")).toBeNull()
+      await act(async () => trustedClick(button(dialog, "Annuler")))
+      expect(dialog.textContent).toContain("Connexion interrompue")
+      await act(async () => trustedClick(button(dialog, "Vérifier à nouveau")))
       expect(card.querySelector("article")).toBeNull()
       expect(calls).toEqual(
-        ["status", "status", "cancel", "status"].map((action) => ({ action })),
+        ["status", "status", "status", "cancel", "status"].map((action) => ({
+          action,
+        })),
       )
     },
     { lang: "fr" },
@@ -1789,27 +1995,22 @@ test("unavailable, recording, interrupted and other-device responses never fall 
       "forbidden",
     ].map((state) => ({ state, path: desktopPath })),
     async (card, calls) => {
-      for (const note of [
-        "Desktop unavailable",
-        "Stop screen recording",
-        "Return control of this conversation’s screen first",
-        "Sign-in interrupted",
-        "device where you started",
+      for (const [note, label] of [
+        ["Sign-in is unavailable", "Connect to Amazon Canada"],
+        ["Stop screen recording", "Try again"],
+        ["Your screen is in use", "Try again"],
+        ["Sign-in was interrupted", "Check again"],
+        ["device where you started", "Check again"],
       ]) {
-        expect(card.textContent).toContain(note)
-        expect(card.querySelector("iframe, input, textarea")).toBeNull()
-        await act(async () =>
-          trustedClick(
-            button(
-              card,
-              note === "Sign-in interrupted" || note.startsWith("device")
-                ? "Check status"
-                : "Start guided sign-in",
-            ),
-          ),
-        )
+        const scope = document.querySelector("dialog[open]") ?? card
+        expect(scope.textContent).toContain(note)
+        expect(
+          scope.querySelector("iframe, input, textarea, canvas"),
+        ).toBeNull()
+        await act(async () => trustedClick(button(scope, label)))
       }
       expect(card.textContent).toContain("secure window")
+      expect(card.textContent).not.toContain("Cancel")
       expect(calls).toEqual(
         ["status", "open", "open", "open", "status", "status"].map(
           (action) => ({ action }),

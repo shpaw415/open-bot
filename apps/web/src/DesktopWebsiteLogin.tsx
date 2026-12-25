@@ -1,7 +1,7 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react"
 import { vncFrameSrc } from "./chat-view"
 import { useOverlayA11y } from "./dialog-a11y"
-import { ComputerIcon } from "./icons"
+import { CloseIcon, KeyIcon, LockIcon } from "./icons"
 import { observeFrame } from "./mobile-vnc/bridge"
 import { useVisibleArea } from "./mobile-vnc/MobileScreenStage"
 import { foreground, PrivateChromeView } from "./PrivateChromeView"
@@ -170,16 +170,14 @@ function DesktopLoginViewer({
         {status === "error" ? (
           <p role="alert">
             {t(
-              "Écran indisponible. Reconnectez-vous au bureau.",
-              "Screen unavailable. Reconnect to the desktop.",
+              "La page est indisponible. Réessayez.",
+              "The page is unavailable. Try again.",
             )}
           </p>
         ) : (
           <>
             {!ready && (
-              <output>
-                {t("Connexion au bureau…", "Connecting to desktop…")}
-              </output>
+              <output>{t("Ouverture du site…", "Opening the site…")}</output>
             )}
             <iframe
               ref={frame}
@@ -200,7 +198,7 @@ function DesktopLoginViewer({
           if (event.isTrusted) finish()
         }}
       >
-        {t("Je suis connecté. Rendre la main", "I’m signed in. Return control")}
+        {t("Je suis connecté", "I’m signed in")}
       </button>
     </>
   )
@@ -241,7 +239,7 @@ function DesktopAccountReview({
             }
           }}
         >
-          {t("Vérifier l’état", "Check status")}
+          {t("Actualiser", "Refresh")}
         </button>
       </>
     )
@@ -255,27 +253,29 @@ function DesktopAccountReview({
           className="ob-private-account"
           src={`data:image/jpeg;base64,${image}`}
           style={zoom ? { width: "auto", maxWidth: "none" } : undefined}
-          alt={t("Compte affiché dans Chrome", "Account shown in Chrome")}
+          alt={t("Aperçu du compte", "Account preview")}
           onLoad={() => setStatus("ready")}
           onError={() => setStatus("error")}
         />
       </div>
-      <button type="button" onClick={() => setZoom(!zoom)}>
-        {zoom ? t("Ajuster", "Fit") : t("Agrandir", "Zoom in")}
-      </button>
-      <button
-        type="button"
-        disabled={busy}
-        onClick={(event) => {
-          if (event.isTrusted) check()
-        }}
-      >
-        {t("Actualiser le compte", "Refresh account view")}
-      </button>
+      <div className="ob-login-tools">
+        <button type="button" onClick={() => setZoom(!zoom)}>
+          {zoom ? t("Ajuster", "Fit") : t("Agrandir", "Zoom in")}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={(event) => {
+            if (event.isTrusted) check()
+          }}
+        >
+          {t("Actualiser", "Refresh")}
+        </button>
+      </div>
       <p>
         {t(
-          "L’agent poursuivra la tâche dans ce même profil Chrome. Si ce n’est pas le bon compte, annulez la demande.",
-          "The agent will continue in this Chrome profile. If this is the wrong account, cancel the request.",
+          "Open-Bot poursuivra votre tâche avec ce compte.",
+          "Open-Bot will continue your task with this account.",
         )}
       </p>
       <button
@@ -286,10 +286,7 @@ function DesktopAccountReview({
           if (event.isTrusted) finish()
         }}
       >
-        {t(
-          "Confirmer le compte et rendre la main",
-          "Confirm account and return control",
-        )}
+        {t("Utiliser ce compte", "Use this account")}
       </button>
     </>
   )
@@ -297,24 +294,22 @@ function DesktopAccountReview({
 
 export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   const { item, en = false } = props
-  const { result, busy, send, live, time, attach, interacted } =
-    useWebsiteRequest(props)
+  const { result, busy, send, live, time, attach } = useWebsiteRequest(props)
   const { state, reason, path, stage, attemptsUsed, revision, image } = result
   const t = (fr: string, english: string) => (en ? english : fr)
   const site = item.spec.signIn?.desktop ?? "Chrome"
-  const destination =
-    site === "Google"
-      ? "myaccount.google.com"
-      : item.spec.signIn?.origin?.replace("https://", "")
   const title = t(`Connexion à ${site}`, `Sign in to ${site}`)
   const name = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const [requested, setRequested] = useState(false)
+  const [entering, setEntering] = useState(false)
+  const [showSite, setShowSite] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const close = useCallback(() => {
     dialog.current?.close()
     setRequested(false)
+    setShowSite(false)
   }, [])
   const refusal = [
     "identifier",
@@ -332,116 +327,146 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   const rejected =
     state === "rejected" && attemptsUsed === 1 && !!revision && refusal
   const review = state === "review" && !!revision && !!image
-  const opening = busy === "open" || busy === "retry" || state === "opening"
   const errors: Record<string, string> = {
     stillSigningIn: t(
-      `Terminez la connexion et les vérifications sur ${site}. Consultez le message du site.`,
-      `Finish signing in and complete any checks on ${site}. Read the message on the site.`,
+      `Terminez la connexion à ${site}, y compris les vérifications demandées.`,
+      `Finish signing in to ${site}, including any verification steps.`,
     ),
     wrongPage: t(
-      `Dans l’onglet de connexion, revenez à l’accueil de ${destination}, puis vérifiez le compte.`,
-      `In the sign-in tab, return to the home page at ${destination} and check the account.`,
+      `Revenez à la page d’accueil de ${site}, puis réessayez.`,
+      `Go back to the ${site} home page and try again.`,
     ),
     notReady: t(
       "Attendez la fin du chargement de la page, puis réessayez.",
       "Wait for the page to finish loading, then try again.",
     ),
     tabClosed: t(
-      "L’onglet de connexion a été fermé. Annulez et demandez une nouvelle connexion.",
-      "The sign-in tab closed. Cancel and request a new sign-in.",
+      "La page a été fermée. Annulez et demandez une nouvelle connexion.",
+      "The page closed. Cancel and request a new sign-in.",
     ),
     wrongTab: t(
-      `Sélectionnez l’onglet de connexion à ${site} et réessayez.`,
-      `Select the ${site} sign-in tab and try again.`,
+      `Revenez à la page de connexion de ${site} et réessayez.`,
+      `Return to the ${site} sign-in page and try again.`,
     ),
   }
-  // Both cards receive status. Only the owner’s explicit fallback click may
-  // open a viewer, and only on the matching request after two rejections.
   const desktop =
     state === "desktop" &&
     !!revision &&
     attemptsUsed === 2 &&
     (refusal || (reason && Object.hasOwn(errors, reason))) &&
     path === `desktop/view/websockify?token=${item.threadId}&login=${item.id}`
-  const open = !!(requested && desktop && live)
+  const open = requested && live
+  // Chat and the request center share receipts. Only the copy that the
+  // owner opened can mount any viewer, including the two-failure fallback.
+  const expanded = !!(open && !entering && desktop && showSite)
   useOverlayA11y(open, close, dialog)
-  useVisibleArea(dialog, open)
+  useVisibleArea(dialog, expanded)
   useLayoutEffect(() => {
     const view = dialog.current
-    if (open && view && !view.open) view.showModal()
-    if (!open) setRequested(false)
+    if (!open) return
+    if (view && !view.open) view.showModal()
+    return () => view?.close()
   }, [open])
   useLayoutEffect(() => {
     if (
-      !open &&
-      live &&
-      interacted.current &&
-      !["opening", "checking", "guided"].includes(state) &&
+      open &&
+      !entering &&
+      !guided &&
+      !expanded &&
+      state !== "checking" &&
+      (state !== "review" || revision) &&
       heading.current &&
       foreground(heading.current)
-    )
+    ) {
+      dialog.current?.scrollTo?.(0, 0)
       heading.current.focus({ preventScroll: true })
-  }, [open, state, live, interacted])
+    }
+  }, [open, entering, state, guided, expanded, revision])
+
+  const start = ["ready", "held", "recording", "unavailable"].includes(state)
+  const blocked = [
+    "offline",
+    "busy",
+    "stale",
+    "otherDevice",
+    "forbidden",
+    "interrupted",
+    "updateRequired",
+  ].includes(state)
+  const canCancel = state !== "otherDevice" && state !== "forbidden"
+  const opening = busy === "open" || busy === "retry" || state === "opening"
+  const checking =
+    entering || opening || state === "loading" || state === "checking"
   const messages: Record<string, string> = {
+    ready: t("Vous pouvez vous connecter.", "You can now sign in."),
     guided: t(
-      "Les champs de connexion ont changé. Vérifiez l’état pour continuer.",
-      "Sign-in fields changed. Check status to continue.",
+      "Les champs ont changé. Vérifiez à nouveau pour continuer.",
+      "The sign-in fields changed. Check again to continue.",
     ),
     checking:
       reason === "device"
         ? t(
-            "Confirmez la connexion sur votre appareil. Nous attendons votre réponse…",
-            "Approve sign-in on your device. Waiting for your response…",
+            `Confirmez la connexion à ${site} sur votre appareil. Nous attendons votre réponse…`,
+            `Approve the ${site} sign-in on your device. Waiting for your response…`,
           )
         : t(
             `Vérification de la connexion à ${site}…`,
-            `Checking sign-in with ${site}…`,
+            `Checking your ${site} sign-in…`,
           ),
-    unsupported: t(
-      "La connexion guidée s’est arrêtée.",
-      "Guided sign-in stopped.",
-    ),
-    loading: t("Vérification en cours…", "Checking status…"),
+    loading: t("Vérification en cours…", "Checking sign-in…"),
     otherDevice: t(
       "Continuez sur l’appareil où vous avez commencé.",
       "Continue on the device where you started.",
     ),
     interrupted: t(
-      "Connexion interrompue. Annulez et demandez une nouvelle connexion.",
-      "Sign-in interrupted. Cancel and request a new sign-in.",
+      "La connexion a été interrompue. Annulez et demandez une nouvelle connexion.",
+      "Sign-in was interrupted. Cancel and request a new sign-in.",
     ),
     held: t(
-      "Rendez d’abord la main sur l’écran de cette conversation, puis réessayez.",
-      "Return control of this conversation’s screen first, then try again.",
+      "Votre écran est déjà en cours d’utilisation. Réessayez dès qu’il sera disponible.",
+      "Your screen is in use. Try again when it’s available.",
     ),
     busy: t(
-      "Le bureau est occupé. Nouvelle vérification en cours…",
-      "The desktop is busy. Checking again…",
+      "Connexion occupée. Nouvelle vérification en cours…",
+      "Sign-in is busy. Checking again…",
     ),
     updateRequired: t(
-      "Le bureau doit être mis à jour. Demandez à l’administrateur de mettre à jour Open-Bot.",
-      "The desktop needs an update. Ask your administrator to update Open-Bot.",
+      "Open-Bot doit être mis à jour. Contactez votre administrateur.",
+      "Open-Bot needs an update. Contact your administrator.",
     ),
     recording: t(
-      "Arrêtez l’enregistrement de l’écran, puis réessayez.",
-      "Stop screen recording, then try again.",
+      "Arrêtez l’enregistrement de l’écran et réessayez.",
+      "Stop screen recording and try again.",
+    ),
+    unavailable: t(
+      "Connexion indisponible. Réessayez.",
+      "Sign-in is unavailable. Try again.",
     ),
     offline: t(
-      "Réponse perdue. Vérification en cours…",
-      "Response lost. Checking status…",
+      "Connexion interrompue. Nous vérifions où vous en êtes…",
+      "Connection lost. Checking your progress…",
     ),
     forbidden: t(
-      "Ouvrez le tableau de bord dans une fenêtre sécurisée.",
-      "Open the dashboard in a secure window.",
+      "Ouvrez Open-Bot dans une fenêtre sécurisée.",
+      "Use a secure window to open Open-Bot.",
     ),
   }
   const message = opening
-    ? t(`Ouverture de ${site} dans Chrome…`, `Opening ${site} in Chrome…`)
-    : desktop || guided || rejected || review || state === "ready"
-      ? ""
+    ? t(`Ouverture de ${site}…`, `Opening ${site}…`)
+    : entering
+      ? messages.loading
       : (messages[state] ??
-        t("Bureau indisponible. Réessayez.", "Desktop unavailable. Try again."))
+        t(
+          "Vérifiez la connexion pour continuer.",
+          "Check your sign-in to continue.",
+        ))
+
   function problem() {
+    if (review && result.error === "review_again")
+      return t(
+        "Impossible de confirmer le compte. Vérifiez l’aperçu mis à jour et réessayez.",
+        "We couldn’t confirm the account. Check the updated preview and try again.",
+      )
     if (state === "unsupported" && reason === "timeout")
       return t(
         "La vérification a pris trop de temps.",
@@ -461,234 +486,301 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
       return reasonText({ identifier: "email_or_phone", ...result }, site, en)
   }
   const issue = problem()
-  const cancel = (
+  const checkAgain = (
     <button
       type="button"
+      disabled={!!busy}
+      onClick={(event) => {
+        if (event.isTrusted && foreground(event.currentTarget))
+          void send(state === "unsupported" ? "refresh" : "status", revision)
+      }}
+    >
+      {t("Vérifier à nouveau", "Check again")}
+    </button>
+  )
+  const cancel = canCancel && (
+    <button
+      type="button"
+      className="ob-connect-cancel"
       disabled={busy === "cancel" || busy === "finish"}
       onClick={(event) => {
-        if (!event.isTrusted) return
-        close()
+        if (!event.isTrusted || !foreground(event.currentTarget)) return
         void send("cancel")
       }}
     >
       {busy === "cancel"
         ? t("Annulation…", "Cancelling…")
-        : t("Annuler la demande", "Cancel request")}
+        : t("Annuler", "Cancel")}
     </button>
   )
+  const address = (
+    <bdi dir="ltr" className="ob-connect-address">
+      {item.spec.signIn?.origin}
+      {site === "Google" && " → myaccount.google.com"}
+    </bdi>
+  )
+  const notice = (
+    <p className="ob-connect-notice">
+      {t(
+        "Les agents et applications de votre bureau peuvent voir l’écran de connexion et utiliser votre compte jusqu’à votre déconnexion, même si vous annulez.",
+        "Agents and apps on your desktop can see the sign-in screen and use the account until you sign out, even if you cancel.",
+      )}
+    </p>
+  )
+  const retryLabel = t("Réessayer", "Try again")
+  const connect = t(`Se connecter à ${site}`, `Connect to ${site}`)
+  const resume = t("Reprendre la connexion", "Resume sign-in")
+  const refreshable =
+    state !== "unsupported" ||
+    ["changed", "timeout", "unknown"].includes(reason ?? "")
   return (
     <article
-      className="ob-question ob-private ob-web-login ob-private-login"
+      className="ob-question ob-private ob-web-login ob-private-login ob-connect"
       data-ob-ui-protected="true"
       aria-labelledby={name}
       lang={en ? "en" : "fr"}
     >
-      <div className="ob-private-top">
-        <span>
-          <ComputerIcon width={17} height={17} />
-          {t("Bureau de la conversation", "Conversation desktop")}
-        </span>
-        {live && <time>{time}</time>}
-      </div>
-      <div className="ob-private-destinations">
-        <h3 id={name} ref={heading} tabIndex={-1}>
-          {title}
-        </h3>
-        <bdi dir="ltr">
-          {item.spec.signIn?.origin}
-          {site === "Google" && " → myaccount.google.com"}
-        </bdi>
+      <div className="ob-connect-summary" inert={open}>
+        <div className="ob-connect-heading">
+          <span className="ob-connect-symbol">
+            <KeyIcon width={20} height={20} />
+          </span>
+          <div>
+            <h3 id={name}>{site}</h3>
+            {address}
+          </div>
+        </div>
         <small>
           <bdi>{item.label}</bdi>
         </small>
-      </div>
-      {!live ? (
-        <p role="alert">
-          {t("Cette demande a expiré.", "This request expired.")}
-        </p>
-      ) : (
-        <>
-          <p className="ob-private-scope">
-            {t(
-              "Chrome s’ouvre sur votre bureau habituel. Les agents et applications du bureau peuvent voir cet écran. Votre compte reste accessible jusqu’à votre déconnexion, même si vous annulez cette demande.",
-              "Chrome opens on your regular desktop. Agents and desktop apps can see this screen and use your account until you sign out, even if you cancel this request.",
-            )}
+        {!live ? (
+          <p role="alert">
+            {t("Cette demande a expiré.", "This request expired.")}
           </p>
-          {message && <output>{message}</output>}
-          {issue && (
-            <p role="alert" className="ob-private-error">
-              {issue}
-            </p>
-          )}
-          {(rejected || guided) && attemptsUsed === 1 && (
-            <strong>
-              {t("Il vous reste un essai.", "You have one try left.")}
-            </strong>
-          )}
-          {desktop ? (
-            <>
-              <p>
-                {t(
-                  "Les deux essais ont échoué. Terminez la connexion sur le site depuis votre bureau.",
-                  "Both sign-in attempts failed. Finish signing in on the site from your desktop.",
-                )}
-              </p>
-              <button
-                type="button"
-                className="ob-private-primary"
-                disabled={!!busy}
-                onClick={(event) => {
-                  if (event.isTrusted) setRequested(true)
-                }}
-              >
-                {t("Terminer sur le bureau", "Finish on desktop")}
-              </button>
-            </>
-          ) : guided ? (
-            <>
-              <strong aria-live="polite">
-                {stage === "code"
-                  ? t(
-                      `Entrez votre code de vérification ${site}`,
-                      `Enter your ${site} verification code`,
-                    )
-                  : stage === "password"
-                    ? t(
-                        `Entrez votre mot de passe ${site}`,
-                        `Enter your ${site} password`,
-                      )
-                    : t(
-                        `Utilisez les champs de ${site} ci-dessous.`,
-                        `Use the ${site} fields below.`,
-                      )}
-              </strong>
-              <PrivateChromeView
-                key={revision}
-                attach={attach}
-                run={(action, data) => void send(action, revision, data)}
-                en={en}
-                site={site}
-                stage={stage}
-                manual={false}
-                readOnly={false}
-                interacted={interacted.current}
-                busy={!!busy}
-              />
-            </>
-          ) : review ? (
-            <DesktopAccountReview
-              key={revision}
-              image={image}
-              en={en}
-              busy={!!busy}
-              finish={() => void send("finish", revision)}
-              check={() => void send("refresh", revision)}
-            />
-          ) : rejected ? (
-            <button
-              type="button"
-              className="ob-private-primary"
-              disabled={!!busy}
-              onClick={(event) => {
-                if (event.isTrusted) void send("retry", revision)
-              }}
-            >
-              {t("Corriger mes informations", "Check my details")}
-            </button>
-          ) : ["ready", "held", "recording", "unavailable"].includes(state) &&
-            !opening ? (
-            <>
-              <p>
-                {t(
-                  "Utilisez les champs du site dans cette carte. Ne partagez jamais vos identifiants ou codes dans le fil.",
-                  "Use the site’s fields in this card. Never share your password or codes in chat.",
-                )}
-              </p>
-              <button
-                type="button"
-                className="ob-private-primary"
-                disabled={!!busy}
-                onClick={(event) => {
-                  if (event.isTrusted) void send("open")
-                }}
-              >
-                {t("Commencer la connexion guidée", "Start guided sign-in")}
-              </button>
-            </>
-          ) : (
-            !opening &&
-            state !== "loading" &&
-            state !== "checking" &&
-            (state !== "unsupported" ||
-              ["changed", "timeout", "unknown"].includes(reason ?? "")) && (
-              <button
-                type="button"
-                disabled={!!busy}
-                onClick={(event) => {
-                  if (event.isTrusted)
-                    void send(
-                      state === "unsupported" ? "refresh" : "status",
-                      revision,
-                    )
-                }}
-              >
-                {t("Vérifier l’état", "Check status")}
-              </button>
-            )
-          )}
-          {state !== "otherDevice" && state !== "forbidden" && cancel}
-        </>
-      )}
-      {open && path && (
+        ) : (
+          <>
+            {start && notice}
+            {(blocked ||
+              state === "loading" ||
+              (start && state !== "ready")) && <output>{message}</output>}
+            <div className="ob-connect-actions">
+              {blocked
+                ? checkAgain
+                : state !== "loading" && (
+                    <button
+                      type="button"
+                      className="ob-private-primary"
+                      disabled={!!busy || entering}
+                      onClick={async (event) => {
+                        if (
+                          !event.isTrusted ||
+                          !foreground(event.currentTarget)
+                        )
+                          return
+                        // A resumed connection can have advanced while hidden.
+                        // Wait for its current state before showing private data.
+                        setEntering(true)
+                        setRequested(true)
+                        try {
+                          await send(start ? "open" : "status")
+                        } finally {
+                          setEntering(false)
+                        }
+                      }}
+                    >
+                      {start ? connect : resume}
+                    </button>
+                  )}
+              {!open && cancel}
+            </div>
+          </>
+        )}
+      </div>
+      {open && (
         <dialog
-          className="ob-login-view ob-desktop-login"
+          className={`ob-login-view ob-connect-dialog${expanded ? " ob-desktop-login" : ""}`}
           ref={dialog}
           data-ob-ui-protected="true"
-          aria-label={title}
-          onCancel={close}
+          aria-labelledby={name + "-title"}
+          onCancel={(event) => {
+            event.preventDefault()
+            close()
+          }}
         >
-          <div className="ob-private-top">
-            <strong>{site}</strong>
-            <time>{time}</time>
-            <button type="button" onClick={close}>
-              {t("Réduire", "Minimize")}
-            </button>
-            {cancel}
-          </div>
-          <p>
-            <bdi dir="ltr">{item.spec.signIn?.origin}</bdi>
-            {site === "Google" && (
-              <span dir="ltr"> → myaccount.google.com</span>
-            )}
-            {" · "}
-            {t(
-              "Vérifiez l’adresse, terminez la connexion sur le site et vérifiez le compte avant de rendre la main.",
-              "Check the address, finish signing in on the site and verify the account before returning control.",
-            )}
-            <span className="ob-desktop-login-escape">
-              {t(
-                " Échap pour revenir aux commandes.",
-                " Press Esc to return to the controls.",
-              )}
+          <header className="ob-connect-heading">
+            <span className="ob-connect-symbol">
+              <LockIcon width={19} height={19} />
             </span>
-          </p>
-          {reason && !refusal && (
-            <p className="ob-private-error" role="alert">
-              {errors[reason]}
-            </p>
-          )}
-          {busy === "finish" ? (
-            <output>{t("Vérification…", "Checking…")}</output>
+            <div>
+              <h3 ref={heading} id={name + "-title"} tabIndex={-1}>
+                {title}
+              </h3>
+              {address}
+            </div>
+            {expanded && cancel}
+            <button
+              type="button"
+              className="ob-connect-close"
+              aria-label={t("Fermer", "Close")}
+              onClick={close}
+            >
+              <CloseIcon width={20} height={20} />
+            </button>
+          </header>
+          {expanded && path ? (
+            <>
+              <p>
+                {t(
+                  `Terminez la connexion à ${site} ici. Vérifiez le compte avant de continuer.`,
+                  `Finish signing in to ${site} here. Check that it’s the right account before continuing.`,
+                )}
+                <span className="ob-desktop-login-escape">
+                  {t(
+                    " Appuyez sur Échap pour revenir aux boutons.",
+                    " Press Esc to return to these buttons.",
+                  )}
+                </span>
+              </p>
+              {reason && !refusal && (
+                <p className="ob-private-error" role="alert">
+                  {errors[reason]}
+                </p>
+              )}
+              {busy === "finish" ? (
+                <output>{t("Vérification…", "Checking…")}</output>
+              ) : (
+                <DesktopLoginViewer
+                  key={attempt}
+                  path={path}
+                  title={title}
+                  en={en}
+                  busy={busy}
+                  reconnect={() => setAttempt((n) => n + 1)}
+                  finish={() => void send("finish", revision)}
+                />
+              )}
+            </>
+          ) : checking || busy === "finish" ? (
+            <output className="ob-connect-wait">
+              {busy === "finish"
+                ? t("Vérification du compte…", "Checking your account…")
+                : message}
+            </output>
           ) : (
-            <DesktopLoginViewer
-              key={attempt}
-              path={path}
-              title={title}
-              en={en}
-              busy={busy}
-              reconnect={() => setAttempt((n) => n + 1)}
-              finish={() => void send("finish", revision)}
-            />
+            <>
+              {issue && (
+                <p className="ob-private-error" role="alert">
+                  {issue}
+                </p>
+              )}
+              {(rejected || guided) && attemptsUsed === 1 && (
+                <strong>
+                  {t("Il vous reste un essai.", "You have one try left.")}
+                </strong>
+              )}
+              {desktop ? (
+                <>
+                  <p>
+                    {t(
+                      "Les deux essais ont échoué. Vous pouvez terminer la connexion sur le site dans cette fenêtre.",
+                      "Both sign-in attempts failed. You can finish on the full site in this window.",
+                    )}
+                  </p>
+                  <button
+                    type="button"
+                    className="ob-private-primary"
+                    disabled={!!busy}
+                    onClick={(event) => {
+                      if (event.isTrusted && foreground(event.currentTarget))
+                        setShowSite(true)
+                    }}
+                  >
+                    {t(`Continuer sur ${site}`, `Continue on ${site}`)}
+                  </button>
+                </>
+              ) : guided ? (
+                <>
+                  <strong aria-live="polite">
+                    {stage === "code"
+                      ? t(
+                          `Entrez votre code de vérification ${site}`,
+                          `Enter your ${site} verification code`,
+                        )
+                      : stage === "password"
+                        ? t(
+                            `Entrez votre mot de passe ${site}`,
+                            `Enter your ${site} password`,
+                          )
+                        : stage === "credentials"
+                          ? t(
+                              `Entrez vos identifiants ${site}`,
+                              `Enter your ${site} sign-in details`,
+                            )
+                          : result.identifier === "email"
+                            ? t(
+                                "Entrez votre adresse courriel",
+                                "Enter your email address",
+                              )
+                            : t(
+                                "Entrez votre courriel ou votre numéro de téléphone",
+                                "Enter your email or phone number",
+                              )}
+                  </strong>
+                  <PrivateChromeView
+                    key={revision}
+                    attach={attach}
+                    run={(action, data) => void send(action, revision, data)}
+                    en={en}
+                    site={site}
+                    stage={stage}
+                    manual={false}
+                    readOnly={false}
+                    interacted={true}
+                    busy={!!busy}
+                  />
+                </>
+              ) : review ? (
+                <DesktopAccountReview
+                  key={revision}
+                  image={image}
+                  en={en}
+                  busy={!!busy}
+                  finish={() => void send("finish", revision)}
+                  check={() => void send("refresh", revision)}
+                />
+              ) : rejected || start ? (
+                <>
+                  {start && notice}
+                  {start && state !== "ready" && <output>{message}</output>}
+                  <button
+                    type="button"
+                    className="ob-private-primary"
+                    disabled={!!busy}
+                    onClick={(event) => {
+                      if (event.isTrusted)
+                        void send(rejected ? "retry" : "open", revision)
+                    }}
+                  >
+                    {start && state === "ready" ? connect : retryLabel}
+                  </button>
+                </>
+              ) : (
+                <>
+                  {!issue && <output>{message}</output>}
+                  {refreshable && checkAgain}
+                </>
+              )}
+            </>
+          )}
+          {!expanded && (
+            <div className="ob-connect-end">
+              {cancel}
+              {time.startsWith("0:") && (
+                <time>
+                  {t("Expire dans", "Expires in")} {time}
+                </time>
+              )}
+            </div>
           )}
         </dialog>
       )}

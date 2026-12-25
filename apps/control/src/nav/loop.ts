@@ -150,13 +150,11 @@ function exactInstruction(
     : null
 }
 
+export const SCREEN_HELD_MESSAGE =
+  "Stop input. During sign-in, wait for Open-Bot to resume the task automatically. Otherwise wait for the user to finish."
+
 function held(step: number) {
-  return result(
-    blankSnapshot,
-    step,
-    "held",
-    "user has this screen. Stop until they say they are done.",
-  )
+  return result(blankSnapshot, step, "held", SCREEN_HELD_MESSAGE)
 }
 
 export async function runNav(opts: {

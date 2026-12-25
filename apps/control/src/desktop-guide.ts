@@ -78,6 +78,7 @@ export class DesktopSteps {
   private deadline = Date.now() + 30000
   private failures = 0
   private stamp?: string
+  private confirmAgain = false
   private identifier?: WebsiteView["identifier"]
   constructor(
     private chrome: WebsiteBrowser,
@@ -117,6 +118,7 @@ export class DesktopSteps {
     this.chrome.close()
   }
   private set(step: Step) {
+    if (step.state !== "checking") this.confirmAgain = false
     this.viewer?.close(true)
     this.revision = crypto.randomUUID()
     this.step = step
@@ -174,7 +176,11 @@ export class DesktopSteps {
       /^[a-f0-9]{64}$/.test(view.generation)
     ) {
       this.stamp = view.generation
-      return this.set({ state: "review", image: view.image })
+      return this.set({
+        state: "review",
+        image: view.image,
+        ...(this.confirmAgain && { error: "review_again" }),
+      })
     }
     if (
       view.phase &&
@@ -205,6 +211,9 @@ export class DesktopSteps {
               this.step.reason ?? "",
             ))))
     ) {
+      // Keep a failed confirmation distinct from a voluntary preview
+      // refresh, even if the updated account page is still loading.
+      this.confirmAgain = action === "recheck"
       this.deadline = Date.now() + 30000
       return this.run({ action: "inspect" })
     }

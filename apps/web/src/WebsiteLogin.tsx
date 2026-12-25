@@ -145,10 +145,7 @@ export function useWebsiteRequest({
           done.current(
             item.id,
             next.state === "completed"
-              ? t(
-                  "Vous avez rendu la main à l’agent.",
-                  "You returned control to the agent.",
-                )
+              ? t("Connexion réussie.", "Connected.")
               : undefined,
           )
         return

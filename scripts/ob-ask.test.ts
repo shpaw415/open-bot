@@ -299,6 +299,10 @@ test("usage errors never reach the control plane, and the token never leaves the
     const help = await run(home, ["--help"])
     expect(help.code).toBe(0)
     expect(help.stderr).toContain("ob-chrome --session ID login SERVICE once")
+    expect(help.stderr).toContain("Connect to [site]")
+    expect(help.stderr).toContain("connection modal")
+    expect(help.stderr).toContain("resumes the task automatically")
+    expect(help.stderr).not.toMatch(/returns?\s+control/)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

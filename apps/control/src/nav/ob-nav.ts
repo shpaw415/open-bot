@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { isCaptchaSolveGoal, parseDecision, withGoalUrl } from "./action-space"
 import { connectCdp, readActiveTabId, screenHeld } from "./cdp"
 import { askSystem1, noteSystem1, readSystem1Config } from "./client"
-import { runNav } from "./loop"
+import { runNav, SCREEN_HELD_MESSAGE } from "./loop"
 import { writeFieldText } from "./text"
 import { adaptiveAsk } from "./vision-policy"
 
@@ -53,7 +53,7 @@ async function main() {
       {
         status: "held",
         steps: 0,
-        detail: "user has this screen. Stop until they say they are done.",
+        detail: SCREEN_HELD_MESSAGE,
       },
       0,
     )

@@ -3764,7 +3764,12 @@ for (const [origin, name, mode, stages] of [
         // A failed final tab check must refresh the account proof without
         // granting desktop access or accepting the old confirmation.
         const refreshed = await owner("finish", { revision: review.revision })
-        expect(refreshed).toEqual({ ...review, revision: expect.any(String) })
+        expect(refreshed).toEqual({
+          ...review,
+          revision: expect.any(String),
+          error: "review_again",
+        })
+        expect(await owner("status")).toEqual(refreshed)
         expect(refreshed.revision).not.toBe(review.revision)
         expect(
           (await owner("finish", { revision: review.revision })).state,

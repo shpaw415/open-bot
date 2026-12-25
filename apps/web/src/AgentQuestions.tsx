@@ -129,7 +129,7 @@ function settledSummary(q: SettledQuestion, en: boolean): string {
   const help = q.spec.helpMode
   if (q.spec.signIn?.desktop) {
     if (q.state === "rejected") return en ? "Cancelled" : "Annulée"
-    if (q.state === "answered") return en ? "Control returned" : "Contrôle rendu"
+    if (q.state === "answered" || q.state === "resumed") return en ? "Connected" : "Connexion réussie"
     if (en) return SETTLED_LABEL_EN[q.state] ?? "Unknown status"
     return SETTLED_LABEL[q.state] ?? "État inconnu"
   }

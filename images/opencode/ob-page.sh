@@ -24,7 +24,11 @@ portfile=/home/agent/.open-bot/cdp/$session
 if [ ! -s "$file" ] || [ ! -s "$portfile" ]; then
   /opt/open-bot/screen-ensure.sh "$session" || exit $?
 fi
-if [ -f "${file}.hold" ] || [ -f "${file}.login" ]; then
+if [ -f "${file}.login" ]; then
+  echo "Sign-in is in progress. Wait for Open-Bot to resume the task." >&2
+  exit 1
+fi
+if [ -f "${file}.hold" ]; then
   echo "The user has this screen. Stop input until they say they are done on the screen." >&2
   exit 1
 fi
