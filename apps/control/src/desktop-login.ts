@@ -33,9 +33,9 @@ type Flow = {
 const flows = new Map<string, Flow>()
 const screens = new Map<string, Flow>()
 const key = (owner: string, thread: string) => owner + "\0" + thread
-const reply = (state: string, fields?: Record<string, string>) =>
+const reply = (state: string, aiLogin?: { origins: string[] }) =>
   Response.json(
-    { state, ...fields },
+    { state, aiLogin },
     { headers: { "cache-control": "no-store" } },
   )
 
@@ -203,6 +203,9 @@ async function command(
       ? "if [ ! -r /opt/open-bot/nav/login-elements.ts ]; then echo updateRequired; exit 0; fi; " +
         (site.fields.steam
           ? "if [ ! -r /opt/open-bot/nav/login-steam.ts ]; then echo updateRequired; exit 0; fi; "
+          : "") +
+        (site.fields.ai
+          ? "if [ ! -r /opt/open-bot/nav/login-ai.ts ]; then echo updateRequired; exit 0; fi; "
           : "")
       : ""
   try {
@@ -336,11 +339,23 @@ export async function desktopOwner(
   if (action === "cancel")
     return reply((await stop(flow)) ? "cancelled" : "unavailable")
   if (flow.state === "closing" || !current(flow)) return reply("interrupted")
+  // Show only catalog-approved sign-in origins, never a URL from the page.
+  const signIn = flow.q.spec.signIn
+  const site = signIn && desktopSite(signIn.origin)
+  if (!site || site.name !== signIn.desktop) return reply("interrupted")
+  const aiLogin = site.fields?.ai
+    ? {
+        origins: [...new Set(site.login?.map(({ origin }) => origin))].filter(
+          (origin) => origin !== site.origin,
+        ),
+      }
+    : undefined
   const viewer = () =>
     flow.steps?.fallback
       ? Response.json(
           {
             ...flow.steps.result,
+            aiLogin,
             path: vncViewPath(q.threadId) + "&login=" + q.id,
           },
           { headers: { "cache-control": "no-store" } },
@@ -361,13 +376,16 @@ export async function desktopOwner(
       flow.state = "desktop"
       return viewer()
     }
-    return Response.json(result, { headers: { "cache-control": "no-store" } })
+    return Response.json(
+      { ...result, aiLogin },
+      { headers: { "cache-control": "no-store" } },
+    )
   }
-  if (flow.running || flow.guiding) return reply("opening")
+  if (flow.running || flow.guiding) return reply("opening", aiLogin)
   if (action !== "finish" && flow.state === "guiding") return guide(action)
   if (action === "status" || action === "open") {
     if (flow.state === "desktop") return viewer()
-    if (action === "status") return reply("ready")
+    if (action === "status") return reply("ready", aiLogin)
     const screen = key(q.userId, q.threadId)
     if (screens.has(screen)) return reply("busy")
     screens.set(screen, flow)
@@ -389,13 +407,13 @@ export async function desktopOwner(
     }
     if (result === "desktop") {
       try {
-        const site = desktopSite(q.spec.signIn!.origin)!
         flow.steps = new DesktopSteps(
           startDesktopGuide(q.userId, q.threadId, q.id, site.origin),
           db,
           q.userId,
           browser,
           () => flow.state === "guiding" && current(flow),
+          !!site.fields?.ai,
         )
         return guide("open")
       } catch {
@@ -418,6 +436,7 @@ export async function desktopOwner(
         : ["recording", "held", "updateRequired"].includes(result)
           ? result
           : "unavailable",
+      aiLogin,
     )
   }
   if (

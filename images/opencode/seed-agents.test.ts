@@ -8,7 +8,10 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { desktopServices } from "../../apps/control/src/nav/desktop-login-sites"
+import {
+  desktopService,
+  desktopServices,
+} from "../../apps/control/src/nav/desktop-login-sites"
 import { agentsPath, buildIndex, renderAgents } from "../../scripts/gen-agents"
 
 const seedDir = join(import.meta.dir, "seed")
@@ -96,6 +99,38 @@ test("the desktop skill pairs each connection card name with its actual CLI serv
   expect(desktop).toContain("Resume sign-in")
   expect(desktop).toContain("**Use this account** in guided review")
   expect(desktop).toContain("**I’m signed in** in the full viewer")
+})
+
+test("AI website instructions distinguish chat, console and provider configuration", () => {
+  const skill = (name: string) =>
+    readFileSync(join(seedDir, "skills", name, "SKILL.md"), "utf8")
+  const desktop = skill("desktop")
+  for (const prompt of [agents, desktop, skill("secret"), skill("providers")]) {
+    for (const id of ["openai", "anthropic", "zai"]) {
+      expect(prompt).toContain(`\`${id}\``)
+    }
+    expect(prompt).toContain("API keys")
+  }
+  for (const [alias, id] of [
+    ["chatgpt", "openai"],
+    ["claude", "anthropic"],
+    ["antropic", "anthropic"],
+    ["z.ai", "zai"],
+  ] as const) {
+    expect(desktop).toContain(`\`${alias}\``)
+    expect(desktopService(alias)?.id).toBe(id)
+  }
+  expect(desktop).toContain("Gemini and Google AI Studio use `google`")
+  expect(desktop).toContain("GitHub Copilot use `github`")
+  expect(desktop).toContain("Never approve third-party OAuth")
+  expect(desktop).toContain("Stop on password-only or unsupported steps")
+  expect(desktop).toContain("never unlock VNC")
+  expect(desktop).toContain("Never read the owner's inbox")
+  for (const prompt of [agents, desktop, skill("providers")]) {
+    expect(prompt).toContain("`openai-platform`")
+    expect(prompt).toContain("`claude-console`")
+    expect(prompt).toContain("subscriptions")
+  }
 })
 
 test("related skills keep sign-in out of app automation, generated dialogs and background work", () => {

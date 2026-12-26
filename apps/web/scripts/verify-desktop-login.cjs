@@ -12,6 +12,8 @@ const base = "https://viewer.test"
 const wire = "desktop/view/websockify?token=ses_test&login=q1"
 
 async function check(dir, browser, desktop, phone, flow) {
+  const ai = flow === "chatgpt"
+  const aiLogin = ai ? { origins: ["https://auth.openai.com"] } : undefined
   const steam = flow === "steam"
   const combined = steam || flow === "combined"
   const success = flow !== "fallback"
@@ -54,7 +56,7 @@ async function check(dir, browser, desktop, phone, flow) {
     stage,
     attemptsUsed,
     revision: stage + attemptsUsed,
-    identifier: steam ? "username" : "email_or_phone",
+    identifier: steam ? "username" : ai ? "email" : "email_or_phone",
   })
   const review = () => ({
     state: "review",
@@ -158,7 +160,7 @@ async function check(dir, browser, desktop, phone, flow) {
           ? ["action", "en", "revision"]
           : action === "commit"
             ? ["action", "epoch", "revision", "sequence"]
-            : action === "refresh" || action === "finish"
+            : ["refresh", "finish", "sendCode"].includes(action)
               ? ["action", "revision"]
               : ["action"]
       if (
@@ -170,6 +172,12 @@ async function check(dir, browser, desktop, phone, flow) {
         errors.push("unexpected owner request")
       if (action === "open")
         step = guided(combined ? "credentials" : "username")
+      if (action === "sendCode") {
+        if (!ai || step.state !== "aiCode")
+          errors.push("unexpected code request")
+        statusGate = holdStatus()
+        step = { state: "checking", reason: "aiInbox" }
+      }
       if (action === "attach") {
         const { stage } = step
         if (step.state !== "guided" || body.en !== !phone)
@@ -177,7 +185,7 @@ async function check(dir, browser, desktop, phone, flow) {
         const roles = combined ? ["username", "password"] : [stage]
         let active = roles[0]
         const labels = {
-          username: steam ? "Username" : "Email or phone",
+          username: steam ? "Username" : ai ? "Email" : "Email or phone",
           password: "Password",
           code: "Verification code",
         }
@@ -241,7 +249,9 @@ async function check(dir, browser, desktop, phone, flow) {
           if (steam) statusGate = holdStatus()
           step =
             step.stage === "username"
-              ? guided("password")
+              ? ai
+                ? { state: "aiCode", revision: "send-code", attemptsUsed: 0 }
+                : guided("password")
               : step.stage === "password" || steam
                 ? { state: "checking", reason: "device" }
                 : review()
@@ -281,7 +291,7 @@ async function check(dir, browser, desktop, phone, flow) {
         step = { state: "completed" }
         if (phone && !success) return route.abort("failed")
       }
-      return route.fulfill({ json: step })
+      return route.fulfill({ json: { ...step, aiLogin } })
     }
     if (key.startsWith("/api/")) errors.push("unexpected endpoint")
     if (key === "/owner.js" || key === "/owner.css")
@@ -292,15 +302,12 @@ async function check(dir, browser, desktop, phone, flow) {
     })
   })
   try {
-    const query = steam ? "?steam" : combined ? "?facebook" : ""
+    const [query, site] = {
+      chatgpt: ["?chatgpt", "ChatGPT"],
+      steam: ["?steam", "Steam Store"],
+      combined: ["?facebook", "Facebook"],
+    }[flow] ?? ["", phone ? "Google" : "Amazon Canada"]
     await page.goto(`${base}/${phone ? "fr" : "en"}${query}`)
-    const site = steam
-      ? "Steam Store"
-      : combined
-        ? "Facebook"
-        : phone
-          ? "Google"
-          : "Amazon Canada"
     let card = page.locator("article").first()
     const dialog = page.locator("dialog.ob-connect-dialog[open]")
     const button = (scope, en, fr) =>
@@ -395,7 +402,9 @@ async function check(dir, browser, desktop, phone, flow) {
       const names = {
         username: steam
           ? ["Steam account name", "Nom de compte Steam"]
-          : ["Email or phone", "Courriel ou téléphone"],
+          : ai
+            ? ["Email", "Courriel"]
+            : ["Email or phone", "Courriel ou téléphone"],
         password: steam
           ? ["Steam password", "Mot de passe Steam"]
           : [`${site} password`, `Mot de passe ${site}`],
@@ -630,6 +639,30 @@ async function check(dir, browser, desktop, phone, flow) {
       await checkDialog()
       await enter("code", "7")
       expectActions("commit", "status", "attach", "commit")
+    } else if (ai) {
+      const sendCode = button(
+        dialog,
+        "Send a one-time code",
+        "Envoyer un code à usage unique",
+      )
+      await sendCode.waitFor()
+      expectActions("commit")
+      await checkDialog()
+      assert.equal(
+        await dialog.locator(".ob-connect-address").textContent(),
+        "https://chatgpt.com → https://auth.openai.com",
+      )
+      assert.equal(await page.locator("iframe, canvas, img").count(), 0)
+      await activate(sendCode)
+      await dialog
+        .getByText(phone ? /Vérifiez vos courriels/ : /Check your email/)
+        .waitFor()
+      await checkDialog()
+      assert.equal(await page.locator("iframe, canvas, img").count(), 0)
+      statusGate.release.resolve()
+      statusGate = undefined
+      await enter("code", "7")
+      expectActions("sendCode", "status", "attach", "commit")
     } else if (steam) {
       await dialog.getByText(/Steam Guard/).waitFor()
       await checkDialog()
@@ -663,7 +696,9 @@ async function check(dir, browser, desktop, phone, flow) {
         inputs,
         combined
           ? ["username", "focus password", "password"]
-          : ["username", "username", "password", "code"],
+          : ai
+            ? ["username", "code"]
+            : ["username", "username", "password", "code"],
       )
       expectActions("refresh", "finish")
       assert.deepEqual(errors, [])
@@ -803,7 +838,9 @@ import "../../src/app.css"
 import { DesktopWebsiteLogin } from "../../src/DesktopWebsiteLogin"
 const en = location.pathname === "/en"
 const item = { id:"q1", threadId:"ses_test", label:"Review account", expiresAt:Date.now()+900000,
-  spec: {signIn:{chrome:true, ...(location.search === "?steam"
+  spec: {signIn:{chrome:true, ...(location.search === "?chatgpt"
+    ? {desktop:"ChatGPT", origin:"https://chatgpt.com"}
+    : location.search === "?steam"
     ? {desktop:"Steam Store", origin:"https://store.steampowered.com"}
     : location.search === "?facebook"
     ? {desktop:"Facebook", origin:"https://www.facebook.com"}
@@ -838,7 +875,13 @@ createRoot(document.querySelector("#root")).render(<App/>)
     desktop = await fixture(dir, chromium, executablePath)
     browser = await chromium.launch({ executablePath })
     for (const phone of [false, true]) {
-      for (const flow of ["recovery", "combined", "steam", "fallback"])
+      for (const flow of [
+        "recovery",
+        "combined",
+        "steam",
+        "chatgpt",
+        "fallback",
+      ])
         await check(dir, browser, desktop, phone, flow)
     }
   } finally {

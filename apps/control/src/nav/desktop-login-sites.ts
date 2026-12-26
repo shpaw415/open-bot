@@ -1,5 +1,6 @@
 // Shared by control and the desktop. Only the exact service, never an
 // agent-provided path, redirect, selector or query, reaches the browser.
+import { aiLoginQuery, aiLogins } from "./login-ai"
 import { outlookLogins } from "./login-outlook"
 import type { LoginProfile } from "./login-profile"
 import { serviceLogins } from "./login-services"
@@ -62,6 +63,7 @@ const facebook: DesktopSite = {
 }
 const google: DesktopSite = {
   id: "google",
+  aliases: ["gemini", "google-gemini", "google-ai-studio"],
   origins: [
     "https://myaccount.google.com",
     "https://www.google.com",
@@ -84,6 +86,7 @@ export const desktopServices: DesktopSite[] = [
   ...shoppingLogins,
   ...serviceLogins,
   ...steamLogins,
+  ...aiLogins,
 ]
 const sites = new Map<string, DesktopSite>()
 const shortcuts = new Map<string, DesktopSite>()
@@ -120,6 +123,9 @@ export function reservedLoginOrigin(origin: string) {
     !!url &&
     (sites.has(origin) ||
       reserved.has(origin) ||
+      /(^|\.)(?:chatgpt\.com|openai\.com|anthropic\.com|claude\.(?:com|ai)|z\.ai|x\.ai|grok\.com|mistral\.ai|openrouter\.ai|groq\.com|poe\.com|perplexity\.ai|deepseek\.com|kimi\.ai|moonshot\.ai|minimax\.io)$/.test(
+        url.hostname,
+      ) ||
       /(^|\.)(?:facebook\.com|amazon\.(?:com|ca)|google\.com|etsy\.com|aliexpress\.com|alibaba\.com|newegg\.(?:com|ca)|ebay\.(?:com|ca)|github\.com|gitlab\.com|linkedin\.com|discord\.com|steampowered\.com|steamcommunity\.com|outlook\.(?:com|live\.com|office\.com|cloud\.microsoft)|login\.(?:live|microsoftonline)\.com)$/.test(
         url.hostname,
       ))
@@ -130,6 +136,7 @@ export function loginFormAllowed(site: DesktopSite, url: string) {
   const page = URL.parse(url)
   if (!page || page.username || page.password) return false
   if (!site.login) return page.origin === site.origin
+  if (site.fields?.ai && !aiLoginQuery(site.id, site.origin, page)) return false
   // Steam's login path can also lead to third-party OpenID approval.
   // Our own entries never need a goto, redirect, or fragment.
   if (site.fields?.steam && (page.search || page.hash)) return false
@@ -168,6 +175,7 @@ export function loginLanding(site: DesktopSite, url: string) {
     !site.homeOrigins?.includes(current.origin)
   )
     return current.origin === site.origin ? "stillSigningIn" : "wrongPage"
+  if (site.fields?.ai && (current.search || current.hash)) return "wrongPage"
   if (site.home.test(current.pathname))
     return site.origin === google.origin && googleIndex(current) === false
       ? "wrongPage"

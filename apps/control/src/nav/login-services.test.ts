@@ -11,7 +11,7 @@ import {
 import { serviceLogins } from "./login-services"
 
 test("every built-in connection resolves by name and alias with a fixed HTTPS entry and return", () => {
-  expect(desktopServices).toHaveLength(21)
+  expect(desktopServices).toHaveLength(38)
   for (const site of desktopServices) {
     for (const alias of [site.id, site.name, ...(site.aliases ?? [])])
       expect(desktopService(" " + alias.toUpperCase() + " ")).toBe(site)
@@ -24,9 +24,9 @@ test("every built-in connection resolves by name and alias with a fixed HTTPS en
     expect(site.entry).toStartWith("https://")
     expect(site.landing).toStartWith("https://")
     expect(loginLanding(site, site.landing)).toBe("home")
-    expect(taskLanding(site, site.landing + "?session=private#id")).toBe(
-      site.landing,
-    )
+    const dirty = site.landing + "?session=private#id"
+    if (site.fields?.ai) expect(() => taskLanding(site, dirty)).toThrow()
+    else expect(taskLanding(site, dirty)).toBe(site.landing)
     for (const rule of site.login ?? [])
       expect(reservedLoginOrigin(rule.origin)).toBe(true)
     if (site.fields) {

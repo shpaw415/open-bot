@@ -19,6 +19,7 @@ export type WebsiteResult = {
   state: string
   error?: string
   loginPath?: string
+  aiLogin?: { origins: string[] }
   fields?: "username" | "credentials"
   stage?: "username" | "credentials" | "password" | "code"
   recipient?: string
@@ -153,6 +154,9 @@ export function useWebsiteRequest({
                 "stay",
                 "once",
                 "enterEmail",
+                "openLogin",
+                "chooseEmail",
+                "sendCode",
               ].includes(action)
             ? { action, revision }
             : { action }

@@ -142,7 +142,70 @@ export function loginElements(profile?: LoginFields) {
     )
       return "phone"
   }
+  // Shared by the guide and the final account check. Never treat a guest
+  // header, verification prompt or consent screen as a signed-in session.
+  const aiPrompt = () => {
+    const headings = all("h1,h2,h3,[role=heading],legend").map((el) =>
+      el.innerText
+        .trim()
+        .replace(/\s+/g, " ")
+        .replace(/[.!…]+$/, ""),
+    )
+    const has = (pattern: RegExp) => headings.some((text) => pattern.test(text))
+    const buttons = all("button,a,[role=button]")
+    const matching = (pattern: RegExp) =>
+      buttons.filter((el) =>
+        pattern.test(el.innerText.trim().replace(/\s+/g, " ")),
+      )
+    const entry = matching(/^(?:log in|login|sign in|se connecter|connexion)$/i)
+    const email = matching(
+      /^(?:(?:continue|log ?in|sign in) with (?:your )?e-?mail|(?:continuer|se connecter) avec (?:un |votre )?(?:e-?mail|adresse e-?mail|courriel)|use another account|utiliser un autre compte)$/i,
+    )
+    const alternate = matching(
+      /^(?:(?:use|log in with|sign in with|send)(?: a)? (?:one[- ]time (?:code|password)|email code)|(?:utiliser|envoyer) un code à usage unique)$/i,
+    )
+    const inbox = has(
+      /^(?:check your (?:e-?mail|inbox)|verify your e-?mail(?: address)?|vérifiez (?:votre (?:boîte de réception|adresse e-?mail)|vos (?:e-?mails|courriels)))$/i,
+    )
+    const device = has(
+      /^(?:check your phone|approve (?:the |this )?(?:login|sign.in)(?: request)?(?: on your phone)?|check (?:the |your )?chatgpt app|consultez votre téléphone|confirmez la connexion sur votre téléphone)$/i,
+    )
+    const blocked =
+      has(
+        /^(?:sign up|create (?:your |a |an )?(?:new )?account|register|reset (?:your )?password|forgot password|authorize|(?:allow|grant|approve) access|consent|s'inscrire|créer (?:un |votre )?compte|autoriser)\b/i,
+      ) ||
+      matching(
+        /^(?:authorize|grant access|allow access|approve access|autoriser|accorder l’accès)$/i,
+      ).length > 0 ||
+      all(
+        'input[maxlength="1"],[data-input-otp],input[autocomplete~=new-password],form input[type=checkbox][required]',
+      ).length > 0
+    const guest =
+      blocked ||
+      has(
+        /^(?:log in|login|sign in|se connecter|connexion|enter (?:your |the )?(?:verification )?code|verify your identity)\b/i,
+      ) ||
+      all("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]")
+        .length > 0 ||
+      inbox ||
+      device ||
+      entry.length ||
+      email.length ||
+      alternate.length ||
+      matching(
+        /^(?:sign up|create account|register|s’inscrire|créer un compte|(?:continue|log ?in|sign in) with (?:google|apple|microsoft|github|facebook|x|sso)|(?:continuer|se connecter) avec (?:google|apple|microsoft|github|facebook|x|sso))$/i,
+      ).length ||
+      all(
+        '[data-testid=login-button],a[href="/login"],a[href="/auth/login"],a[href="/sign-in"],input[name=code],input[name=otp]',
+      ).length
+    return { entry, email, alternate, inbox, device, blocked, guest }
+  }
   const accountReady = () => {
+    if (
+      profile?.ai &&
+      (aiPrompt().guest || noticesFor(all(profile.alerts)).some(Boolean))
+    )
+      return false
     if (
       !document.body.childElementCount ||
       challenged() ||
@@ -182,5 +245,6 @@ export function loginElements(profile?: LoginFields) {
     accountReady,
     unfinishedSensitive,
     steamGuard,
+    aiPrompt,
   }
 }
