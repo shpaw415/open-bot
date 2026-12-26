@@ -40,6 +40,9 @@ type Step = {
   state:
     | "guided"
     | "checking"
+    | "aiEntry"
+    | "aiEmail"
+    | "aiCode"
     | "accountPicker"
     | "persistence"
     | "rejected"
@@ -56,6 +59,8 @@ type Step = {
 const stopReasons = new Set([
   "challenge",
   "steam_guard",
+  "ai_password",
+  "ai_challenge",
   "account_picker",
   "changed",
   "correction_changed",
@@ -77,6 +82,7 @@ export class DesktopSteps {
   private submitted?: string
   private deadline = Date.now() + 30000
   private failures = 0
+  private aiChoices = new Set<string>()
   private stamp?: string
   private confirmAgain = false
   private identifier?: WebsiteView["identifier"]
@@ -86,6 +92,7 @@ export class DesktopSteps {
     private owner: string,
     private session: string,
     private current: () => boolean,
+    private ai: boolean,
   ) {}
 
   get reviewed() {
@@ -136,6 +143,8 @@ export class DesktopSteps {
       .run(command)
       .catch((): WebsiteView => ({ reason: "unavailable" }))
     if (!this.current()) return this.stop("closed")
+    if (this.ai && (view.phase === "password" || view.phase === "credentials"))
+      return this.stop("ai_password")
     if (view.identifier) this.identifier = view.identifier
     if (view.phase === "rejected") {
       if (
@@ -154,9 +163,12 @@ export class DesktopSteps {
           identifier: this.identifier,
         })
       }
-      // The browser verified that the same provider form is still editable.
-      // A retry must be a new user edit and a separate, explicit submission.
-      const stage = view.correctionStage
+      // An expired AI code needs a fresh request even if the old field is
+      // editable. Other corrections still require a new edit and submission.
+      const stage =
+        this.ai && view.reason === "expired_code"
+          ? undefined
+          : view.correctionStage
       return this.set({
         ...(stage === submitted
           ? { state: "guided" as const, stage }
@@ -165,10 +177,13 @@ export class DesktopSteps {
         identifier: this.identifier,
       })
     }
-    if (view.phase === "checking" || view.phase === "device") {
-      if (view.phase === "device") this.submitted = undefined
-      if (view.phase === "device" && this.step.reason !== "device")
-        this.deadline = Date.now() + 120000
+    const approval =
+      view.phase === "device" || (this.ai && view.phase === "aiInbox")
+    if (view.phase === "checking" || approval) {
+      if (approval) {
+        this.submitted = undefined
+        if (this.step.reason !== view.phase) this.deadline = Date.now() + 120000
+      }
       // A slow response is inconclusive. Refresh can still observe the one
       // outstanding submission without sending it again.
       const overdue = Date.now() - this.deadline
@@ -179,13 +194,23 @@ export class DesktopSteps {
       }
       return this.set({
         state: "checking",
-        reason: view.phase === "device" ? "device" : "loading",
+        reason: approval ? view.phase : "loading",
         ...(view.phase === "device" && view.image && { image: view.image }),
       })
     }
     this.submitted = undefined
     if (view.phase === "persistence" || view.phase === "accountPicker")
       return this.set({ state: view.phase })
+    if (
+      this.ai &&
+      (view.phase === "aiEntry" ||
+        view.phase === "aiEmail" ||
+        view.phase === "aiCode")
+    ) {
+      // A stale page must never offer a second code request on a new revision.
+      if (this.aiChoices.has(view.phase)) return this.stop("ai_challenge")
+      return this.set({ state: view.phase })
+    }
     if (
       view.phase === "account" &&
       view.image &&
@@ -241,12 +266,17 @@ export class DesktopSteps {
     if (
       ((action === "stay" || action === "once") &&
         this.step.state === "persistence") ||
-      (action === "enterEmail" && this.step.state === "accountPicker")
+      (action === "enterEmail" && this.step.state === "accountPicker") ||
+      (action === "openLogin" && this.step.state === "aiEntry") ||
+      (action === "chooseEmail" && this.step.state === "aiEmail") ||
+      (action === "sendCode" && this.step.state === "aiCode")
     ) {
+      if (this.ai) this.aiChoices.add(this.step.state)
       this.deadline = Date.now() + 30000
       return this.run({ action })
     }
     if (action === "retry" && this.step.state === "rejected") {
+      this.aiChoices.clear()
       this.deadline = Date.now() + 30000
       return this.run({ action: "retry" })
     }

@@ -143,11 +143,35 @@ Check `ob-chrome --session SESSION login --list` for the installed service IDs, 
 | Steam Store | `steam` |
 | Steam Community | `steam-community` |
 | Steam Support | `steam-support` |
+| ChatGPT | `openai` |
+| OpenAI Platform | `openai-platform` |
+| Claude | `anthropic` |
+| Claude Console | `claude-console` |
+| Z.ai Chat | `zai` |
+| Grok | `grok` |
+| xAI Console | `xai` |
+| Le Chat | `mistral` |
+| Mistral Console | `mistral-console` |
+| OpenRouter | `openrouter` |
+| GroqCloud | `groq` |
+| Poe | `poe` |
+| Perplexity | `perplexity` |
+| DeepSeek | `deepseek` |
+| DeepSeek Platform | `deepseek-platform` |
+| Kimi Console | `kimi` |
+| MiniMax Platform | `minimax` |
 
 - **Shopping.** Match the requested store and country. Use the US store when unspecified. `amazon-us`, `newegg-us` and `ebay-us` are US aliases. Never switch countries to resolve a failure.
 - **Outlook.** Use Outlook.com for Hotmail or personal mail and Outlook (work or school) for organization mail. The French card says **Outlook (travail ou école)**. The owner handles **Continue with email**, Authenticator number matching and whether to stay signed in. Never select a saved account for them.
 - **Steam.** Use the Store by default, Community for Market, Workshop or Discussions, and Support for help. The owner enters their Steam account name and password and reviews Steam Guard phone approval. Stop on an unsupported code prompt. Keep QR sign-in, Steamworks and third-party OpenID outside this flow.
 - **Scope.** Use personal Facebook and Google Account directly. Third-party “Sign in with Google” requires a separately approved OAuth integration. GitLab and WordPress entries cover the hosted services. Use the other-site flow for compatible self-hosted installations. Website access grants no API or Git credentials. Load `secret` for protected GitHub operations.
+
+### AI websites
+
+- Match the product in the table. `chatgpt` maps to `openai`, `claude` and `antropic` to `anthropic`, and `z.ai` to `zai`. Use the console or platform ID for a developer dashboard. The `kimi` route opens Kimi Console only. Keep Grok (`grok`) and GroqCloud (`groq`) distinct.
+- For Gemini and Google AI Studio use `google`. For GitHub Copilot use `github`. Never approve third-party OAuth.
+- The AI guides can recognize an existing session. Otherwise the owner can use email, submit a code in a single field or approve the request on their phone or by email when supported. Never read the owner's inbox or ask for sign-in links. Stop on password-only or unsupported steps. These cost no try and never unlock VNC.
+- Website sign-in never authorizes creating an account, granting access, obtaining API keys or changing models or subscriptions. Load `providers` for a separate request to configure Open-Bot.
 
 ### What to say and when to continue
 

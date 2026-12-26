@@ -24,6 +24,20 @@ If you receive a Steam Guard phone request, review the location and device in [t
 
 These connections cover the consumer sites. Steamworks, third-party “Sign in through Steam” requests, QR sign-in and code forms that submit automatically are outside this flow. Signing in does not approve any purchase, sale or trade.
 
+### AI websites
+
+Ask for the product you want to use. “Connect ChatGPT” opens the chat site. “Connect OpenAI Platform” opens the developer dashboard. Claude and Claude Console also have separate connections.
+
+If Chrome is already signed in, check the account before choosing **Use this account**. Otherwise, follow the steps your site offers in the window.
+
+- Choose **Continue to sign-in** or **Continue with email** when offered. Use the email address for an existing account.
+- If offered, choose **Send a one-time code**. Enter the code in the window when prompted and submit it. If the code expires, choose **Try again** to request a fresh one.
+- If the site requests approval by phone or email, review the request on your device. Approve only a sign-in you started. The window waits for the site to confirm. Never share a sign-in link or code in chat.
+
+The AI guides support passwordless sign-in where available. If your account requires a password, a different sign-in provider or another unsupported check, cancel the request. This costs no try and does not open the full desktop. Signing in connects the website only. It leaves your Open-Bot model, API keys and subscriptions unchanged.
+
+Gemini and Google AI Studio use the existing Google account connection. GitHub Copilot uses the GitHub connection. These keep their usual sign-in steps. Connecting an account never approves access for a third-party app.
+
 ## If a step fails
 
 | What happened | What to do |
@@ -68,6 +82,23 @@ These services are enabled by default. Run `ob-chrome --session SESSION login --
 | Steam Store | `steam`, `steam-store` or `steampowered.com` | [store.steampowered.com/login/](https://store.steampowered.com/login/) | Store home |
 | Steam Community | `steam-community`, `steam-market`, `steam-workshop` or `steam-discussions` | [steamcommunity.com/login/home/](https://steamcommunity.com/login/home/) | Community home |
 | Steam Support | `steam-support` or `steam-help` | [help.steampowered.com/login/](https://help.steampowered.com/en/login/) | Support home |
+| ChatGPT | `openai` or `chatgpt` | chatgpt.com/auth/login | chatgpt.com/ |
+| OpenAI Platform | `openai-platform` | platform.openai.com/login | platform.openai.com/ |
+| Claude | `anthropic`, `claude` or `antropic` | claude.ai/login | claude.ai/new |
+| Claude Console | `claude-console` | platform.claude.com/login | platform.claude.com/dashboard |
+| Z.ai Chat | `zai` or `z.ai` | chat.z.ai/auth | chat.z.ai/ |
+| Grok | `grok` | grok.com/sign-in | grok.com/ |
+| xAI Console | `xai` | console.x.ai/login | console.x.ai/ |
+| Le Chat | `mistral` | chat.mistral.ai/login | chat.mistral.ai/ |
+| Mistral Console | `mistral-console` | console.mistral.ai/login | console.mistral.ai/ |
+| OpenRouter | `openrouter` | openrouter.ai/sign-in | openrouter.ai/ |
+| GroqCloud | `groq` | console.groq.com/login | console.groq.com/ |
+| Poe | `poe` | poe.com/login | poe.com/ |
+| Perplexity | `perplexity` | www.perplexity.ai/login | www.perplexity.ai/ |
+| DeepSeek | `deepseek` | chat.deepseek.com/sign_in | chat.deepseek.com/ |
+| DeepSeek Platform | `deepseek-platform` | platform.deepseek.com/sign_in | platform.deepseek.com/ |
+| Kimi Console | `kimi` | platform.kimi.ai/login | platform.kimi.ai/ |
+| MiniMax Platform | `minimax` | platform.minimax.io/login | platform.minimax.io/ |
 
 Each route uses a fixed HTTPS destination and return address. The US is the default for an unspecified Amazon, eBay or Newegg store. Use the requested region and mailbox type. These connections grant access in the browser only. They do not issue API tokens, Git credentials or third-party OAuth grants. Self-hosted GitLab and WordPress installations, Facebook Business and other regional stores have no built-in route.
 
@@ -87,11 +118,13 @@ Each route uses a fixed HTTPS destination and return address. The US is the defa
 
 ## Verification and rollout
 
+Public sign-in pages and local test fixtures cannot establish live support for every AI account. Check the existing-session path and the email, single-field code with explicit submission, phone and inbox approval steps where offered. Verify that password-only forms, account creation and third-party consent stop the guide without opening VNC or spending a try.
+
 Ship control, web and rebuilt desktop together using `bun run images && bun run update`. Reload dashboards. No schema migration is needed. Use the matching desktop image, HTTPS and WebSocket support on the dashboard. To roll back, end pending sign-ins before reverting the three components. Existing signed-in desktop profiles are retained.
 
 The [desktop skill](../images/opencode/seed/skills/desktop/SKILL.md#website-login) pairs each connection card with its command. Keep it aligned with the CLI catalog. After changing a skill description, run `bun run gen:agents`. Booting the rebuilt desktop refreshes the instructions and skill files for existing users. Changing between Personal and Team modes only updates the skills index.
 
-Run the [private viewer checks](website-login-pilot.md#verification) and the following checks in separate processes. The browser tests use local fixtures. Check that the shared desktop disclosure precedes **Connect to [site]**, account review stays in the same modal, and confirmation resumes the task exactly once. A guided success must never connect to desktop VNC. A first rejection focuses the matching field on a verified form. Verify that an unchanged field, a stale alert or a code error on a password step never consumes a second attempt. Only a fresh, matching second rejection permits a desktop connection. Check that minimizing, refreshing or reconnecting never repeats a submission or counts a rejection twice. The noVNC check needs Playwright Core, the computer image, a Chrome executable and X11 tools.
+Run the [private viewer checks](website-login-pilot.md#verification) and the following checks in separate processes. The browser tests use local fixtures. Check that the shared desktop disclosure precedes **Connect to [site]**, account review stays in the same modal, and confirmation resumes the task exactly once. A guided success must never connect to desktop VNC. A first rejection focuses the matching field on a verified form when it can be corrected. An expired AI code requires a fresh request. Verify that an unchanged field, a stale alert or a code error on a password step never consumes a second attempt. Only a fresh, matching second rejection permits a desktop connection. Check that minimizing, refreshing or reconnecting never repeats a submission or counts a rejection twice. The noVNC check needs Playwright Core, the computer image, a Chrome executable and X11 tools.
 
 ```sh
 bun run gen:agents --check
@@ -110,6 +143,8 @@ bun --no-env-file test apps/web/src/website-viewer.test.tsx
 bun --no-env-file test apps/web/src/mobile-vnc
 node apps/web/scripts/verify-desktop-login.cjs
 ```
+
+The desktop browser check also exercises ChatGPT in English on desktop and French on a touch screen. It covers the displayed OpenAI sign-in address, an explicit code request, the inbox prompt and account review without a password field or a VNC connection. Local Chrome tests check each AI product’s sign-in and return pages, delayed verification buttons, duplicate form events, expired codes and late consent prompts.
 
 The desktop browser check exercises Steam Store in English on desktop and French on a touch screen. It checks the account name and password labels, simulated Steam Guard phone approval, and review without opening VNC. The Chrome tests cover all three destinations. A phone prompt must follow the owner’s submission. A stale error cannot hide a Steam Guard prompt. Moving or hiding the first error during a correction cannot count as a second refusal. A late denial blocks both guided and manual confirmation.
 

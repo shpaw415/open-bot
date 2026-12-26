@@ -57,6 +57,9 @@ type Action = {
   formAllowed?: boolean
   outlook?: boolean
   steamSubmitted?: boolean
+  aiSubmitted?: boolean
+  pendingPhase?: string
+  codeNotified?: boolean
 }
 
 // Executed in a dedicated isolated world in the pinned top-level frame.
@@ -75,7 +78,15 @@ async function provider(
   }
   const world = globalThis as typeof globalThis & {
     nodes?: WeakMap<HTMLElement, { id: string; binding: string }>
-    steam?: { submit: HTMLButtonElement; label: string; notice?: HTMLElement }
+    codeGuard?: {
+      activate: (button: HTMLButtonElement) => boolean
+      release: () => void
+    }
+    submission?: {
+      submit: HTMLButtonElement
+      label: string
+      notice?: HTMLElement
+    }
     edits?: Map<HTMLInputElement, { salt: string; initial: string }>
   }
   // The old value is never retained. Even the salted comparison lives
@@ -127,7 +138,7 @@ async function provider(
   if (blocked) return blocked
   if (challenged())
     return { phase: "unsupported", reason: profile ? "challenge" : "unknown" }
-  const login = profile
+  let login = profile
     ? command.formAllowed === true
     : (facebook
         ? /^\/(?:login(?:\.php)?\/?|checkpoint\/.*|two_step_verification\/.*)?$/
@@ -172,6 +183,149 @@ async function provider(
           : "input#auth-mfa-otpcode, input[name=otpCode]",
   )
   const fields = [...user, ...pass, ...code] as HTMLInputElement[]
+  if (profile?.ai) {
+    const unsupported: Snapshot = {
+      phase: "unsupported",
+      reason: "ai_challenge",
+    }
+    const prompt = dom.aiPrompt()
+    if (prompt.blocked) return unsupported
+    const passwords = all("input[type=password]")
+    // An email alternative is a separate action. Never edit, submit, or
+    // return a password field, even if it has the ID of an approved input.
+    const choose = (
+      buttons: HTMLElement[],
+      phase: "aiEntry" | "aiEmail" | "aiCode",
+      action: string,
+    ): Snapshot => {
+      const button = buttons[0]
+      if (
+        buttons.length !== 1 ||
+        !(button instanceof HTMLButtonElement) ||
+        button.closest("a,:disabled,[aria-disabled=true]") ||
+        button.matches(
+          "[form],[formaction],[formmethod],[formtarget],[popovertarget],[commandfor],[type=reset]",
+        ) ||
+        button.querySelector("input,a,button") ||
+        (button.form && button.type !== "button") ||
+        (button.form &&
+          (button.form.hasAttribute("action") ||
+            button.form.hasAttribute("target")))
+      )
+        return unsupported
+      world.nodes ??= new WeakMap()
+      const form = button.form
+      if (form && !world.nodes.has(form))
+        world.nodes.set(form, { id: crypto.randomUUID(), binding: "choice" })
+      const binding = JSON.stringify([
+        phase,
+        form && world.nodes.get(form)?.id,
+        form?.method,
+        button.innerText,
+        button.type,
+        button.name,
+        button.value,
+        button.id,
+        button.dataset.testid,
+      ])
+      let node = world.nodes.get(button)
+      if (node?.binding !== binding) {
+        node = { id: crypto.randomUUID(), binding }
+        world.nodes.set(button, node)
+      }
+      if (command.action === "inspect") return { phase, stamp: node.id }
+      if (command.action !== action || command.stamp !== node.id) return changed
+      button.click()
+      return { phase: "checking", confirmed: true }
+    }
+    if (passwords.length) {
+      if (
+        login &&
+        profile.ai.oneTime &&
+        passwords.length === 1 &&
+        command.aiSubmitted &&
+        !fields.length &&
+        prompt.alternate.length
+      )
+        return choose(prompt.alternate, "aiCode", "sendCode")
+      return { phase: "unsupported", reason: "ai_password" }
+    }
+    if (
+      code.length &&
+      (!command.aiSubmitted ||
+        fields.length !== 1 ||
+        !["text", "tel"].includes(fields[0].type) ||
+        fields[0].matches(
+          "[oninput],[onchange],[onkeyup],[onkeydown],[onpaste]",
+        ))
+    )
+      return unsupported
+    if (fields.length) {
+      const form = fields[0].form
+      if (home) {
+        // Some products present a first-party sign-in dialog on their
+        // clean home. Do not give an ordinary home form field access.
+        const dialog = form?.closest(
+          "dialog[open],[role=dialog][aria-modal=true]",
+        )
+        if (
+          !profile.ai.modal ||
+          !dialog ||
+          !Array.from(
+            dialog.querySelectorAll<HTMLElement>("h1,h2,h3,[role=heading]"),
+          ).some(
+            (el) =>
+              visible(el) &&
+              /^(?:log in|sign in|se connecter|connexion)$/i.test(
+                el.innerText.trim(),
+              ),
+          )
+        )
+          return unsupported
+        login = true
+      }
+      if (
+        !login ||
+        !form ||
+        fields.length !== 1 ||
+        fields[0].closest("form") !== form ||
+        fields[0].hasAttribute("form") ||
+        fields[0].matches(
+          "[autocomplete~=new-password],[autocomplete~=current-password]",
+        ) ||
+        Array.from(form.elements).some(
+          (el) =>
+            el.matches(
+              "[name*=redirect i],[name*=return i],[name=next i],[name=client_id i],[name=scope i],[name=password i]",
+            ) ||
+            (el !== fields[0] &&
+              el.matches(
+                "input:not([type=hidden]):not([type=submit]):not([type=button]),textarea,select",
+              )),
+        )
+      )
+        return unsupported
+    } else if (login || home) {
+      if (unfinishedSensitive().length) return unsupported
+      if (prompt.inbox || prompt.device) {
+        if (!command.aiSubmitted || (prompt.inbox && prompt.device))
+          return unsupported
+        return { phase: prompt.inbox ? "aiInbox" : "device" }
+      }
+      if (prompt.email.length && (login || profile.ai.modal))
+        return choose(prompt.email, "aiEmail", "chooseEmail")
+      if (prompt.entry.length && (login || profile.ai.modal))
+        return choose(prompt.entry, "aiEntry", "openLogin")
+      if (
+        prompt.guest ||
+        (all(
+          "input:not([type=hidden]):not([type=search]),form button[type=submit]",
+        ).length &&
+          login)
+      )
+        return unsupported
+    }
+  }
   if (profile?.steam) {
     // A segmented Guard code can submit on the last keypress, before the
     // owner has reviewed the step. Never open it as an ordinary editor.
@@ -219,15 +373,14 @@ async function provider(
   if (login) {
     // Only an explicit refusal counts. Do not assemble one from unrelated
     // notices, a help question, or a conditional recovery suggestion.
-    // Page-wide restrictions always stop the flow. For Steam, only an
+    // Page-wide restrictions always stop the flow. For Steam and AI, only an
     // inline error from the actual sign-in panel can spend an attempt.
-    const refusalNotices = profile?.steam
-      ? notices.filter(
-          (_, i) =>
-            user[0] &&
-            alerts[i].closest("form") === (user[0] as HTMLInputElement).form,
-        )
-      : notices
+    const refusalNotices =
+      profile?.steam || profile?.ai
+        ? notices.filter(
+            (_, i) => fields[0] && alerts[i].closest("form") === fields[0].form,
+          )
+        : notices
     const statements = refusalNotices.flatMap((text) =>
       text
         .split(/(?<=[.!?])\s+/)
@@ -453,8 +606,12 @@ async function provider(
       ? { phase: "unsupported", reason: "unknown" }
       : { phase: "checking" }
   }
-  const watchingSteam =
-    profile?.steam && command.action === "inspect" && command.steamSubmitted
+  const trackRefusal = profile?.steam || profile?.ai
+  const watchingSubmission =
+    command.action === "inspect" &&
+    ((profile?.steam && command.steamSubmitted) ||
+      (profile?.ai &&
+        command.pendingPhase === (code.length ? "code" : "username")))
   if (
     !login ||
     user.length > 1 ||
@@ -464,7 +621,7 @@ async function provider(
     fields.some(
       (el) =>
         el.readOnly ||
-        (el.disabled && !watchingSteam) ||
+        (el.disabled && !watchingSubmission) ||
         (el === pass[0]
           ? el.type !== "password"
           : !["text", "email", "tel", "number"].includes(el.type)),
@@ -508,11 +665,13 @@ async function provider(
       ? profile?.signInLabels
       : profile?.nextLabels
   if (profile && !labels?.length) return changed
-  // Steam replaces the text on the submitted button with a spinner.
+  // A site may replace the text on the submitted button with a spinner.
   // Retain its binding only while observing that same disabled button.
   const buttonText = (el: HTMLElement) =>
-    watchingSteam && world.steam?.submit === el && world.steam.submit.disabled
-      ? world.steam.label
+    watchingSubmission &&
+    world.submission?.submit === el &&
+    world.submission.submit.disabled
+      ? world.submission.label
       : el.innerText
   const buttons = Array.from(
     document.querySelectorAll<HTMLElement>(button),
@@ -567,7 +726,11 @@ async function provider(
     buttons.length !== 1 ||
     fields.some((field) => field.form !== form) ||
     submit.type === "reset" ||
-    (profile?.steam &&
+    (profile?.ai &&
+      (submit.closest("form") !== form ||
+        submit.closest("a") ||
+        submit.hasAttribute("formnovalidate"))) ||
+    ((profile?.steam || profile?.ai) &&
       submit.matches("[formaction],[formmethod],[formtarget],[form]")) ||
     (submit.hasAttribute("form") && !submit.form) ||
     ((submit.form || correction || (!google && !detached)) &&
@@ -581,7 +744,10 @@ async function provider(
       (submit.type === "submit" || !google) &&
       !(
         profile?.scripted &&
-        !form.hasAttribute("method") &&
+        (!form.hasAttribute("method") ||
+          (profile.ai?.dialog &&
+            form.method === "dialog" &&
+            !form.hasAttribute("action"))) &&
         !submit.hasAttribute("formmethod")
       )) ||
     (form && !sameSiteAction(form.action)) ||
@@ -635,41 +801,41 @@ async function provider(
     (command.stamp && command.stamp !== stamp())
   )
     return changed
-  // Steam can clear its last error only after submission. Require the
+  // A site can clear its last error only after submission. Require the
   // original error slot to become empty while the same form is busy.
   // A replaced, obscured or merely reworded message is inconclusive.
-  const steamBusy = () =>
+  const formBusy = () =>
     submit.disabled || fields.every((field) => field.disabled)
   // A hidden message cannot prove a refusal, but revealing a retained
   // error on the next submission cannot prove a new refusal either.
-  const steamNotices = () =>
-    profile?.steam
+  const inlineNotices = () =>
+    trackRefusal
       ? Array.from(
           document.querySelectorAll<HTMLElement>(profile.alerts),
         ).filter((el) => el.closest("form") === form && el.textContent?.trim())
       : []
-  const steamCleared = () => {
-    const notice = world.steam?.notice
+  const noticeCleared = () => {
+    const notice = world.submission?.notice
     // Re-read after the click too. The site can move the same warning
     // into a new alert in the submit handler without ever clearing it.
     return (
-      profile?.steam &&
-      world.steam?.submit === submit &&
+      trackRefusal &&
+      world.submission?.submit === submit &&
       notice?.isConnected &&
       notice.closest("form") === form &&
       !notice.textContent?.trim() &&
-      steamBusy() &&
-      !steamNotices().length
+      formBusy() &&
+      !inlineNotices().length
     )
   }
   if (
-    watchingSteam &&
-    (steamBusy() || fields.some((field) => field.disabled))
+    watchingSubmission &&
+    (formBusy() || fields.some((field) => field.disabled))
   ) {
     return {
       phase: "checking",
       stamp: target,
-      ...(!rejection && steamCleared() && { visibleRefusal: false }),
+      ...(!rejection && noticeCleared() && { visibleRefusal: false }),
     }
   }
   const validate = !form?.noValidate && !submit.formNoValidate
@@ -680,7 +846,12 @@ async function provider(
   }
   if (command.action === "inspect") {
     if (!rejection) return { ...base, stamp: target }
-    if (!form || submit.form !== form) return { ...rejection, stamp: target }
+    if (
+      !form ||
+      submit.form !== form ||
+      (profile?.ai && rejection.reason === "expired_code")
+    )
+      return { ...rejection, stamp: target }
     return {
       ...rejection,
       correctionStage: phase,
@@ -722,14 +893,19 @@ async function provider(
               : "invalid_username",
       }
     }
-    if (submit.disabled || submit.getAttribute("aria-disabled") === "true")
+    // A provider can submit a code from its input listener. Notify it
+    // only on the owner's explicit Verify, never when typing or pasting.
+    const notifyCode = profile?.ai && code.length && !command.codeNotified
+    if (
+      !notifyCode &&
+      (submit.disabled || submit.getAttribute("aria-disabled") === "true")
+    )
       return changed
-    delete world.edits
     let previousRefusal = !!rejection
-    if (profile?.steam) {
-      const inline = correction ? steamNotices() : []
+    if (trackRefusal) {
+      const inline = correction ? inlineNotices() : []
       previousRefusal ||= inline.length > 0
-      world.steam = {
+      world.submission = {
         submit,
         label: submit.innerText,
         notice: inline.length === 1 ? inline[0] : undefined,
@@ -741,14 +917,85 @@ async function provider(
     const scripted = form && form.method !== "post" && profile?.scripted
     if (scripted) form.addEventListener("submit", preventGet, true)
     try {
-      submit.click()
+      if (notifyCode && form) {
+        // Never let an input listener submit (now or on a timer). Only
+        // the revalidated click below gets a single native submission.
+        // Release the guard on the next owner action, including a trusted
+        // key or pointer event after handover to the full desktop viewer.
+        world.codeGuard?.release()
+        let permit = false
+        const onSubmit = (event: SubmitEvent) => {
+          if (event.target !== form) return
+          if (scripted) event.preventDefault()
+          if (
+            !permit ||
+            form.action !== url ||
+            (event.submitter && event.submitter !== submit) ||
+            submit.matches("[formaction],[formmethod],[formtarget],[form]")
+          ) {
+            event.preventDefault()
+            event.stopImmediatePropagation()
+          }
+          permit = false
+        }
+        const release = () => {
+          window.removeEventListener("submit", onSubmit, true)
+          window.removeEventListener("keydown", manual, true)
+          window.removeEventListener("pointerdown", manual, true)
+          if (world.codeGuard?.release === release) delete world.codeGuard
+        }
+        const manual = (event: Event) => {
+          if (event.isTrusted) release()
+        }
+        world.codeGuard = {
+          release,
+          activate(button) {
+            if (button !== submit || button.form !== form) return false
+            permit = true
+            try {
+              button.click()
+            } finally {
+              permit = false
+            }
+            return true
+          },
+        }
+        window.addEventListener("submit", onSubmit, true)
+        window.addEventListener("keydown", manual, true)
+        window.addEventListener("pointerdown", manual, true)
+        fields[0].dispatchEvent(
+          new InputEvent("input", { bubbles: true, composed: true }),
+        )
+        // Give the site a task to process the edit, and allow a bounded
+        // wait for validation only while the original button is disabled.
+        const until = performance.now() + 500
+        do {
+          await new Promise((resolve) => window.setTimeout(resolve, 16))
+        } while (
+          submit.isConnected &&
+          performance.now() < until &&
+          (submit.disabled || submit.getAttribute("aria-disabled") === "true")
+        )
+        return provider(
+          name,
+          url,
+          home,
+          { ...command, codeNotified: true },
+          dom,
+        )
+      } else if (command.codeNotified) {
+        if (!world.codeGuard?.activate(submit)) return changed
+      } else {
+        submit.click()
+      }
+      delete world.edits
     } finally {
       if (scripted) form.removeEventListener("submit", preventGet, true)
     }
     return {
       phase: "checking",
       confirmed: true,
-      visibleRefusal: previousRefusal && !steamCleared(),
+      visibleRefusal: previousRefusal && !noticeCleared(),
       stamp: target,
     }
   }
@@ -827,7 +1074,23 @@ async function provider(
         correction && (!failed || field === failed) && !world.edits?.has(field)
           ? field.value
           : undefined
-      if (key === "Backspace" || key === "Delete")
+      if (profile?.ai && code.length) {
+        // setRangeText edits the native field without firing an input
+        // event. Keep the value in Chrome and preserve normal selection.
+        let start = field.selectionStart!
+        let end = field.selectionEnd!
+        const deleting = key === "Backspace" || key === "Delete"
+        if (deleting && start === end) {
+          if (key === "Backspace") start = Math.max(0, start - 1)
+          else end = Math.min(field.value.length, end + 1)
+        }
+        const value = deleting ? "" : e.type === "paste" ? e.text! : key
+        if (
+          field.maxLength < 0 ||
+          field.value.length - (end - start) + value.length <= field.maxLength
+        )
+          field.setRangeText(value, start, end, "end")
+      } else if (key === "Backspace" || key === "Delete")
         document.execCommand(key === "Backspace" ? "delete" : "forwardDelete")
       else
         document.execCommand(
@@ -863,6 +1126,15 @@ const changed: WebsiteView = {
   refused: true,
 }
 type Frame = { id: string; loaderId: string; url: string; urlFragment?: string }
+const choicePhase = new Map([
+  ["stay", "persistence"],
+  ["once", "persistence"],
+  ["enterEmail", "accountPicker"],
+  ["openLogin", "aiEntry"],
+  ["chooseEmail", "aiEmail"],
+  ["sendCode", "aiCode"],
+])
+const choicePhases = new Set(choicePhase.values())
 export class DesktopGuide {
   private socket?: CdpSocket
   private displayed?: {
@@ -891,9 +1163,10 @@ export class DesktopGuide {
     url: string
     field: Correction
   }
-  private choice?: { loader: string; url: string; stamp: string }
+  private choice?: { phase: string; loader: string; url: string; stamp: string }
   private choicesSent = new Set<string>()
   private steamSubmitted = false
+  private aiSubmitted = false
   private active = false
   private closed = false
   constructor(
@@ -919,10 +1192,7 @@ export class DesktopGuide {
       this.displayed = undefined
       return {}
     }
-    const choose =
-      cmd.action === "stay" ||
-      cmd.action === "once" ||
-      cmd.action === "enterEmail"
+    const choose = choicePhase.get(String(cmd.action))
     const retry = cmd.action === "retry"
     const inspect = cmd.action === "inspect" || retry
     this.active = true
@@ -960,6 +1230,7 @@ export class DesktopGuide {
             url.pathname === "/common/federation/oauth2msa") ||
           (url.origin === this.site.origin &&
             this.site.fields &&
+            !this.site.fields.ai &&
             this.site.paths.includes(url.pathname) &&
             !this.site.login?.some(
               (rule) =>
@@ -974,6 +1245,8 @@ export class DesktopGuide {
         profile: this.site.fields,
         formAllowed,
         steamSubmitted: this.steamSubmitted,
+        aiSubmitted: this.aiSubmitted,
+        pendingPhase: this.pending?.phase,
         outlook: this.site.id === "outlook" || this.site.id === "outlook-work",
       }
       const last = this.displayed
@@ -982,6 +1255,7 @@ export class DesktopGuide {
         this.choice = undefined
         if (
           !expected ||
+          expected.phase !== choose ||
           expected.loader !== frame.loaderId ||
           expected.url !== frame.url
         )
@@ -1038,19 +1312,23 @@ export class DesktopGuide {
       if (choose) {
         if (!view.confirmed)
           return { ...changed, reason: view.reason ?? "changed" }
-        this.choicesSent.add(
-          cmd.action === "enterEmail" ? "accountPicker" : "persistence",
-        )
+        this.choicesSent.add(choose)
         return { phase: "checking" }
       }
       if (
         inspect &&
         !retry &&
-        (view.phase === "persistence" || view.phase === "accountPicker") &&
+        view.phase &&
+        choicePhases.has(view.phase) &&
         stamp
       ) {
         if (this.choicesSent.has(view.phase)) return { phase: "checking" }
-        this.choice = { loader: frame.loaderId, url: frame.url, stamp }
+        this.choice = {
+          phase: view.phase,
+          loader: frame.loaderId,
+          url: frame.url,
+          stamp,
+        }
         this.pending = undefined
         return { phase: view.phase }
       }
@@ -1089,6 +1367,7 @@ export class DesktopGuide {
         this.choice = undefined
         this.choicesSent.clear()
         this.steamSubmitted = false
+        this.aiSubmitted = false
         return { phase: "checking" }
       }
       if (cmd.action === "commit") {
@@ -1097,6 +1376,8 @@ export class DesktopGuide {
             ? view
             : { ...changed, reason: view.reason ?? "changed" }
         this.refused = undefined
+        if (this.site.fields?.ai && last?.phase === "username")
+          this.aiSubmitted = true
         this.steamSubmitted =
           this.site.fields?.steam === true && last?.phase === "credentials"
         this.pending = {
@@ -1165,6 +1446,7 @@ export class DesktopGuide {
           if (sameDocument && pending.visibleRefusal)
             return { phase: "checking" }
           this.steamSubmitted = false
+          if (pending.phase === "username") this.aiSubmitted = false
           this.refused = {
             url: frame.url,
             loader: frame.loaderId,

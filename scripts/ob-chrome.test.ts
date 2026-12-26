@@ -111,6 +111,23 @@ test("login --list reads only local service names, aliases and destinations with
       "steam",
       "steam-community",
       "steam-support",
+      "openai",
+      "openai-platform",
+      "anthropic",
+      "claude-console",
+      "zai",
+      "grok",
+      "xai",
+      "mistral",
+      "mistral-console",
+      "openrouter",
+      "groq",
+      "poe",
+      "perplexity",
+      "deepseek",
+      "deepseek-platform",
+      "kimi",
+      "minimax",
     ]) {
       expect(result.stdout).toContain(`"id":"${id}"`)
     }

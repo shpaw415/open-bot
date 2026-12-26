@@ -1999,6 +1999,181 @@ test("Steam Guard directs approval to the phone and stops at an unsupported code
   }
 })
 
+test("AI sign-in shows approved domains and sends one owner click per email step", async () => {
+  const site = { desktop: "ChatGPT", origin: "https://chatgpt.com" }
+  const aiLogin = { origins: ["https://auth.openai.com"] }
+  const entry = { state: "aiEntry", revision: "entry", aiLogin }
+  for (const lang of ["en", "fr"] as const) {
+    const en = lang === "en"
+    await desktopWebsite(
+      [
+        { state: "ready", aiLogin },
+        entry,
+        { state: "aiEmail", revision: "email", aiLogin },
+        { state: "aiCode", revision: "code", aiLogin },
+        { state: "checking", reason: "aiInbox", aiLogin, image: "unused" },
+        { state: "review", revision: "review", image: "YWJj", aiLogin },
+      ],
+      async (card, calls) => {
+        const address = "https://chatgpt.com → https://auth.openai.com"
+        expect(card.textContent).toContain(address)
+        expect(card.textContent).toContain(
+          en
+            ? "model access in Open-Bot unchanged"
+            : "l’accès aux modèles dans Open-Bot",
+        )
+        await act(async () =>
+          trustedClick(
+            button(card, en ? "Connect to ChatGPT" : "Se connecter à ChatGPT"),
+          ),
+        )
+        const dialog = connectionDialog()
+        for (const label of [
+          en ? "Continue to sign-in" : "Continuer vers la connexion",
+          en ? "Continue with email" : "Continuer avec mon courriel",
+          en ? "Send a one-time code" : "Envoyer un code à usage unique",
+        ]) {
+          expect(connectionDialog()).toBe(dialog)
+          expect(dialog.textContent).toContain(address)
+          expect(dialog.querySelector("iframe, img, canvas")).toBeNull()
+          const action = button(dialog, label)
+          const before = calls.length
+          await act(async () => action.click())
+          expect(calls).toHaveLength(before)
+          await act(async () => trustedClick(action))
+        }
+        expect(dialog.textContent).toContain(
+          en ? "Check your email" : "Vérifiez vos courriels",
+        )
+        expect(dialog.textContent).toContain(
+          en
+            ? "Never share links or codes in chat"
+            : "Ne partagez ni lien ni code",
+        )
+        expect(dialog.querySelector("iframe, img, canvas, a")).toBeNull()
+        await act(async () => {
+          document.dispatchEvent(new Event("visibilitychange"))
+        })
+        expect(connectionDialog()).toBe(dialog)
+        expect(dialog.querySelector("img.ob-private-account")).toBeTruthy()
+        expect(calls).toEqual([
+          { action: "status" },
+          { action: "open" },
+          { action: "openLogin", revision: "entry" },
+          { action: "chooseEmail", revision: "email" },
+          { action: "sendCode", revision: "code" },
+          { action: "status" },
+        ])
+      },
+      { lang, site },
+    )
+  }
+})
+
+test("AI passwords and unsupported verification stop without retry or a desktop viewer", async () => {
+  const site = { desktop: "Claude", origin: "https://claude.ai" }
+  for (const [reason, english, french] of [
+    ["ai_password", "requires a password", "demande un mot de passe"],
+    [
+      "ai_challenge",
+      "requires a verification step",
+      "demande une vérification",
+    ],
+  ] as const) {
+    for (const lang of ["en", "fr"] as const) {
+      const blocked = {
+        state: "unsupported",
+        reason,
+        revision: "blocked",
+        attemptsUsed: 1,
+        path: desktopPath,
+        aiLogin: { origins: [] },
+      }
+      await desktopWebsite(
+        [blocked, blocked, { state: "cancelled" }],
+        async (card, calls) => {
+          const dialog = await resumeConnection(card, lang)
+          const alert = must(dialog.querySelector('[role="alert"]'))
+          expect(alert.textContent).toContain(lang === "en" ? english : french)
+          expect(alert.textContent).toContain(
+            lang === "en"
+              ? "This didn’t use a try"
+              : "Aucun essai n’a été déduit",
+          )
+          expect(
+            dialog.querySelector("iframe, img, canvas, .ob-private-primary"),
+          ).toBeNull()
+          expect(dialog.textContent).not.toMatch(
+            /Check again|Vérifier à nouveau|Try again|Réessayer|Continue on|Continuer sur/,
+          )
+          await act(async () =>
+            trustedClick(button(dialog, lang === "en" ? "Cancel" : "Annuler")),
+          )
+          expect(calls).toEqual([
+            { action: "status" },
+            { action: "status" },
+            { action: "cancel" },
+          ])
+        },
+        { lang, site },
+      )
+    }
+  }
+})
+
+test("an expired AI code asks the owner to restart before requesting a new one", async () => {
+  const aiLogin = { origins: ["https://auth.openai.com"] }
+  const rejected = {
+    state: "rejected",
+    revision: "expired",
+    reason: "expired_code",
+    attemptsUsed: 1,
+    aiLogin,
+  }
+  await desktopWebsite(
+    [rejected, rejected, { state: "aiEmail", revision: "fresh", aiLogin }],
+    async (card, calls) => {
+      const dialog = await resumeConnection(card)
+      expect(dialog.textContent).toContain(
+        "That code expired. Try again to request a new one.",
+      )
+      expect(dialog.textContent).toContain("You have one try left")
+      expect(dialog.querySelector("iframe, canvas")).toBeNull()
+      await act(async () => trustedClick(button(dialog, "Try again")))
+      expect(dialog.textContent).toContain("Continue with email")
+      expect(calls.slice(2)).toEqual([{ action: "retry", revision: "expired" }])
+    },
+    { site: { desktop: "ChatGPT", origin: "https://chatgpt.com" } },
+  )
+})
+
+test("AI fallback still asks for passwordless sign-in on the approved site", async () => {
+  const desktop = {
+    state: "desktop",
+    revision: "fallback",
+    path: desktopPath,
+    reason: "invalid_code",
+    attemptsUsed: 2,
+    aiLogin: { origins: ["https://accounts.x.ai"] },
+  }
+  await desktopWebsite(
+    [desktop, desktop],
+    async (card) => {
+      const dialog = await resumeConnection(card)
+      expect(dialog.textContent).toContain(
+        "https://grok.com → https://accounts.x.ai",
+      )
+      expect(dialog.textContent).toContain("Do not enter a password")
+      expect(dialog.querySelector("iframe")).toBeNull()
+      await act(async () => trustedClick(button(dialog, "Continue on Grok")))
+      expect(connectionDialog()).toBe(dialog)
+      expect(dialog.textContent).toContain("Do not enter a password")
+      expect(dialog.querySelectorAll("iframe")).toHaveLength(1)
+    },
+    { site: { desktop: "Grok", origin: "https://grok.com" } },
+  )
+})
+
 test("Outlook shows the current Authenticator number only in the active connection dialog", async () => {
   const device = { state: "checking", reason: "device", attemptsUsed: 0 }
   const current = Promise.withResolvers<DesktopReply>()

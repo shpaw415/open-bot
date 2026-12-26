@@ -6,6 +6,7 @@ if [ "${1:-}" != "--session" ] || [ -z "${2:-}" ]; then
   echo "       ob-chrome --session SESSION emulate color-scheme light|dark|auto" >&2
   echo "       ob-chrome --session SESSION login --list (local service names, aliases and destinations)" >&2
   echo "       ob-chrome --session SESSION login SERVICE (e.g. outlook, outlook-work, etsy, aliexpress, alibaba, newegg-ca)" >&2
+  echo "       Use openai for ChatGPT, anthropic for Claude and zai for Z.ai Chat. Use openai-platform or claude-console for developer sites. Website sign-in leaves model access unchanged." >&2
   echo "       Keep stores and accounts separate. Google Account only, never third-party OAuth." >&2
   echo "       Run once without searching for or opening a login page. No credentials or vault. When waiting=true, point to “Connect to [site]” and end the turn." >&2
   echo "       The owner submits each step in Open-Bot's connection modal. Never give browser instructions, operate the screen or retry." >&2

@@ -3689,6 +3689,207 @@ test("desktop login releases the screen when the desktop has guided fields but p
   await outdatedDesktop("https://store.steampowered.com", "login-steam.ts")
 })
 
+test("desktop login releases the screen when the desktop predates AI sign-in", async () => {
+  await outdatedDesktop("https://chatgpt.com", "login-ai.ts")
+})
+
+test("desktop login requires each AI choice, waits for email, then resumes regular Chrome once", async () => {
+  const origin = "https://chatgpt.com"
+  const aiLogin = { origins: ["https://auth.openai.com"] }
+  const account = {
+    phase: "account",
+    image: "owner-preview",
+    generation: "a".repeat(64),
+  } as const
+  const w = await desktopLoginWorld(
+    origin,
+    { phase: "aiEntry" },
+    { phase: "aiEmail" },
+    { phase: "username", identifier: "email" },
+    { phase: "aiCode" },
+    { phase: "aiInbox" },
+    { phase: "aiInbox" },
+    { phase: "code" },
+    { phase: "checking" },
+    account,
+    { ...account, generation: "b".repeat(64) },
+  )
+  try {
+    const { owner, editor, denyDesktop, complete } = await w.request()
+    expect(await owner("status")).toMatchObject({
+      state: "ready",
+      aiLogin,
+    })
+    expect(w.guide.start).not.toHaveBeenCalled()
+    const entry = await owner("open")
+    expect(entry).toMatchObject({ state: "aiEntry", aiLogin })
+    const choice = async (action: string, prompt: { revision: string }) => {
+      const receipt = { revision: prompt.revision }
+      expect(await owner("status")).toEqual(prompt)
+      expect(await owner(action, { revision: "stale" })).toEqual(prompt)
+      expect((await owner(action, receipt, "second")).state).toBe("otherDevice")
+      expect((await owner(action, { ...receipt, url: origin })).state).toBe(
+        "forbidden",
+      )
+      const next = await owner(action, receipt)
+      expect(await owner(action, receipt)).toEqual(next)
+      return next
+    }
+    expect(await owner("sendCode", { revision: entry.revision })).toEqual(entry)
+    const email = await choice("openLogin", entry)
+    expect(email.state).toBe("aiEmail")
+    const address = await choice("chooseEmail", email)
+    expect(address).toMatchObject({
+      state: "guided",
+      stage: "username",
+      identifier: "email",
+      aiLogin,
+    })
+    const request = await owner("commit", await editor(address.revision))
+    expect(request.state).toBe("aiCode")
+    const waiting = await choice("sendCode", request)
+    expect(waiting).toMatchObject({
+      state: "checking",
+      reason: "aiInbox",
+      attemptsUsed: 0,
+      aiLogin,
+    })
+    setSystemTime(Date.now() + 35000)
+    expect(await owner("status")).toMatchObject({
+      state: "checking",
+      reason: "aiInbox",
+      attemptsUsed: 0,
+    })
+    await denyDesktop()
+    const code = await owner("status")
+    expect(code).toMatchObject({ state: "guided", stage: "code", aiLogin })
+    expect((await owner("commit", await editor(code.revision))).state).toBe(
+      "checking",
+    )
+    const review = await owner("status")
+    expect(review).toMatchObject({ state: "review", attemptsUsed: 0 })
+    await denyDesktop()
+    const refreshed = await owner("finish", { revision: review.revision })
+    expect(refreshed).toMatchObject({ state: "review", error: "review_again" })
+    await complete({ revision: refreshed.revision })
+    expect(
+      w.guide.run.mock.calls
+        .map(([cmd]) => cmd)
+        .filter(({ action }) =>
+          ["openLogin", "chooseEmail", "sendCode"].includes(String(action)),
+        ),
+    ).toEqual([
+      { action: "openLogin" },
+      { action: "chooseEmail" },
+      { action: "sendCode" },
+    ])
+  } finally {
+    setSystemTime()
+    await w.close()
+  }
+})
+
+test("desktop login cannot send another AI code when the request page reappears", async () => {
+  const w = await desktopLoginWorld(
+    "https://claude.ai",
+    { phase: "aiCode" },
+    { phase: "checking" },
+    { phase: "aiCode" },
+  )
+  try {
+    const { owner, denyDesktop } = await w.request()
+    const { revision } = await owner("open")
+    expect((await owner("sendCode", { revision })).state).toBe("checking")
+    const stale = await owner("status")
+    expect(stale).toMatchObject({
+      state: "unsupported",
+      reason: "ai_challenge",
+      attemptsUsed: 0,
+    })
+    expect(await owner("sendCode", { revision: stale.revision })).toEqual(stale)
+    expect(w.guide.run).toHaveBeenCalledTimes(3)
+    await denyDesktop()
+    await owner("cancel")
+  } finally {
+    await w.close()
+  }
+})
+
+test("desktop login restarts email sign-in for an expired AI code and unlocks VNC only after two refusals", async () => {
+  const w = await desktopLoginWorld(
+    "https://chatgpt.com",
+    { phase: "aiCode" },
+    { phase: "code" },
+    { phase: "rejected", reason: "expired_code", correctionStage: "code" },
+    { phase: "aiEmail" },
+    { phase: "username", identifier: "email" },
+    { phase: "aiCode" },
+    { phase: "code" },
+    { phase: "rejected", reason: "invalid_code" },
+  )
+  try {
+    const { owner, editor, denyDesktop, allowed } = await w.request()
+    const first = await owner("open")
+    const submit = async (revision: string) => {
+      const code = await owner("sendCode", { revision })
+      expect(code).toMatchObject({ state: "guided", stage: "code" })
+      await denyDesktop()
+      return owner("commit", await editor(code.revision))
+    }
+    const rejected = await submit(first.revision)
+    expect(rejected).toMatchObject({
+      state: "rejected",
+      reason: "expired_code",
+      attemptsUsed: 1,
+    })
+    const receipt = { revision: rejected.revision }
+    expect(await owner("attach", receipt)).toEqual(rejected)
+    expect(await owner("sendCode", receipt)).toEqual(rejected)
+    await denyDesktop()
+    const fresh = await owner("retry", receipt)
+    expect(fresh).toMatchObject({ state: "aiEmail", attemptsUsed: 1 })
+    const address = await owner("chooseEmail", { revision: fresh.revision })
+    expect(address).toMatchObject({ state: "guided", stage: "username" })
+    const second = await owner("commit", await editor(address.revision))
+    expect(second).toMatchObject({ state: "aiCode", attemptsUsed: 1 })
+    expect(await owner("sendCode", { revision: first.revision })).toEqual(
+      second,
+    )
+    expect(await submit(second.revision)).toMatchObject({
+      state: "desktop",
+      reason: "invalid_code",
+      attemptsUsed: 2,
+      aiLogin: { origins: ["https://auth.openai.com"] },
+    })
+    expect(allowed()).toBe(true)
+    await owner("cancel")
+  } finally {
+    await w.close()
+  }
+})
+
+test("desktop login never opens an AI password editor", async () => {
+  for (const phase of ["password", "credentials"] as const) {
+    const w = await desktopLoginWorld("https://chat.z.ai", { phase })
+    try {
+      const { owner, denyDesktop } = await w.request()
+      const blocked = await owner("open")
+      expect(blocked).toMatchObject({
+        state: "unsupported",
+        reason: "ai_password",
+        attemptsUsed: 0,
+      })
+      const receipt = { revision: blocked.revision }
+      expect(await owner("attach", receipt)).toEqual(blocked)
+      expect(await owner("refresh", receipt)).toEqual(blocked)
+      await denyDesktop()
+      await owner("cancel")
+    } finally {
+      await w.close()
+    }
+  }
+})
+
 for (const [origin, name, mode, stages, identifier] of [
   ["https://www.facebook.com", "Facebook", undefined, ["credentials"]],
   ["https://www.amazon.com", "Amazon US", "1", ["username", "password"]],
@@ -4026,15 +4227,19 @@ for (const [alias, origin, choice] of [
 
 async function challengeAfterRefusal(
   origin: string,
-  stage: "password" | "credentials",
-  reason: "challenge" | "steam_guard",
+  stage: "password" | "credentials" | "code",
+  reason: "challenge" | "steam_guard" | "ai_password" | "ai_challenge",
   alias?: string,
 ) {
   const w = await desktopLoginWorld(
     origin,
     { phase: stage },
     { phase: "checking" },
-    { phase: "rejected", reason: "credentials", correctionStage: stage },
+    {
+      phase: "rejected",
+      reason: stage === "code" ? "invalid_code" : "credentials",
+      correctionStage: stage,
+    },
     { phase: "checking" },
     { phase: "unsupported", reason },
   )
@@ -4084,6 +4289,11 @@ test("desktop login keeps VNC blocked when an unsupported Steam Guard check foll
     "credentials",
     "steam_guard",
   )
+})
+
+test("desktop login keeps VNC blocked after one rejected AI code and an unsupported step", async () => {
+  await challengeAfterRefusal("https://chatgpt.com", "code", "ai_password")
+  await challengeAfterRefusal("https://claude.ai", "code", "ai_challenge")
 })
 
 test("desktop login unlocks VNC only after two distinct owner submissions with confirmed refusals", async () => {

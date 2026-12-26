@@ -60,6 +60,7 @@ export const serviceLogins: LoginProfile[] = [
   ebay("ca"),
   {
     id: "github",
+    aliases: ["github-copilot"],
     name: "GitHub",
     origin: "https://github.com",
     origins: ["https://www.github.com"],

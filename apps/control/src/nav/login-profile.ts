@@ -21,6 +21,9 @@ export type LoginFields = {
     | "email_or_username"
   // A named JavaScript step may have no conventional POST submitter.
   scripted?: boolean
+  // Passwordless website sign-in. Only named sites may open a home dialog,
+  // use a dialog form or offer the one-time-code alternative.
+  ai?: { dialog?: boolean; modal?: boolean; oneTime?: boolean }
   // Steam uses anonymous inputs and a separate mobile confirmation step.
   steam?: true
   // A POST to the current pinned page is allowed. Other actions need a

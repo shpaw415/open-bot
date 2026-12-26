@@ -341,6 +341,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   const { state, reason, path, stage, attemptsUsed, revision, image } = result
   const t = (fr: string, english: string) => (en ? english : fr)
   const site = connectionSite(item.spec.signIn?.desktop ?? "Chrome", en)
+  const ai = !!result.aiLogin
   const steam = ["Steam Store", "Steam Community", "Steam Support"].includes(
     site,
   )
@@ -373,7 +374,9 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
     result.error !== "stale" &&
     !!revision &&
     (attemptsUsed === 0 || attemptsUsed === 1) &&
-    ["username", "credentials", "password", "code"].includes(stage ?? "")
+    (ai
+      ? stage === "username" || stage === "code"
+      : ["username", "credentials", "password", "code"].includes(stage ?? ""))
   const rejected =
     state === "rejected" && attemptsUsed === 1 && !!revision && refusal
   const review = state === "review" && !!revision && !!image
@@ -456,6 +459,13 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
         `Confirmez la connexion à ${site} sur votre appareil. Nous attendons votre réponse…`,
         `Approve the ${site} sign-in on your device. Waiting for your response…`,
       )
+  const approvalMessage =
+    reason === "aiInbox"
+      ? t(
+          `Vérifiez vos courriels. Confirmez la connexion à ${site} si vous l’avez demandée. Si vous recevez un code, saisissez-le ici quand le site vous le demande. Ne partagez ni lien ni code dans le clavardage.`,
+          `Check your email. Approve the ${site} sign-in if you requested it. If you receive a code, enter it here when prompted. Never share links or codes in chat.`,
+        )
+      : deviceApproval
   const messages: Record<string, string> = {
     ready: t("Vous pouvez vous connecter.", "You can now sign in."),
     guided: t(
@@ -468,8 +478,8 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
             `${site} prend plus de temps que prévu. Nous continuons à vérifier sans renvoyer vos informations.`,
             `${site} is taking longer than usual. We’ll keep checking without sending your details again.`,
           )
-        : reason === "device"
-          ? deviceApproval
+        : reason === "device" || reason === "aiInbox"
+          ? approvalMessage
           : t(
               `Vérification de la connexion à ${site}…`,
               `Checking your ${site} sign-in…`,
@@ -611,6 +621,21 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
         "Steam Guard demande un code que cette fenêtre ne peut pas envoyer. Aucun essai n’a été déduit. Annulez cette demande.",
         "Steam Guard needs a code that this window can’t submit. This didn’t use a try. Cancel this request.",
       )
+    if (ai && rejected && reason === "expired_code")
+      return t(
+        "Ce code a expiré. Réessayez pour en demander un autre.",
+        "That code expired. Try again to request a new one.",
+      )
+    if (state === "unsupported" && reason === "ai_password")
+      return t(
+        `${site} demande un mot de passe. Cette fenêtre ne prend en charge que la connexion sans mot de passe. Aucun essai n’a été déduit. Annulez cette demande.`,
+        `${site} requires a password. This window only supports passwordless sign-in. This didn’t use a try. Cancel this request.`,
+      )
+    if (state === "unsupported" && reason === "ai_challenge")
+      return t(
+        `${site} demande une vérification que cette fenêtre ne peut pas effectuer. Aucun essai n’a été déduit. Annulez cette demande.`,
+        `${site} requires a verification step this window can’t complete. This didn’t use a try. Cancel this request.`,
+      )
     if (state === "unsupported" && reason === "challenge")
       return t(
         `${site} demande une vérification que cette fenêtre ne peut pas afficher. Aucun essai n’a été déduit. Annulez cette demande pour arrêter.`,
@@ -639,6 +664,46 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
     )
       return reasonText({ identifier: "email_or_phone", ...result }, site, en)
   }
+  function signInChoice() {
+    if (state === "accountPicker" && site.startsWith("Outlook"))
+      return {
+        action: "enterEmail",
+        description: t(
+          "Microsoft affiche des comptes enregistrés. Utilisez votre adresse courriel pour choisir votre compte.",
+          "Microsoft is showing saved accounts. Enter your email to choose which account to use.",
+        ),
+        label: t("Continuer avec mon courriel", "Continue with email"),
+      }
+    if (!ai) return
+    if (state === "aiEntry")
+      return {
+        action: "openLogin",
+        description: t(
+          `Ouvrez la page de connexion de ${site} dans cette fenêtre.`,
+          `Open the ${site} sign-in page in this window.`,
+        ),
+        label: t("Continuer vers la connexion", "Continue to sign-in"),
+      }
+    if (state === "aiEmail")
+      return {
+        action: "chooseEmail",
+        description: t(
+          `Utilisez votre adresse courriel pour vous connecter à ${site}.`,
+          `Use your email address to sign in to ${site}.`,
+        ),
+        label: t("Continuer avec mon courriel", "Continue with email"),
+      }
+    if (state === "aiCode")
+      return {
+        action: "sendCode",
+        description: t(
+          `${site} peut vous envoyer un code de connexion à usage unique.`,
+          `${site} can send you a one-time sign-in code.`,
+        ),
+        label: t("Envoyer un code à usage unique", "Send a one-time code"),
+      }
+  }
+  const choice = signInChoice()
   const issue = problem()
   const checkAgain = (
     <button
@@ -670,18 +735,30 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   const address = (
     <bdi dir="ltr" className="ob-connect-address">
       {item.spec.signIn?.origin}
+      {result.aiLogin?.origins.map((origin) => ` → ${origin}`)}
       {site === "Google" && " → myaccount.google.com"}
       {site.startsWith("Outlook") && " → Microsoft"}
     </bdi>
   )
   const notice = (
     <p className="ob-connect-notice">
+      {ai &&
+        t(
+          "Cette connexion au site ne change pas l’accès aux modèles dans Open-Bot. ",
+          "Signing in to this website leaves model access in Open-Bot unchanged. ",
+        )}
       {t(
         "Les agents et applications de votre bureau peuvent voir l’écran de connexion et utiliser votre compte jusqu’à votre déconnexion, même si vous annulez.",
         "Agents and apps on your desktop can see the sign-in screen and use the account until you sign out, even if you cancel.",
       )}
     </p>
   )
+  const passwordless =
+    ai &&
+    t(
+      " Utilisez un code ou confirmez par courriel. Ne saisissez pas de mot de passe.",
+      " Use a code or email approval. Do not enter a password.",
+    )
   const retryLabel = t("Réessayer", "Try again")
   const connect = t(`Se connecter à ${site}`, `Connect to ${site}`)
   const resume = t("Reprendre la connexion", "Resume sign-in")
@@ -789,6 +866,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                   `Terminez la connexion à ${site} ici. Vérifiez le compte avant de continuer.`,
                   `Finish signing in to ${site} here. Check that it’s the right account before continuing.`,
                 )}
+                {passwordless}
                 <span className="ob-desktop-login-escape">
                   {t(
                     " Appuyez sur Échap pour revenir aux boutons.",
@@ -815,27 +893,19 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                 />
               )}
             </>
-          ) : state === "accountPicker" &&
-            !checking &&
-            revision &&
-            site.startsWith("Outlook") ? (
+          ) : choice && !checking && revision ? (
             <>
-              <p>
-                {t(
-                  "Microsoft affiche des comptes enregistrés. Utilisez votre adresse courriel pour choisir votre compte.",
-                  "Microsoft is showing saved accounts. Enter your email to choose which account to use.",
-                )}
-              </p>
+              <p>{choice.description}</p>
               <button
                 type="button"
                 className="ob-private-primary"
                 disabled={!!busy}
                 onClick={(event) => {
                   if (event.isTrusted && foreground(event.currentTarget))
-                    void send("enterEmail", revision)
+                    void send(choice.action, revision)
                 }}
               >
-                {t("Continuer avec mon courriel", "Continue with email")}
+                {choice.label}
               </button>
             </>
           ) : state === "persistence" &&
@@ -880,6 +950,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
             <output className="ob-connect-wait">
               {reason === "device" &&
                 !steam &&
+                !ai &&
                 image &&
                 !entering &&
                 !opening && (
@@ -916,6 +987,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                       "Les deux essais ont échoué. Vous pouvez terminer la connexion sur le site dans cette fenêtre.",
                       "Both sign-in attempts failed. You can finish on the full site in this window.",
                     )}
+                    {passwordless}
                   </p>
                   <button
                     type="button"
