@@ -8,6 +8,8 @@ This is a deployment design. The [current Compose installation](../deploy/compos
 
 ## Implementation status
 
+**Stage 7x · OpenCode transfer exercise.** The [interrupted SSH handoff](node-supervision.md#opencode-transfer-exercise) can now run the real OpenCode daemon on both sides of a move. It verifies the saved conversation and checks that the follow-up model request includes both earlier messages. This uses an isolated local model and the same home volume on one Docker host. Independent OVHcloud hosts and live workloads still require acceptance testing.
+
 **Stage 7w · Chat history after a desktop move.** Operators can [compare an approved conversation](node-supervision.md#chat-history-across-a-desktop-move) across a move alongside the existing file and OpenViking checks. The local SSH exercise uses service doubles and a real volume on one host. Live service and independent-host validation remain open.
 
 **Stage 7v · Multi-host startup check.** The [personal gateway](node-supervision.md#check-host-separation-at-gateway-startup) can verify host separation and service readiness for its approved logins before it starts. Local coverage uses a simulated second identity. Independent OVHcloud hosts and live workload acceptance are still required.

@@ -8,6 +8,10 @@ For [built-in website connections](docs/desktop-platform-login.md), use `ob-chro
 
 See [dashboard actions](docs/plugin-dashboard-actions.md) for plugin API 1.7.0, [Voice Tools](examples/voice-tools/README.md), tests and rollout. Keep navigation and speech under host control. Recheck the caller, live Chat instance and speech provider before delivery. Return only receipts to the requesting app. Dictation and insert never submit a message. Run the listed suites separately with Bun 1.5.0 and the dashboard actions, Desktop and media browser checks. Ship marketplace readers and reviewer first, then control, dashboard, plugin-kit, CLI, schema and rebuilt desktop seed together. No database migration.
 
+## OpenCode desktop transfer exercise
+
+See [Stage 7x](docs/node-supervision.md#opencode-transfer-exercise). Run the default interrupted SSH handoff and the opt-in real OpenCode variant separately, plus the Stage 7w checks. Keep the local model inside the network-disabled disposable agent. Capture and compare history before sending a follow-up. Do not use a production home, credentials or model. Test and guide changes only. No migration, rollout or image rebuild.
+
 ## Verify chat history across a personal desktop move
 
 See [Stage 7w](docs/node-supervision.md#chat-history-across-a-desktop-move). Capture only a fingerprint of an explicitly approved idle root conversation on the running source. Compare it on the committed replacement alongside the workspace and memory checks. Keep the operator modes explicit, the control database read-only and traffic approval separate. Run the handoff, history, memory, pinned SSH and storage exercises and workspace type checks. Ship the CLI and control sources together. No migration, image or production startup change.
