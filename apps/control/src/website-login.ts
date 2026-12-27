@@ -366,6 +366,8 @@ export async function websiteOwner(
       ["status", []],
       ["open", []],
       ["cancel", []],
+      ["review", ["revision"]],
+      ["back", ["revision"]],
       ["finish", ["revision"]],
       ["retry", ["revision"]],
       ["enterEmail", ["revision"]],

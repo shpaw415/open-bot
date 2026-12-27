@@ -10,6 +10,7 @@ import {
   listPageTargets,
   openSocket,
 } from "./cdp"
+import { checkLanding } from "./desktop-account"
 import {
   type DesktopSite,
   desktopSite,
@@ -1197,6 +1198,18 @@ export class DesktopGuide {
     const inspect = cmd.action === "inspect" || retry
     this.active = true
     try {
+      // A fresh bridge after VNC may only preview the tracked landing page.
+      // Never rediscover fields, select an account or submit another form.
+      if (cmd.action === "review") {
+        const result = await checkLanding(this.site, this.port, this.target)
+        if (!this.current() || this.closed) return changed
+        if (typeof result === "string") return { error: result }
+        return {
+          phase: "account",
+          generation: result.generation,
+          image: result.image,
+        }
+      }
       if (!this.socket) {
         const tab = (await listPageTargets(this.port)).find(
           (t) => t.id === this.target,

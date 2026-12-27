@@ -530,6 +530,12 @@
   color: var(--ob-accent);
   background: color-mix(in srgb, var(--ob-accent) 10%, var(--ob-surface));
 }
+.ob-connect-step {
+  display: block;
+  color: var(--ob-text-2);
+  font-size: 0.78rem;
+  font-weight: 500;
+}
 .ob-connect-address {
   display: block;
   color: var(--ob-text-2);

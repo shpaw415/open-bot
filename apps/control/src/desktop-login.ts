@@ -216,7 +216,7 @@ async function command(
         "-c",
         catalogCheck +
           (action === "open"
-            ? "if [ ! -r /opt/open-bot/nav/desktop-guided.ts ]; then echo updateRequired; exit 0; fi; "
+            ? "if [ ! -r /opt/open-bot/nav/desktop-guided.ts ] || [ ! -r /opt/open-bot/nav/desktop-account.ts ]; then echo updateRequired; exit 0; fi; "
             : "") +
           'if [ ! -r /opt/open-bot/nav/desktop-login.ts ]; then echo updateRequired; exit 0; fi; exec "$@"',
         "sh",
@@ -383,6 +383,7 @@ export async function desktopOwner(
   }
   if (flow.running || flow.guiding) return reply("opening", aiLogin)
   if (action !== "finish" && flow.state === "guiding") return guide(action)
+  if (action === "review" && flow.state === "desktop") return guide(action)
   if (action === "status" || action === "open") {
     if (flow.state === "desktop") return viewer()
     if (action === "status") return reply("ready", aiLogin)
@@ -408,7 +409,7 @@ export async function desktopOwner(
     if (result === "desktop") {
       try {
         flow.steps = new DesktopSteps(
-          startDesktopGuide(q.userId, q.threadId, q.id, site.origin),
+          () => startDesktopGuide(q.userId, q.threadId, q.id, site.origin),
           db,
           q.userId,
           browser,
@@ -457,16 +458,7 @@ export async function desktopOwner(
     void stop(flow)
     return reply("interrupted")
   }
-  if (result !== "completed") {
-    if (!flow.steps.fallback) return guide("recheck")
-    flow.state = "desktop"
-    flow.steps.failedHandback(
-      ["stillSigningIn", "wrongPage", "wrongTab", "tabClosed"].includes(result)
-        ? result
-        : "notReady",
-    )
-    return viewer()
-  }
+  if (result !== "completed") return guide("recheck")
   flow.steps.close()
   flow.steps = undefined
   const resolved = db.answerQuestion(q.id, q.userId, "Chrome")
