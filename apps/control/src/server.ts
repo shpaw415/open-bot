@@ -228,6 +228,9 @@ import { invokeService } from "./plugin-services/broker"
 import { handlePluginInteractions } from "./plugin-interactions"
 import { pluginOriginForCronJob, pluginOwnership } from "./plugin-ownership"
 import {
+  type EmbedFrameSlot,
+  type FrameSurfaceHint,
+  type HostFrameSurface,
   handlePluginActionBadge,
   handlePluginPagesStatus,
   mintPageEmbedTicket,
@@ -237,12 +240,14 @@ import {
   proxyPluginPage,
   proxyPluginPageFrame,
   redeemPluginPageEmbed,
+  resolveDesktopPhase,
   revokeUserPluginPageAccess,
   sameOriginWebSocketAllowed,
   sanitizeAppParams,
   sanitizePluginRest,
   sanitizeTabContextId,
   schedulePluginPageRestart,
+  stripReservedObParams,
   uiBuildId,
   wakeDesktopForPage,
   withFrameQuery,
@@ -4459,9 +4464,54 @@ async function api(
       if (error instanceof HttpError) throw error
       return json({ error: "invalid JSON body" }, 400)
     }
-    if (!body || typeof body !== "object")
+    if (!body || typeof body !== "object" || Array.isArray(body))
       return json({ error: "bad request" }, 400)
+    const rawHostSurface = body.hostSurface
+    const rawFrameSurface = body.frameSurface
+    const rawEmbedSlot = body.embedSlot
+    const hasSurfaceOption =
+      rawHostSurface !== undefined ||
+      rawFrameSurface !== undefined ||
+      rawEmbedSlot !== undefined
+    if (
+      rawHostSurface !== undefined &&
+      rawHostSurface !== "embed" &&
+      rawHostSurface !== "dashboard-modal" &&
+      rawHostSurface !== "declared-modal"
+    ) {
+      return json({ error: "bad hostSurface" }, 400)
+    }
+    if (
+      rawFrameSurface !== undefined &&
+      rawFrameSurface !== "modal" &&
+      rawFrameSurface !== "floating"
+    ) {
+      return json({ error: "bad frameSurface" }, 400)
+    }
+    if (rawHostSurface !== undefined && rawFrameSurface !== undefined) {
+      return json(
+        { error: "hostSurface and frameSurface are mutually exclusive" },
+        400,
+      )
+    }
+    if (
+      rawEmbedSlot !== undefined &&
+      (rawHostSurface !== "embed" ||
+        (rawEmbedSlot !== "home" &&
+          rawEmbedSlot !== "chat" &&
+          rawEmbedSlot !== "chat-inline" &&
+          rawEmbedSlot !== "dock" &&
+          rawEmbedSlot !== "modal-embed"))
+    ) {
+      return json({ error: "bad embedSlot" }, 400)
+    }
     if (deskLifecycle || Object.hasOwn(body, "desktop")) {
+      if (hasSurfaceOption) {
+        return json(
+          { error: "surface options are not valid for desktop frames" },
+          400,
+        )
+      }
       if (
         user.disabled ||
         req.headers.has("authorization") ||
@@ -4474,12 +4524,21 @@ async function api(
         return json({ error: "too many requests" }, 429)
       return handleDeskFrame(url, db, user, sha256(readCookie(req)), body)
     }
+    if (
+      user.disabled ||
+      user.mustChangePassword ||
+      req.headers.has("authorization") ||
+      csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin)
+    ) {
+      return json({ error: "frame unavailable" }, 403)
+    }
     const pluginId = String(body.pluginId ?? "").trim()
     if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(pluginId)) {
       return json({ error: "bad plugin id" }, 400)
     }
-    const rest = sanitizePluginRest(String(body.path ?? "/"))
-    if (!rest) return json({ error: "bad plugin path" }, 400)
+    const rawRest = sanitizePluginRest(String(body.path ?? "/"))
+    if (!rawRest) return json({ error: "bad plugin path" }, 400)
+    const rest = rawHostSurface ? stripReservedObParams(rawRest) : rawRest
     const row = db.installedPlugin(user.id, pluginId)
     const manifest = row?.manifest as
       | { dashboard?: { pages?: unknown } }
@@ -4492,6 +4551,11 @@ async function api(
     if (body.embed !== undefined && typeof body.embed !== "boolean")
       return json({ error: "bad embed flag" }, 400)
     if (body.embed === true) {
+      if (hasSurfaceOption)
+        return json(
+          { error: "surface options are not valid for embed tickets" },
+          400,
+        )
       if (body.passive === true)
         return json({ error: "embed cannot be passive" }, 400)
       let paramsJson: string | null = null
@@ -4535,13 +4599,33 @@ async function api(
         isolated: ticket.isolated,
       })
     }
+    if (!allowPushRate(`pages-frame:mint:${user.id}`, 180, 60_000)) {
+      return json({ error: "too many requests" }, 429)
+    }
+    const hostSurface = rawHostSurface as HostFrameSurface | undefined
+    const frameSurface = rawFrameSurface as FrameSurfaceHint | undefined
+    const embedSlot = rawEmbedSlot as EmbedFrameSlot | undefined
+    const effectivePassive =
+      hostSurface === "embed" ? true : body.passive === true
+    if (hostSurface === "embed") {
+      const phase = await resolveDesktopPhase(user.id)
+      if (phase !== "running") {
+        return json({ error: "desktop_asleep", phase }, 503)
+      }
+    }
     const minted = mintPageFrameToken(
       user.id,
       pluginId,
       rest,
       Date.now(),
       undefined,
-      body.passive === true,
+      effectivePassive,
+      false,
+      undefined,
+      undefined,
+      hostSurface || frameSurface
+        ? { hostSurface, embedSlot, frameSurface }
+        : undefined,
     )
     // The frame URL carries the host-wide language (and, when the shell
     // sends one, the stable per-tab `obtab` context id — #27): the framed
@@ -4557,7 +4641,7 @@ async function api(
     return json({
       frameUrl,
       contextId: minted.contextId,
-      passive: body.passive === true,
+      passive: effectivePassive,
       expiresAt: minted.expiresAt,
       isolated: minted.isolated,
     })

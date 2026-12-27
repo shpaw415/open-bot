@@ -196,6 +196,7 @@ import {
   MicIcon,
   MoreVertIcon,
   NotificationsIcon,
+  DashboardIcon,
   PauseIcon,
   PlayArrowIcon,
   RefreshIcon,
@@ -271,6 +272,8 @@ import { Providers } from "./Providers"
 import { PlacementButtons } from "./dashboard-placements"
 import { SelectedDestination } from "./dashboard-arrival"
 import { PluginActionRow, runTarget } from "./plugin-actions"
+import { usePluginEmbedsOptional } from "./plugin-embed-context"
+import { ChatEmbeddedDrawer } from "./plugin-embeds"
 import { type Command, shellRegistry } from "./plugin-commands"
 import {
   CardActions,
@@ -675,22 +678,32 @@ function PluginCardBlockView({
 
 const PluginSegments = memo(function PluginSegments({
   assistantStreaming,
+  messageId,
   text,
   renderers,
 }: {
   text: string
+  messageId?: string
   assistantStreaming?: boolean
   renderers: Map<string, PluginRenderer>
 }) {
   const segments = splitPluginCards(text)
   if (segments.length === 1 && segments[0]?.kind === "text") {
-    return <ChatMarkdown assistantStreaming={assistantStreaming} text={(segments[0].text ?? "").trim()} />
+    return (
+      <ChatMarkdown
+        assistantStreaming={assistantStreaming}
+        messageId={messageId}
+        segmentIndex={0}
+        text={(segments[0].text ?? "").trim()}
+      />
+    )
   }
   const parts = segments.map((segment, index) => ({
     id:
       segment.kind === "text"
         ? `text-${index}`
         : `card-${segment.block.plugin}-${segment.block.type}-${index}`,
+    index,
     segment,
   }))
   return (
@@ -698,7 +711,13 @@ const PluginSegments = memo(function PluginSegments({
       {parts.map((part) =>
         part.segment.kind === "text" ? (
           part.segment.text.trim() ? (
-            <ChatMarkdown assistantStreaming={assistantStreaming} key={part.id} text={part.segment.text.trim()} />
+            <ChatMarkdown
+              assistantStreaming={assistantStreaming}
+              messageId={messageId}
+              segmentIndex={part.index}
+              key={part.id}
+              text={part.segment.text.trim()}
+            />
           ) : null
         ) : (
           <PluginCardBlockView
@@ -1083,6 +1102,7 @@ const MessageBubble = memo(function MessageBubble({
           </> : message.text.trim() ? (
             <PluginSegments
               assistantStreaming={role === "assistant" && !message.rendererExcluded ? streaming : undefined}
+              messageId={message.lastMessageId}
               text={visit ? message.text.trim().slice(0, -visit[0].length) : message.text}
               renderers={renderers}
             />
@@ -4660,6 +4680,12 @@ export function Workspace({
       .catch(() => setReportList([]))
   }, [])
   const { plugins: installedPlugins } = usePlugins()
+  const embeds = usePluginEmbedsOptional()
+  const [chatEmbedsOpen, setChatEmbedsOpen] = useState(false)
+  const installedPluginTabs = useMemo(
+    () => pluginTabs(installedPlugins),
+    [installedPlugins],
+  )
   // Plugins' chat actions (dashboard.actions): each opens a page of its own
   // in the split beside the conversation.
   const {
@@ -4667,8 +4693,8 @@ export function Workspace({
     menu: threadCommands,
     commands: shellCommands,
   } = useMemo(
-    () => shellRegistry(installedPlugins, pluginTabs(installedPlugins)),
-    [installedPlugins],
+    () => shellRegistry(installedPlugins, installedPluginTabs),
+    [installedPlugins, installedPluginTabs],
   )
   // What a plugin page opened beside this chat is told about the open
   // conversation: its title, persona, folder, active team project (own
@@ -8943,6 +8969,39 @@ export function Workspace({
                 </IconButton>
               </Tip>
             )}
+            {tab === "chat" && embeds && installedPluginTabs.length > 0 && (() => {
+              const pinnedCount = embeds.layout.entries.filter(
+                (e) =>
+                  e.slot === "chat" &&
+                  (!e.threadId || (sessionId && e.threadId === sessionId)) &&
+                  installedPluginTabs.some((t) => t.key === e.tabKey),
+              ).length
+              return (
+                <Tip
+                  title={
+                    fr
+                      ? "Tableaux de bord intégrés au chat"
+                      : "Embedded chat dashboards"
+                  }
+                >
+                  <Button
+                    size="small"
+                    variant={chatEmbedsOpen ? "contained" : "outlined"}
+                    data-ob-ui-protected="true"
+                    aria-expanded={chatEmbedsOpen}
+                    aria-label={
+                      fr
+                        ? "Tableaux de bord intégrés au chat"
+                        : "Embedded chat dashboards"
+                    }
+                    onClick={() => setChatEmbedsOpen((o) => !o)}
+                  >
+                    <DashboardIcon width={15} height={15} />
+                    {pinnedCount > 0 ? ` ${pinnedCount}` : ""}
+                  </Button>
+                </Tip>
+              )
+            })()}
             {tab === "chat" && <DashboardButtons slot="chat.header.actions" chat={dashboardChat} />}
             {tab === "chat" && onOpenPluginPanel && <PlacementButtons slot="chat.header.actions"
               plugins={installedPlugins} commands={shellCommands} fr={fr} ordinaryOnly
@@ -9028,6 +9087,15 @@ export function Workspace({
               gap: mobile ? 0.5 : 1,
             }}
           >
+            {tab === "chat" && (
+              <ChatEmbeddedDrawer
+                account={me.id}
+                tabs={installedPluginTabs}
+                threadId={sessionId}
+                open={chatEmbedsOpen}
+                onClose={() => setChatEmbedsOpen(false)}
+              />
+            )}
             {running && threadsOverlay && !mobile ? (
               <Stack
                 direction="row"

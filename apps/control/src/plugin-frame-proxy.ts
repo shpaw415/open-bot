@@ -210,6 +210,7 @@ export function stripFrameRequestHeaders(
   out.delete("authorization")
   out.delete("x-open-bot-middleware")
   out.delete("x-open-bot-webhook-secret")
+  out.delete("x-open-bot-passive")
   out.set("x-open-bot-page-token", token)
   if (ownerToken) out.set("x-open-bot-owner-token", ownerToken)
   else out.delete("x-open-bot-owner-token")

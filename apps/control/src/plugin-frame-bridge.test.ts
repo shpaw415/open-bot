@@ -491,7 +491,7 @@ describe("the plugin frame bridge (window.openbot)", () => {
 
   test("info waits for the shell; supports tracks exact names and boot database", async () => {
     const { api, answer } = run("?lang=en", false)
-    expect(api.apiVersion).toBe("1.8.0")
+    expect(api.apiVersion).toBe("1.9.0")
     for (const name of ["system.info", "theme.onChange", "lifecycle.on", "window.state"]) {
       expect(api.supports(name)).toBe(true)
     }
@@ -2398,4 +2398,263 @@ test("openbot.accounts negotiates accounts.list and accounts.requestSwitch in Cl
   } finally {
     deskPort.close()
   }
+})
+
+test("hostSurface sets context.surface/embedSlot, suppresses thread query & tours, validates apps.open modal, and relays Escape only on dashboard-modal", async () => {
+  const { runInNewContext } = await import("node:vm")
+  function bootWith(
+    search: string,
+    opts: Parameters<typeof pluginFrameBridge>[0],
+    slotNodes: Array<{
+      attrs: Record<string, string>
+      style: { height: string; writes: number }
+      dataset: Record<string, string>
+      rect: { top: number; left: number; width: number; height: number; bottom: number }
+    }> = [],
+  ) {
+    const html = pluginFrameBridge(opts)
+    const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(
+      (m) => m[1] ?? "",
+    )
+    const posted: Record<string, unknown>[] = []
+    const listeners = new Map<string, ((e: unknown) => void)[]>()
+    const rafQueue: Array<() => void> = []
+    const domNodes = slotNodes.map((n) => {
+      const styleObj = {
+        get height() {
+          return n.style.height
+        },
+        set height(v: string) {
+          n.style.writes += 1
+          n.style.height = v
+        },
+      }
+      return {
+        style: styleObj,
+        dataset: n.dataset,
+        getAttribute: (k: string) => (k in n.attrs ? n.attrs[k]! : null),
+        setAttribute: (k: string, v: string) => {
+          n.attrs[k] = v
+        },
+        getBoundingClientRect: () => n.rect,
+      }
+    })
+    const docEl = { style: {}, dataset: {} as Record<string, string> }
+    const win: Record<string, unknown> = {
+      location: { search, pathname: "/api/pages/_frame/tok/view" },
+      parent: {
+        postMessage(msg: Record<string, unknown>) {
+          posted.push(msg)
+        },
+      },
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const list = listeners.get(type) ?? []
+        list.push(fn)
+        listeners.set(type, list)
+      },
+      removeEventListener(type: string, fn: (e: unknown) => void) {
+        listeners.set(
+          type,
+          (listeners.get(type) ?? []).filter((x) => x !== fn),
+        )
+      },
+      requestAnimationFrame(fn: () => void) {
+        rafQueue.push(fn)
+        return rafQueue.length
+      },
+      scrollTo() {},
+      scrollY: 0,
+      scrollX: 0,
+      document: {
+        readyState: "complete",
+        visibilityState: "visible",
+        hidden: false,
+        documentElement: docEl,
+        head: { appendChild() {} },
+        body: { children: domNodes },
+        getElementById: () => null,
+        createElement: () => ({ id: "", textContent: "" }),
+        querySelectorAll: (sel: string) =>
+          sel === "open-bot-dashboard" ? domNodes : [],
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      URLSearchParams,
+      Object,
+      Array,
+      Set,
+      Map,
+      WeakSet,
+      Promise,
+      Error,
+      Number,
+      String,
+      Boolean,
+      JSON,
+      Math,
+      Date,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      fetch: async () => new Response("ok"),
+      Headers,
+      Request,
+      Response,
+      MessageChannel,
+      XMLHttpRequest: function XMLHttpRequest() {},
+    }
+    win.window = win
+    win.self = win
+    for (const code of scripts) runInNewContext(code, win)
+    const dispatch = (type: string, ev: unknown) => {
+      for (const fn of listeners.get(type) ?? []) fn(ev)
+    }
+    const flushRaf = () => {
+      while (rafQueue.length) {
+        const fn = rafQueue.shift()!
+        fn()
+      }
+    }
+    return { api: win.openbot as OpenBot, posted, dispatch, flushRaf, docEl, parent: win.parent }
+  }
+
+  // 1. embed surface strips query obthread, exposes surface/embedSlot, drops tours/window/onInput, and survives ob-context
+  const embed = bootWith("?obplugin=demo&obthread=ses_secret&obaction=run", {
+    db: true,
+    hostSurface: "embed",
+    embedSlot: "home",
+  })
+  expect(embed.api.context.thread).toBeNull()
+  expect(embed.api.context.action.id).toBeNull()
+  expect(embed.api.context.surface).toBe("embed")
+  expect(embed.api.context.embedSlot).toBe("home")
+  expect(embed.api.supports("tours.offer")).toBe(false)
+  expect(embed.api.supports("window.state")).toBe(false)
+  expect(embed.api.supports("onInput")).toBe(false)
+  expect(embed.api.supports("db.get")).toBe(true)
+  embed.dispatch("message", {
+    source: embed.parent,
+    data: {
+      source: "open-bot-shell",
+      type: "ob-context",
+      context: { plugin: { id: "demo" }, action: { id: "spoof" }, thread: { id: "ses_spoof", title: "", persona: null } },
+    },
+  })
+  expect(embed.api.context.thread).toBeNull()
+  expect(embed.api.context.action.id).toBeNull()
+  expect(embed.api.context.surface).toBe("embed")
+  expect(embed.api.context.embedSlot).toBe("home")
+  // Escape does NOT relay on embed surface
+  const beforeEsc = embed.posted.length
+  embed.dispatch("keydown", { isTrusted: true, defaultPrevented: false, isComposing: false, key: "Escape" })
+  expect(embed.posted.length).toBe(beforeEsc)
+
+  // 2. dashboard-modal relays trusted unhandled Escape, ignores untrusted/prevented Escape
+  const modal = bootWith("?obplugin=demo", {
+    db: false,
+    hostSurface: "dashboard-modal",
+  })
+  expect(modal.api.context.surface).toBe("modal")
+  expect(modal.api.context.embedSlot).toBeUndefined()
+  modal.dispatch("keydown", { isTrusted: false, defaultPrevented: false, isComposing: false, key: "Escape" })
+  modal.dispatch("keydown", { isTrusted: true, defaultPrevented: true, isComposing: false, key: "Escape" })
+  expect(modal.posted.some((m) => m.type === "ob-modal-escape")).toBe(false)
+  modal.dispatch("keydown", { isTrusted: true, defaultPrevented: false, isComposing: false, key: "Escape" })
+  expect(modal.posted.some((m) => m.type === "ob-modal-escape")).toBe(true)
+
+  // 3. apps.open validates target: "modal" and modalSize (rejecting fullscreen & mismatched width/modalSize)
+  const normal = run("?lang=en", false)
+  normal.answer({
+    source: "open-bot-shell",
+    type: "ob-capabilities",
+    capabilities: ["apps", "apps.open", "apps.open.modal"],
+  })
+  expect(normal.api.supports("apps.open.modal")).toBe(true)
+  await expect(
+    normal.api.apps.open({ app: "notes:main", target: "modal", modalSize: "fullscreen" as never }),
+  ).rejects.toMatchObject({ code: "invalid_request" })
+  await expect(
+    normal.api.apps.open({ app: "notes:main", target: "modal", width: 0.5 }),
+  ).rejects.toMatchObject({ code: "invalid_request" })
+  await expect(
+    normal.api.apps.open({ app: "notes:main", target: "split", modalSize: "large" }),
+  ).rejects.toMatchObject({ code: "invalid_request" })
+  const openPromise = normal.api.apps.open({
+    app: "notes:main",
+    target: "modal",
+    modalSize: "medium",
+  })
+  const req = normal.posted.at(-1) as Record<string, unknown>
+  expect(req).toMatchObject({
+    type: "apps-open",
+    app: "notes:main",
+    placement: "modal",
+    modalSize: "medium",
+  })
+  normal.answer({
+    source: "open-bot-shell",
+    id: req.id,
+    ok: true,
+    value: { status: "opened", app: "notes:main", pluginId: "notes", tabId: "main", title: "Notes", path: "/", params: null },
+  })
+  expect(await openPromise).toMatchObject({ status: "opened", app: "notes:main" })
+
+  // 4. modal-embed slot relays Escape with frame prefix, exposes embedSlot: "modal-embed", and never observes nested slots
+  const nestedSlotNode = {
+    attrs: { plugin: "demo", tab: "a", height: "medium" },
+    style: { height: "", writes: 0 },
+    dataset: {} as Record<string, string>,
+    rect: { top: 0, left: 0, width: 320, height: 360, bottom: 360 },
+  }
+  const modalEmbed = bootWith(
+    "?obplugin=demo",
+    { db: false, hostSurface: "embed", embedSlot: "modal-embed" },
+    [nestedSlotNode],
+  )
+  modalEmbed.flushRaf()
+  expect(modalEmbed.api.context.surface).toBe("embed")
+  expect(modalEmbed.api.context.embedSlot).toBe("modal-embed")
+  expect(modalEmbed.posted.some((m) => m.type === "ob-dashboard-slots")).toBe(false)
+  expect(nestedSlotNode.style.writes).toBe(0)
+  modalEmbed.dispatch("keydown", { isTrusted: true, defaultPrevented: false, isComposing: false, key: "Escape" })
+  expect(modalEmbed.posted.some((m) => m.type === "ob-modal-escape" && m.frame === "tok")).toBe(true)
+
+  // 5. frameSurface: "modal" relays Escape with frame prefix and runs observer without style-mutation spin loop
+  const slotNode = {
+    attrs: { id: "s1", plugin: "demo", tab: "board", height: "medium" } as Record<string, string>,
+    style: { height: "", writes: 0 },
+    dataset: {} as Record<string, string>,
+    rect: { top: 20, left: 0, width: 360, height: 360, bottom: 380 },
+  }
+  const pathModal = bootWith("?obplugin=demo", { db: false, frameSurface: "modal" }, [slotNode])
+  pathModal.flushRaf()
+  expect(pathModal.docEl.dataset.obSlots).toBe("1")
+  expect(slotNode.attrs["aria-hidden"]).toBe("true")
+  expect(slotNode.style.height).toBe("360px")
+  expect(slotNode.style.writes).toBe(1)
+  const slotMsg = pathModal.posted.find((m) => m.type === "ob-dashboard-slots")
+  expect(slotMsg).toMatchObject({ type: "ob-dashboard-slots", frame: "tok", contentHeight: 380 })
+  // Second resize pass does NOT re-write el.style.height (prevents infinite MutationObserver spin)
+  pathModal.dispatch("resize", {})
+  pathModal.flushRaf()
+  expect(slotNode.style.writes).toBe(1)
+  // Mutating height attribute to invalid value ("auto") cleans up previously synced inline height
+  slotNode.attrs.height = "auto"
+  pathModal.dispatch("resize", {})
+  pathModal.flushRaf()
+  expect(slotNode.style.height).toBe("")
+  expect(slotNode.dataset.obSyncedHeight).toBeUndefined()
+  // Re-setting height then removing it also cleans up
+  slotNode.attrs.height = "compact"
+  pathModal.dispatch("resize", {})
+  pathModal.flushRaf()
+  expect(slotNode.style.height).toBe("240px")
+  delete slotNode.attrs.height
+  pathModal.dispatch("resize", {})
+  pathModal.flushRaf()
+  expect(slotNode.style.height).toBe("")
+  expect(slotNode.dataset.obSyncedHeight).toBeUndefined()
+  pathModal.dispatch("keydown", { isTrusted: true, defaultPrevented: false, isComposing: false, key: "Escape" })
+  expect(pathModal.posted.some((m) => m.type === "ob-modal-escape" && m.frame === "tok")).toBe(true)
 })

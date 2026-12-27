@@ -38,6 +38,13 @@ import { sha256 } from "./passwords"
 import { editAppearance, installedAppearance } from "./plugin-appearance"
 import { fetchPluginArtifact } from "./plugin-artifact"
 import {
+  allowEmbedLayoutWrite,
+  EMBED_LAYOUT_MAX_BYTES,
+  embedLayoutSettingKey,
+  parseStoredEmbedLayout,
+  validateEmbedLayout,
+} from "./plugin-embed-layout"
+import {
   pluginUsesServerFramework,
   runPluginCompatTest,
   schedulePluginCompatSweep,
@@ -1968,6 +1975,101 @@ export function handlePlugins(
         if (error) return json({ error }, 400)
         db.setDashboardLayout(user.id, layout)
         return json({ ok: true })
+      })
+      .catch((err) => {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      })
+  }
+
+  // Account-scoped embedded plugin dashboard layout (Home board, Chat pins, Global Dock).
+  if (path === "/api/plugins/embed-layout") {
+    if (req.method !== "GET" && req.method !== "PUT") {
+      return json({ error: "Method not allowed" }, 405)
+    }
+    if (
+      agent ||
+      req.headers.has("authorization") ||
+      !req.headers.has("cookie") ||
+      user.disabled ||
+      user.mustChangePassword
+    ) {
+      return json(
+        {
+          error:
+            "Only the signed-in dashboard owner can manage embedded layouts",
+          code: "human_only",
+        },
+        403,
+      )
+    }
+    const settingKey = embedLayoutSettingKey(user.id)
+    if (req.method === "GET") {
+      const stored = parseStoredEmbedLayout(db.getSetting(settingKey))
+      return Response.json(stored, {
+        headers: { "cache-control": "private, no-store" },
+      })
+    }
+    const csrf = csrfErrorForCookieMutation(
+      req,
+      url,
+      expectedDashboardOrigin(req, url, db),
+    )
+    if (csrf) return json({ error: csrf, code: "csrf_rejected" }, 403)
+    if (!allowEmbedLayoutWrite(user.id)) {
+      return json(
+        { error: "Too many layout updates", code: "rate_limited" },
+        429,
+      )
+    }
+    return readBoundedJson(req, EMBED_LAYOUT_MAX_BYTES + 2048)
+      .then((body: Record<string, unknown>) => {
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          return json({ error: "invalid json" }, 400)
+        }
+        const expectedRevision = body.revision
+        if (
+          expectedRevision !== undefined &&
+          (typeof expectedRevision !== "number" ||
+            !Number.isSafeInteger(expectedRevision) ||
+            expectedRevision < 0)
+        ) {
+          return json(
+            { error: "revision must be a non-negative integer" },
+            400,
+          )
+        }
+        const checked = validateEmbedLayout(body.layout)
+        if (!checked.ok) return json({ error: checked.error }, 400)
+        const outcome = db.atomic(() => {
+          const current = parseStoredEmbedLayout(db.getSetting(settingKey))
+          if (
+            expectedRevision !== undefined &&
+            expectedRevision !== current.revision
+          ) {
+            return { conflict: true as const, current }
+          }
+          const nextRevision = current.revision + 1
+          const next = { layout: checked.layout, revision: nextRevision }
+          db.setSetting(settingKey, JSON.stringify(next))
+          return { conflict: false as const, next }
+        })
+        if (outcome.conflict) {
+          return json(
+            {
+              error: "Embed layout changed in another tab",
+              code: "conflict",
+              layout: outcome.current.layout,
+              revision: outcome.current.revision,
+            },
+            409,
+          )
+        }
+        hub.emit(user.id, {
+          type: "plugin-embed-layout.changed",
+          properties: { revision: outcome.next.revision },
+        })
+        return json(outcome.next)
       })
       .catch((err) => {
         if (err instanceof HttpError) throw err

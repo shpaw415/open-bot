@@ -1,3 +1,4 @@
+import Button from "@shpaw415/mui-lite/Button"
 import {
   createContext,
   useContext,
@@ -8,24 +9,118 @@ import {
   type ReactNode,
 } from "react"
 import type { ChatRenderer } from "../../../packages/plugin-kit/src/manifest"
+import { pluginPathOk } from "../../../packages/plugin-kit/src/shell"
 import { api } from "./api"
 import { connectRenderer, type RendererBundle } from "./chat-renderer-frame"
 import { MarkdownCodeBlock, nodeText, type MarkdownPreProps } from "./code-copy"
+import { AppTileIcon } from "./icons"
 import { useNearViewport } from "./MediaDownload"
 import { subscribeEventSocket } from "./hooks"
+import {
+  type EmbedCardHeight,
+  usePluginEmbedsOptional,
+} from "./plugin-embed-context"
+import { EmbeddedPluginCard } from "./plugin-embeds"
+import { ResourcePane } from "./plugin-resources"
+import { type PluginTab, pluginTabs } from "./plugin-tabs"
 import { FrameTheme } from "./plugin-theme"
 import { usePluginsOptional } from "./plugin-ui"
+
+const INLINE_DASHBOARD_MAX_CHARS = 2048
+const INLINE_DASHBOARD_CAP = 3
+const INLINE_PLUGIN_RE = /^[a-z0-9][a-z0-9-]{1,62}$/
+const INLINE_TAB_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+const INLINE_RESERVED_PARAMS = new Set([
+  "lang",
+  "obplugin",
+  "obtab",
+  "obaction",
+  "obthread",
+  "obtitle",
+  "obpersona",
+  "obtheme",
+  "obshare",
+  "obparams",
+  "obembed",
+  "obfolder",
+  "obfolderid",
+  "obproject",
+  "obprojectid",
+  "obprojectname",
+  "obprojectslug",
+  "obprojectinherited",
+  "obsurface",
+  "obslot",
+  "obtoken",
+  "tabcontextid",
+])
+
+function hasReservedInlineParams(path: string): boolean {
+  const q = path.indexOf("?")
+  if (q === -1) return false
+  const params = new URLSearchParams(path.slice(q + 1).split("#", 1)[0] ?? "")
+  for (const key of params.keys()) {
+    if (INLINE_RESERVED_PARAMS.has(key.toLowerCase())) return true
+  }
+  return false
+}
+
+type InlineDashboardSpec = {
+  plugin: string
+  tab: string
+  path?: string
+  height: EmbedCardHeight
+}
+
+function parseInlineDashboardSpec(raw: string): InlineDashboardSpec | null {
+  if (raw.length > INLINE_DASHBOARD_MAX_CHARS) return null
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null
+    }
+    const obj = parsed as Record<string, unknown>
+    const plugin = typeof obj.plugin === "string" ? obj.plugin.trim() : ""
+    const tab = typeof obj.tab === "string" ? obj.tab.trim() : ""
+    if (!INLINE_PLUGIN_RE.test(plugin) || !INLINE_TAB_RE.test(tab)) return null
+    let path: string | undefined
+    if (obj.path !== undefined) {
+      if (typeof obj.path !== "string") return null
+      const trimmed = obj.path.trim()
+      if (!pluginPathOk(trimmed) || trimmed.includes("#") || hasReservedInlineParams(trimmed)) {
+        return null
+      }
+      path = trimmed
+    }
+    const height: EmbedCardHeight =
+      obj.height === "compact" || obj.height === "tall" ? obj.height : "medium"
+    return { plugin, tab, path, height }
+  } catch {
+    return null
+  }
+}
+
+type InlineMount = { blockKey: string; tabKey: string }
 
 type Choice = { key: string; plugin: string; url: string; spec: ChatRenderer }
 type Grant = { key: string; bundle?: RendererBundle; error?: boolean }
 type Registry = {
+  account: string
+  tabs: PluginTab[]
   choices: Map<string, Choice[]>
   grants: Map<string, Grant>
   choose(language: string, choice?: Choice): void
+  inlineActive: ReadonlySet<string>
+  openInline(blockKey: string, tabKey: string): void
+  closeInline(blockKey: string): void
   fr: boolean
 }
 const RegistryContext = createContext<Registry | null>(null)
 export const AssistantStreaming = createContext(false)
+export const MarkdownBlockContext = createContext<{
+  messageId: string
+  segmentIndex: number
+}>({ messageId: "", segmentIndex: 0 })
 
 export function ChatRenderers({
   thread,
@@ -38,9 +133,16 @@ export function ChatRenderers({
 }) {
   const store = usePluginsOptional()
   const [grants, setGrants] = useState(new Map<string, Grant>())
+  const [inlineMounts, setInlineMounts] = useState<InlineMount[]>([])
+  useLayoutEffect(() => {
+    setInlineMounts((prev) => (prev.length ? [] : prev))
+  }, [thread])
   useLayoutEffect(() => {
     // A disable or replacement can be missed while the socket is down.
-    const clear = () => setGrants((prev) => (prev.size ? new Map() : prev))
+    const clear = () => {
+      setGrants((prev) => (prev.size ? new Map() : prev))
+      setInlineMounts((prev) => (prev.length ? [] : prev))
+    }
     const unsubscribe = subscribeEventSocket({ onClose: clear })
     window.addEventListener("pagehide", clear)
     return () => {
@@ -48,6 +150,21 @@ export function ChatRenderers({
       window.removeEventListener("pagehide", clear)
     }
   }, [])
+  const liveTabs = useMemo(
+    () =>
+      store?.status === "ready" && !store.error
+        ? pluginTabs(store.plugins)
+        : [],
+    [store?.status, store?.error, store?.plugins],
+  )
+  useLayoutEffect(() => {
+    setInlineMounts((prev) => {
+      if (!prev.length) return prev
+      const validKeys = new Set(liveTabs.map((t) => t.key))
+      const kept = prev.filter((item) => validKeys.has(item.tabKey))
+      return kept.length === prev.length ? prev : kept
+    })
+  }, [liveTabs])
   const choices = useMemo(() => {
     const result = new Map<string, Choice[]>()
     if (
@@ -89,11 +206,29 @@ export function ChatRenderers({
       return kept.size === previous.size ? previous : kept
     })
   }, [choices])
+  const inlineActive = useMemo(
+    () => new Set(inlineMounts.map((m) => m.blockKey)),
+    [inlineMounts],
+  )
   const registry = useMemo<Registry>(
     () => ({
+      account: store?.identityKey ?? "",
+      tabs: liveTabs,
       choices,
       grants,
       fr,
+      inlineActive,
+      openInline(blockKey, tabKey) {
+        setInlineMounts((prev) => {
+          if (prev.some((m) => m.blockKey === blockKey)) return prev
+          const next = [...prev, { blockKey, tabKey }]
+          while (next.length > INLINE_DASHBOARD_CAP) next.shift()
+          return next
+        })
+      },
+      closeInline(blockKey) {
+        setInlineMounts((prev) => prev.filter((m) => m.blockKey !== blockKey))
+      },
       choose(language, choice) {
         if (!choice) {
           setGrants((prev) => {
@@ -126,7 +261,7 @@ export function ChatRenderers({
           .catch(() => finish({ ...grant, error: true }))
       },
     }),
-    [choices, grants, fr],
+    [store?.identityKey, liveTabs, choices, grants, fr, inlineActive],
   )
   return (
     <RegistryContext.Provider value={registry}>
@@ -135,18 +270,151 @@ export function ChatRenderers({
   )
 }
 
+function ChatInlineDashboardCard({
+  spec,
+  blockKey,
+  registry,
+}: {
+  spec: InlineDashboardSpec
+  blockKey: string
+  registry: Registry
+}) {
+  const streaming = useContext(AssistantStreaming)
+  const embeds = usePluginEmbedsOptional()
+  const fromPane = useContext(ResourcePane)
+  const { fr } = registry
+  const tabKey = `${spec.plugin}:${spec.tab}`
+  const liveTab = registry.tabs.find((t) => t.key === tabKey)
+  const safePath = liveTab?.kind === "app" ? spec.path : undefined
+  const mounted = Boolean(liveTab && registry.inlineActive.has(blockKey))
+
+  if (!liveTab) {
+    return (
+      <div className="ob-chat-inline-card" data-ob-ui-protected="true">
+        <div className="ob-chat-inline-head">
+          <div className="ob-chat-inline-info">
+            <strong>{tabKey}</strong>
+            <small style={{ color: "var(--ob-muted)" }}>
+              {fr
+                ? "Extension non installée ou désactivée"
+                : "Plugin not installed or disabled"}
+            </small>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (mounted) {
+    return (
+      <div style={{ margin: "8px 0" }}>
+        <EmbeddedPluginCard
+          tab={liveTab}
+          account={registry.account}
+          slot="chat-inline"
+          entryId={blockKey}
+          pathOverride={safePath}
+          size="full"
+          height={spec.height}
+          onOpenModal={
+            embeds?.openModal
+              ? () => embeds.openModal({ tabKey: liveTab.key, path: safePath })
+              : undefined
+          }
+          onOpenSplit={
+            embeds?.openInSplit
+              ? () => embeds.openInSplit(liveTab.key, safePath, fromPane)
+              : undefined
+          }
+          onOpenFull={
+            embeds?.openFullApp
+              ? () => embeds.openFullApp(liveTab.key, safePath)
+              : undefined
+          }
+          onRemove={() => registry.closeInline(blockKey)}
+          fr={fr}
+        />
+      </div>
+    )
+  }
+
+  return (
+    <div className="ob-chat-inline-card" data-ob-ui-protected="true">
+      <div className="ob-chat-inline-head">
+        <div className="ob-chat-inline-info">
+          <AppTileIcon icon={liveTab.icon} name={liveTab.title} size={20} />
+          <div className="ob-embed-card-titles">
+            <strong>{liveTab.title}</strong>
+            <small>
+              {liveTab.pluginName || liveTab.pluginId} · {liveTab.pluginId}
+            </small>
+          </div>
+        </div>
+        <div className="ob-chat-inline-actions">
+          <Button
+            size="small"
+            variant="contained"
+            disabled={streaming}
+            onClick={(e) => {
+              if (!e.isTrusted || streaming) return
+              registry.openInline(blockKey, liveTab.key)
+            }}
+          >
+            {fr ? "Charger ici" : "Load inline"}
+          </Button>
+          {embeds?.openModal && (
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={streaming}
+              onClick={(e) => {
+                if (!e.isTrusted || streaming) return
+                embeds.openModal({ tabKey: liveTab.key, path: safePath })
+              }}
+            >
+              {fr ? "Ouvrir en modale" : "Open in modal"}
+            </Button>
+          )}
+        </div>
+      </div>
+      {safePath && <code className="ob-chat-inline-path">{safePath}</code>}
+    </div>
+  )
+}
+
 export function AssistantCodeBlock(props: MarkdownPreProps) {
   const registry = useContext(RegistryContext)
+  const blockMeta = useContext(MarkdownBlockContext)
   const classes = (
-    props.node as { children?: { properties?: { className?: string[] } }[] }
+    props.node as {
+      position?: { start?: { offset?: number } }
+      children?: { properties?: { className?: string[] } }[]
+    }
   )?.children?.[0]?.properties?.className
   const language = classes
     ?.find((c) => c.startsWith("language-"))
     ?.slice(9)
     .toLowerCase()
-  const choices = language && registry?.choices.get(language)
   const original = <MarkdownCodeBlock {...props} />
-  if (!language || !registry || !choices) return original
+  if (!language || !registry) return original
+  if (language === "plugin-dashboard") {
+    const raw = nodeText(props.node).replace(/\n$/, "")
+    const spec = parseInlineDashboardSpec(raw)
+    if (!spec) return original
+    const offset =
+      (props.node as { position?: { start?: { offset?: number } } })?.position
+        ?.start?.offset ?? 0
+    const blockKey = `${blockMeta.messageId}:${blockMeta.segmentIndex}:${offset}:${spec.plugin}:${spec.tab}`
+    return (
+      <ChatInlineDashboardCard
+        spec={spec}
+        blockKey={blockKey}
+        registry={registry}
+      />
+    )
+  }
+  const choices = registry.choices.get(language)
+  if (!choices) return original
   const source = nodeText(props.node).replace(/\n$/, "")
   if (source.length > 65536) return original
   const { grants, choose, fr } = registry

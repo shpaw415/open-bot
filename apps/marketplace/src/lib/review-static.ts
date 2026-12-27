@@ -724,8 +724,21 @@ export function assessPluginRisk(
   if (manifest.dashboard?.pages?.entry || manifest.dashboard?.pages?.ui)
     highRiskReasons.push("dashboard page server/ui")
   if (manifest.dashboard?.database) highRiskReasons.push("dashboard.database")
-  if (manifest.dashboard?.modals?.length)
+  if (manifest.dashboard?.modals?.length) {
     highRiskReasons.push("dashboard.modals")
+    const iframeTabIds = new Set(
+      (manifest.dashboard.tabs ?? [])
+        .filter((t) => t.kind === "iframe")
+        .map((t) => t.id),
+    )
+    if (
+      manifest.dashboard.modals.some(
+        (m) => "tab" in m && typeof m.tab === "string" && iframeTabIds.has(m.tab),
+      )
+    ) {
+      highRiskReasons.push("dashboard.modals(iframe)")
+    }
+  }
   if (manifest.dashboard?.floating?.length)
     highRiskReasons.push("dashboard.floating")
   if (manifest.dashboard?.fileHandlers?.length)
@@ -817,6 +830,7 @@ export function assessPluginRisk(
   const hasAlwaysMediumSurface =
     Boolean(manifest.chat?.renderers.length) ||
     Boolean(manifest.dashboard?.pages?.public) ||
+    highRiskReasons.includes("dashboard.modals(iframe)") ||
     Boolean(manifest.setup?.commands?.length) ||
     Boolean(manifest.setup?.uninstall?.length) ||
     hasPermissionValue("messages") ||

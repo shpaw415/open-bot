@@ -3,6 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { AppHeader } from "./AppHeader"
 import type { Me } from "./api"
 import { clearNotices, pushNotice } from "./notices"
+import {
+  PluginEmbedsContext,
+  type PluginEmbedsContextValue,
+} from "./plugin-embed-context"
 
 const baseUser: Me = {
   id: "u1",
@@ -128,5 +132,70 @@ describe("AppHeader — render", () => {
       <AppHeader {...baseProps} themeMode="light" />,
     )
     expect(html).toContain('aria-label="Passer en mode sombre"')
+  })
+
+  test("dock toggle renders in .ob-header-left when not hidden and preserves .ob-header-right order", () => {
+    const embedsCtx: PluginEmbedsContextValue = {
+      account: "u1",
+      protectedForModal: false,
+      layout: { v: 1, dockEdge: "bottom", dockSize: "medium", entries: [] },
+      revision: 0,
+      loading: false,
+      desktopPhase: "stopped",
+      waking: false,
+      wakeDesktop: async () => true,
+      dockOpen: true,
+      setDockOpen: () => {},
+      toggleDock: () => {},
+      modal: null,
+      openModal: () => true,
+      closeModal: () => {},
+      lastDismissedAt: () => 0,
+      pin: async () => true,
+      unpin: async () => true,
+      move: async () => true,
+      updateEntry: async () => true,
+      setDockEdge: async () => true,
+      setDockSize: async () => true,
+      openPicker: () => {},
+      openFullApp: () => true,
+      openInSplit: () => true,
+      onDesk: false,
+      fr: true,
+    }
+    const html = renderToStaticMarkup(
+      <PluginEmbedsContext.Provider value={embedsCtx}>
+        <AppHeader {...baseProps} allowDock={true} />
+      </PluginEmbedsContext.Provider>,
+    )
+    const headerLeft = indexOf(html, "ob-header-left")
+    const dockBtn = indexOf(
+      html,
+      'aria-label="Fermer le panneau des tableaux de bord"',
+    )
+    const headerRight = indexOf(html, "ob-header-right")
+    expect(headerLeft).toBeLessThan(dockBtn)
+    expect(dockBtn).toBeLessThan(headerRight)
+    expect(html).toContain('aria-pressed="true"')
+
+    // Right-side order unchanged: Profile · Theme · Notifications · Search
+    const profile = indexOf(html, 'aria-label="Compte — casey@example.com"')
+    const theme = indexOf(html, 'aria-label="Passer en mode clair"')
+    const notifications = indexOf(html, 'aria-label="Notifications"')
+    const search = indexOf(
+      html,
+      'aria-label="Rechercher des destinations, applications, conversations et projets"',
+    )
+    expect(profile).toBeLessThan(theme)
+    expect(theme).toBeLessThan(notifications)
+    expect(notifications).toBeLessThan(search)
+
+    // Protected route hides dock toggle
+    const hidden = renderToStaticMarkup(
+      <PluginEmbedsContext.Provider value={embedsCtx}>
+        <AppHeader {...baseProps} allowDock={false} />
+      </PluginEmbedsContext.Provider>,
+    )
+    expect(hidden).not.toContain("panneau des tableaux de bord")
   })
 })

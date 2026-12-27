@@ -15,6 +15,7 @@
   border-bottom: 1px solid var(--ob-border);
   max-height: 35dvh;
   overflow: auto;
+  flex-shrink: 0;
 }
 .ob-agent-dialog h2 {
   font-size: 1.25rem;
@@ -31,11 +32,18 @@
 .ob-dialog-content {
   display: grid;
   gap: 16px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
   min-height: 0;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   flex: 1 1 auto;
+}
+@media (max-width: 600px) {
+  .ob-dialog-content {
+    padding: 12px;
+  }
 }
 .ob-dialog-content label,
 .ob-dialog-content legend {
@@ -73,10 +81,14 @@
   height: 18px;
 }
 .ob-dialog-content iframe {
+  display: block;
   width: 100%;
   border: none;
-  background: white;
+  background: transparent;
   max-height: 70dvh;
+}
+.ob-dialog-content .ob-modal-slot-stage[data-has-slots="true"] > iframe {
+  max-height: none;
 }
 .ob-dialog-content pre {
   white-space: pre-wrap;
@@ -93,6 +105,7 @@
   flex-wrap: wrap;
   gap: 6px;
   overflow: auto;
+  flex-shrink: 0;
 }
 .ob-agent-dialog footer button:first-child {
   margin-right: auto;

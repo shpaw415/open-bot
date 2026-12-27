@@ -9,6 +9,8 @@ import {
   shellRegistry,
   useShellCommands,
 } from "./plugin-commands"
+import { PluginSurfaces } from "./PluginSurfaces"
+import { PluginsContext, type PluginsStore } from "./plugin-ui"
 import {
   CardActions,
   ChatSharing,
@@ -436,4 +438,344 @@ test("theme removal restores the stock shell CSS", () => {
   restore()
   expect(style.getPropertyValue("--ob-app-bg")).toBe("")
   expect(pluginThemes([{ ...plugin, enabled: false }])).toEqual([])
+})
+
+test("dashboard.modals[].tab registers app, page, and iframe modals and PluginSurfaces renders them ui-protected and dismissible", async () => {
+  const modalPlugin = {
+    id: "inst-modal-tabs",
+    pluginId: "dash-mod",
+    name: "Dash Modal",
+    enabled: true,
+    frameRevision: "rev-m1",
+    manifest: {
+      permissions: { modals: true },
+      dashboard: {
+        pages: { entry: "server.ts" },
+        tabs: [
+          { id: "board", title: "Board", kind: "app", path: "/board" },
+          {
+            id: "stats",
+            title: "Stats",
+            kind: "page",
+            cards: [{ kind: "stat", label: "Count", value: "42" }],
+          },
+          {
+            id: "docs",
+            title: "Docs",
+            kind: "iframe",
+            url: "https://example.com/docs",
+          },
+        ],
+        modals: [
+          { id: "m-app", title: "App Modal", tab: "board" },
+          { id: "m-page", title: "Page Modal", tab: "stats", dismissible: false },
+          { id: "m-iframe", title: "Iframe Modal", tab: "docs", dismissible: false },
+        ],
+        commands: [
+          { id: "c-app", title: "Open App Modal", modal: "m-app" },
+          { id: "c-page", title: "Open Page Modal", modal: "m-page" },
+          { id: "c-iframe", title: "Open Iframe Modal", modal: "m-iframe" },
+        ],
+      },
+    },
+  } as unknown as InstalledPluginInfo
+
+  const tabs = pluginTabs([modalPlugin])
+  const reg = shellRegistry([modalPlugin], tabs)
+  expect(reg.commands.map((c) => c.id)).toEqual([
+    "dash-mod:c-app",
+    "dash-mod:c-page",
+    "dash-mod:c-iframe",
+  ])
+
+  const origFetch = globalThis.fetch
+  const origWs = globalThis.WebSocket
+  let pendingRequests: Array<{
+    pluginId: string
+    id: string
+    requestId: string
+    expiresAt: number
+  }> = [
+    {
+      pluginId: "dash-mod",
+      id: "m-page",
+      requestId: "req-page",
+      expiresAt: Date.now() + 60_000,
+    },
+  ]
+  globalThis.WebSocket = class {
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+    send() {}
+  } as unknown as typeof WebSocket
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes("/api/plugins/interactions") && init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as { op?: string; requestId?: string }
+      if (body.op === "settle") {
+        pendingRequests = pendingRequests.filter((r) => r.requestId !== body.requestId)
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }
+    return new Response(
+      JSON.stringify({ requests: pendingRequests, widgets: [] }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )
+  }) as unknown as typeof fetch
+
+  const host = document.createElement("div")
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const store = {
+    identityKey: "u1",
+    status: "ready",
+    error: "",
+    plugins: [modalPlugin],
+    refresh: async () => {},
+  } as unknown as PluginsStore
+
+  try {
+    await act(async () => {
+      root.render(
+        <PluginsContext.Provider value={store}>
+          <PluginSurfaces
+            account="u1"
+            plugins={[modalPlugin]}
+            page="/"
+            thread={null}
+            fr={false}
+          >
+            <div />
+          </PluginSurfaces>
+        </PluginsContext.Provider>,
+      )
+    })
+    await act(async () => {
+      await Bun.sleep(25)
+    })
+
+    // Page tab modal renders ui-protected with cards and forced close button despite dismissible: false
+    let dialog = document.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.getAttribute("data-ob-ui-protected")).toBe("true")
+    expect(dialog?.textContent).toContain("Page Modal")
+    expect(dialog?.textContent).toContain("42")
+    const closeBtn = Array.from(dialog!.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Close",
+    )
+    expect(closeBtn).toBeDefined()
+
+    // Dismiss page modal and switch queue to iframe modal
+    pendingRequests = [
+      {
+        pluginId: "dash-mod",
+        id: "m-iframe",
+        requestId: "req-iframe",
+        expiresAt: Date.now() + 60_000,
+      },
+    ]
+    await act(async () => {
+      closeBtn!.click()
+      await Bun.sleep(30)
+    })
+    dialog = document.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    const frame = dialog?.querySelector("iframe")
+    expect(frame?.getAttribute("src")).toBe("https://example.com/docs")
+    expect(frame?.getAttribute("sandbox")).toBe(
+      "allow-scripts allow-forms allow-popups",
+    )
+    expect(
+      Array.from(dialog!.querySelectorAll("button")).some(
+        (b) => b.textContent?.trim() === "Close",
+      ),
+    ).toBe(true)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    globalThis.fetch = origFetch
+    globalThis.WebSocket = origWs
+  }
+})
+
+test("PluginSurfaces path modal mounts same-plugin <open-bot-dashboard> passively and requires trusted consent for cross-plugin slots", async () => {
+  const hostPlugin = {
+    id: "inst-host-modal",
+    pluginId: "dash-mod",
+    name: "Dash Modal",
+    enabled: true,
+    frameRevision: "rev-h1",
+    manifest: {
+      permissions: { modals: true },
+      dashboard: {
+        pages: { entry: "server.ts" },
+        tabs: [
+          {
+            id: "stats",
+            title: "Own Stats",
+            kind: "page",
+            cards: [{ kind: "stat", label: "Own Count", value: "42" }],
+          },
+        ],
+        modals: [{ id: "m-compose", title: "Composed Modal", path: "/compose" }],
+      },
+    },
+  } as unknown as InstalledPluginInfo
+  const otherPlugin = {
+    id: "inst-other-modal",
+    pluginId: "other-mod",
+    name: "Other Plugin",
+    enabled: true,
+    frameRevision: "rev-o1",
+    manifest: {
+      dashboard: {
+        tabs: [
+          {
+            id: "metrics",
+            title: "External Metrics",
+            kind: "page",
+            cards: [{ kind: "stat", label: "External Value", value: "99" }],
+          },
+        ],
+      },
+    },
+  } as unknown as InstalledPluginInfo
+
+  const origFetch = globalThis.fetch
+  const origWs = globalThis.WebSocket
+  const frameToken = "abcdef1234567890abcdef1234567890"
+  const voiceFrame = frameToken.slice(0, 20)
+  globalThis.WebSocket = class {
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+    send() {}
+  } as unknown as typeof WebSocket
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes("/api/desktop")) {
+      return Response.json({ phase: "running" })
+    }
+    if (url.includes("/api/pages/frame") && init?.method === "POST") {
+      return Response.json({
+        frameUrl: `/api/pages/_frame/${frameToken}/compose`,
+        expiresAt: Date.now() + 60_000,
+        isolated: false,
+      })
+    }
+    if (url.includes("/api/plugins/interactions")) {
+      return Response.json({
+        requests: [
+          {
+            pluginId: "dash-mod",
+            id: "m-compose",
+            requestId: "req-compose",
+            expiresAt: Date.now() + 60_000,
+          },
+        ],
+        widgets: [],
+      })
+    }
+    return Response.json({ ok: true })
+  }) as unknown as typeof fetch
+
+  const host = document.createElement("div")
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const store = {
+    identityKey: "u1",
+    status: "ready",
+    error: "",
+    plugins: [hostPlugin, otherPlugin],
+    refresh: async () => {},
+  } as unknown as PluginsStore
+
+  try {
+    await act(async () => {
+      root.render(
+        <PluginsContext.Provider value={store}>
+          <PluginSurfaces
+            account="u1"
+            plugins={[hostPlugin, otherPlugin]}
+            page="/"
+            thread={null}
+            fr={false}
+          >
+            <div />
+          </PluginSurfaces>
+        </PluginsContext.Provider>,
+      )
+    })
+    await act(async () => {
+      await Bun.sleep(40)
+    })
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    const frame = dialog!.querySelector<HTMLIFrameElement>("iframe")
+    expect(frame).not.toBeNull()
+    const fakeFrameWin = { postMessage() {} } as unknown as Window
+    Object.defineProperty(frame!, "contentWindow", {
+      value: fakeFrameWin,
+      configurable: true,
+    })
+    // Emit ob-dashboard-slots with 1 same-plugin slot + 1 cross-plugin slot
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "null",
+          source: fakeFrameWin,
+          data: {
+            source: "open-bot-frame",
+            type: "ob-dashboard-slots",
+            frame: voiceFrame,
+            contentHeight: 500,
+            slots: [
+              {
+                id: "own_slot",
+                plugin: "dash-mod",
+                tab: "stats",
+                rect: { top: 20, left: 0, width: 320, height: 200 },
+              },
+              {
+                id: "cross_slot",
+                plugin: "other-mod",
+                tab: "metrics",
+                rect: { top: 240, left: 0, width: 320, height: 200 },
+              },
+            ],
+          },
+        }),
+      )
+      await Bun.sleep(40)
+    })
+    // Same-plugin slot mounts passively without extra click; cross-plugin requires consent after settling cooldown
+    expect(dialog!.textContent).toContain("42")
+    expect(dialog!.textContent).toContain("External Metrics")
+    expect(dialog!.textContent).not.toContain("99")
+    const findLoadBtn = () =>
+      Array.from(dialog!.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Load"),
+      )
+    expect(findLoadBtn()?.disabled).toBe(true)
+    await act(async () => {
+      await Bun.sleep(540)
+    })
+    const loadBtn = findLoadBtn()
+    expect(loadBtn).toBeDefined()
+    expect(loadBtn!.disabled).toBe(false)
+    await act(async () => {
+      trustedClick(loadBtn!)
+      await Bun.sleep(40)
+    })
+    expect(dialog!.textContent).toContain("99")
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    globalThis.fetch = origFetch
+    globalThis.WebSocket = origWs
+  }
 })

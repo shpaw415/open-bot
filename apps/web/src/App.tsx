@@ -17,7 +17,7 @@ import {
 } from "react"
 import { Admin } from "./Admin"
 import { AgentNotices, NoticeDialog } from "./AgentNotices"
-import { QuestionsProvider } from "./AgentQuestions"
+import { QuestionsDialogHost, QuestionsProvider } from "./AgentQuestions"
 import { AppHeader } from "./AppHeader"
 import { api, type Me } from "./api"
 import {
@@ -77,6 +77,8 @@ import { openNotifiedThread, setNoticeFocus } from "./notify"
 import { loadNotifyPolicy, resetNotifyPolicyStore } from "./notify-policy"
 import { unsubscribePush } from "./push"
 import { PluginSurfaces } from "./PluginSurfaces"
+import { isProtectedEmbedRoute } from "./plugin-embed-context"
+import { PluginEmbedDock, PluginEmbedsProvider } from "./plugin-embeds"
 import { pluginActionsOf, pluginActionUrl, runTarget } from "./plugin-actions"
 import { shellRegistry, useShellCommands } from "./plugin-commands"
 import { HandoffProvider } from "./plugin-handoff"
@@ -854,7 +856,11 @@ export function App() {
   // own.
   const dashboard = (
     <ConversationsProvider key={me.id} identity={me.id}>
-      <QuestionsProvider account={me.id} lang={me.language === "en" ? "en" : "fr"}>
+      <QuestionsProvider
+        account={me.id}
+        lang={me.language === "en" ? "en" : "fr"}
+        renderDialog={false}
+      >
         <PluginsProvider active={Boolean(me)} identity={me.id}>
           <HandoffProvider key={me.id} desktop={!!me.desktopModeV1 && isDesk(path)} fr={me.language === "fr"}>
             <Shell
@@ -1070,7 +1076,7 @@ function Shell({
   )
   const primaryGo = useCallback(
     (next: string) => {
-      primaryGoBypass(next, false)
+      return primaryGoBypass(next, false)
     },
     [primaryGoBypass],
   )
@@ -1108,7 +1114,7 @@ function Shell({
   )
   const secondaryGo = useCallback(
     (next: string) => {
-      secondaryGoBypass(next, false)
+      return secondaryGoBypass(next, false)
     },
     [secondaryGoBypass],
   )
@@ -1169,9 +1175,9 @@ function Shell({
     uiController.notifyRouteChanged()
   }, [path, locationSearch])
 
-  const navGo = (next: string) => {
+  const navGo = (next: string): boolean => {
     if (isDesk(splitUrl(next).pathname)) return goExact(DESK_PATH)
-    if (onDesk) return desk.current?.navigate(next)
+    if (onDesk) return desk.current?.navigate(next) ?? false
     return splitOpen && focusPane === 2 ? secondaryGo(next) : primaryGo(next)
   }
 
@@ -1991,9 +1997,54 @@ function Shell({
     return checkArrival(destination, pair.pane, expected, selection)
   }
 
+  const fullUrl = path + locationSearch
+  const allowDock = !isProtectedEmbedRoute(
+    fullUrl,
+    Boolean(me.mustChangePassword),
+    { allowDesk: false },
+  )
+  const allowSearchModal = !isProtectedEmbedRoute(
+    fullUrl,
+    Boolean(me.mustChangePassword),
+    { allowDesk: true },
+  )
+  const openEmbedFullApp = (tabKey: string, tabPath?: string | null): boolean => {
+    const targetTab = tabs.find((t) => t.key === tabKey)
+    if (!targetTab) return false
+    const url =
+      targetTab.kind === "app" && tabPath
+        ? pluginPanelUrl(tabKey, { path: tabPath })
+        : pluginPath(targetTab)
+    return navGo(url)
+  }
+  const openEmbedInSplit = (
+    tabKey: string,
+    tabPath?: string | null,
+    fromPane?: 1 | 2,
+  ): boolean => {
+    if (onDesk || mobile) return openEmbedFullApp(tabKey, tabPath)
+    const targetTab = tabs.find((t) => t.key === tabKey)
+    if (!targetTab) return false
+    const url =
+      targetTab.kind === "app" && tabPath
+        ? pluginPanelUrl(tabKey, { path: tabPath })
+        : pluginPath(targetTab)
+    return openPluginPane(url, null, fromPane ?? (splitOpen ? focusPane : 1))
+  }
+
   return (
     <AppearanceProvider primary={path + locationSearch} secondary={secondaryUrl}>
     <DashboardHost identity={me.id} plugins={pluginsState.status === "ready" && !pluginsState.error && pluginsState.identityKey === me.id ? pluginsState.plugins : []} fr={fr} navigate={dashboardNavigate} tourActive={tourActive}>
+    <PluginEmbedsProvider
+      account={me.id}
+      tabs={tabs}
+      fullUrl={fullUrl}
+      mustChangePassword={Boolean(me.mustChangePassword)}
+      onDesk={onDesk}
+      fr={me.language !== "en"}
+      openFullApp={openEmbedFullApp}
+      openInSplit={openEmbedInSplit}
+    >
     <ResourceProvider commands={registry.commands} open={openPluginPane}>
       <Box className="ob-shell">
         {layoutsOpen && splitOpen && (
@@ -2073,13 +2124,57 @@ function Shell({
             }}
             navCollapsed={mobile ? undefined : rail}
             appTabs={tabs}
-            commands={me.desktopModeV1 ? [...searchCommands, {
-              id: "nav:desk", group: "apps" as const, title: onDesk
-                ? (me.language === "fr" ? "Changer de fenêtre" : "Switch windows")
-                : (me.language === "fr" ? "Mode bureau" : "Desktop Mode"),
-              keywords: ["desk", "desktop", "bureau", "windows", "fenêtres"],
-              run: () => onDesk ? desk.current?.switcher() : goExact(DESK_PATH),
-            }] : searchCommands}
+            commands={[
+              ...searchCommands,
+              ...(allowDock
+                ? [
+                    {
+                      id: "nav:embed-dock",
+                      group: "apps" as const,
+                      title:
+                        me.language !== "en"
+                          ? "Panneau des tableaux de bord"
+                          : "Dashboard dock",
+                      keywords: [
+                        "dock",
+                        "embed",
+                        "panneau",
+                        "tableaux",
+                        "dashboard",
+                        "widget",
+                      ],
+                      activate: () =>
+                        window.dispatchEvent(
+                          new CustomEvent("ob-toggle-embed-dock"),
+                        ),
+                    },
+                  ]
+                : []),
+              ...(me.desktopModeV1
+                ? [
+                    {
+                      id: "nav:desk",
+                      group: "apps" as const,
+                      title: onDesk
+                        ? me.language === "fr"
+                          ? "Changer de fenêtre"
+                          : "Switch windows"
+                        : me.language === "fr"
+                          ? "Mode bureau"
+                          : "Desktop Mode",
+                      keywords: [
+                        "desk",
+                        "desktop",
+                        "bureau",
+                        "windows",
+                        "fenêtres",
+                      ],
+                      run: () =>
+                        onDesk ? desk.current?.switcher() : goExact(DESK_PATH),
+                    },
+                  ]
+                : []),
+            ]}
             onOpenThread={openReply}
             onOpenNotice={openNotice}
             onNewThread={() => openNewThread()}
@@ -2087,6 +2182,8 @@ function Shell({
             onLogout={logout}
             splitOpen={splitOpen}
             onToggleSplit={onDesk ? undefined : toggleSplit}
+            allowDock={allowDock}
+            allowSearchModal={allowSearchModal}
           />
         </PluginSurfaces>
         <Box className="ob-shell-body">
@@ -2232,7 +2329,13 @@ function Shell({
                 </section>
               ) : null}
             </div>
+            {allowDock && (
+              <PluginEmbedDock account={me.id} tabs={tabs} edge="bottom" />
+            )}
           </div>
+          {allowDock && (
+            <PluginEmbedDock account={me.id} tabs={tabs} edge="right" />
+          )}
         </Box>
 
         <Drawer
@@ -2288,6 +2391,8 @@ function Shell({
         />
       </Box>
     </ResourceProvider>
+    <QuestionsDialogHost />
+    </PluginEmbedsProvider>
     </DashboardHost>
     </AppearanceProvider>
   )

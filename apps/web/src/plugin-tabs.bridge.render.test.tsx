@@ -307,12 +307,17 @@ function mount(
       if (!mounted) throw new Error("not mounted")
       return mounted
     },
-    async send(data: FrameMessage, from: unknown = frameWindow) {
+    async send(
+      data: FrameMessage,
+      from: unknown = frameWindow,
+      origin = "null",
+    ) {
       await act(async () => {
         window.dispatchEvent(
           new MessageEvent("message", {
             data: { source: "open-bot-frame", ...data },
             source: from as never,
+            origin,
           }),
         )
         await new Promise((resolve) => setTimeout(resolve, 20))
@@ -514,6 +519,159 @@ test("modal surface advertises apps.list but omits apps.embed and apps.render", 
     expect(modalCaps).not.toContain("apps.render")
   } finally {
     view.close()
+  }
+})
+
+test("embed and dashboard-modal surfaces enforce opaque sandbox, minimal capabilities, handler denials, and source-verified Escape relay", async () => {
+  const embedView = mount(PANE_SEARCH, {
+    voiceInstall: { id: "current", voice: true },
+    surface: { kind: "embed", id: "emb_1", slot: "home" },
+    resources: ["pickFile", "share"],
+  })
+  try {
+    await embedView.open()
+    const iframe = embedView.iframe()
+    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms allow-popups")
+    expect(iframe.getAttribute("allow")).toContain("camera 'none'")
+    expect(iframe.getAttribute("allow")).toContain("clipboard-write 'none'")
+    expect(iframe.getAttribute("data-tour-frame")).toBeNull()
+
+    await embedView.send({ type: "ob-ready" })
+    const embedCaps = embedView.posted.find((m) => m.type === "ob-capabilities")
+      ?.capabilities as string[] | undefined
+    expect(embedCaps).toEqual([
+      "packDb",
+      "storage",
+      "storage.get",
+      "storage.set",
+      "storage.remove",
+      "storage.keys",
+    ])
+    // Handler-level enforcement even if a frame sends raw requests
+    await embedView.send({ id: "ai1", type: "ai-request", op: "models" })
+    expect(repliesTo(embedView.posted, "ai1")[0]).toMatchObject({ ok: false })
+    await embedView.send({ id: "surf1", type: "ob-surface", op: "open", opts: { id: "m1" } })
+    expect(repliesTo(embedView.posted, "surf1")[0]).toMatchObject({ ok: false })
+    await embedView.send({ id: "pane1", type: "pane-close" })
+    expect(repliesTo(embedView.posted, "pane1")[0]).toMatchObject({ ok: false })
+    await embedView.send({ id: "img1", type: "images-list" })
+    expect(repliesTo(embedView.posted, "img1")[0]).toMatchObject({ ok: false })
+    await embedView.send({ id: "clip1", type: "clip-write", text: "stolen" })
+    expect(embedView.posted.some((m) => m.type === "clip-result" && m.id === "clip1" && m.err)).toBe(true)
+  } finally {
+    embedView.close()
+  }
+
+  let escaped = 0
+  const modalView = mount("", {
+    voiceInstall: { id: "current", voice: true },
+    surface: {
+      kind: "dashboard-modal",
+      id: "notes:board",
+      onEscape: () => {
+        escaped += 1
+      },
+    },
+  })
+  try {
+    await modalView.open()
+    await modalView.send({ type: "ob-ready" })
+    const modalCaps = modalView.posted.find((m) => m.type === "ob-capabilities")
+      ?.capabilities as string[] | undefined
+    expect(modalCaps).toContain("apps.list")
+    expect(modalCaps).toContain("ai")
+    expect(modalCaps).not.toContain("apps.open")
+    expect(modalCaps).not.toContain("apps.embed")
+    expect(modalCaps).not.toContain("modal.open")
+    expect(modalCaps).not.toContain("voice.start")
+    // Foreign window, non-opaque origin, or missing/wrong grant prefix cannot spoof ob-modal-escape
+    await modalView.send({ type: "ob-modal-escape", frame: "tok" }, {})
+    await modalView.send({ type: "ob-modal-escape", frame: "tok" }, modalView.frameWindow, "https://evil.example")
+    await modalView.send({ type: "ob-modal-escape", frame: "tok" }, modalView.frameWindow, "")
+    await modalView.send({ type: "ob-modal-escape" })
+    await modalView.send({ type: "ob-modal-escape", frame: "wrong-prefix" })
+    expect(escaped).toBe(0)
+    // Authenticated opaque modal frame with matching grant prefix triggers onEscape
+    await modalView.send({ type: "ob-modal-escape", frame: "tok" })
+    expect(escaped).toBe(1)
+  } finally {
+    modalView.close()
+  }
+
+  // Path-backed modal (surface.kind === "modal") validates ob-dashboard-slots grant prefix, origin, rate cap, ob-ready & 2nd onLoad teardown
+  const receivedSlots: Array<{ contentHeight: number; slots: unknown[] }> = []
+  let pathModalEscaped = 0
+  const pathModalView = mount("", {
+    surface: {
+      kind: "modal",
+      id: "compose",
+      data: null,
+      settle: async () => {},
+      onEscape: () => {
+        pathModalEscaped += 1
+      },
+      onDashboardSlots: (payload) => {
+        receivedSlots.push(payload)
+      },
+    },
+  })
+  try {
+    await pathModalView.open()
+    // Wrong frame prefix or wrong origin rejected
+    await pathModalView.send({
+      type: "ob-dashboard-slots",
+      frame: "bad",
+      contentHeight: 400,
+      slots: [{ id: "s1", plugin: "notes", tab: "board", rect: { top: 0, left: 0, width: 300, height: 200 } }],
+    })
+    await pathModalView.send(
+      {
+        type: "ob-dashboard-slots",
+        frame: "tok",
+        contentHeight: 400,
+        slots: [{ id: "s1", plugin: "notes", tab: "board", rect: { top: 0, left: 0, width: 300, height: 200 } }],
+      },
+      pathModalView.frameWindow,
+      "https://evil.example",
+    )
+    expect(receivedSlots.some((p) => p.slots.length > 0)).toBe(false)
+    // Valid grant prefix accepted
+    await pathModalView.send({
+      type: "ob-dashboard-slots",
+      frame: "tok",
+      contentHeight: 420,
+      slots: [{ id: "s1", plugin: "notes", tab: "board", rect: { top: 10, left: 0, width: 300, height: 200 } }],
+    })
+    expect(receivedSlots.at(-1)?.slots).toHaveLength(1)
+    expect(receivedSlots.at(-1)?.contentHeight).toBe(420)
+    // ob-ready clears stale slots, then bridged navigation emits new slots BEFORE 2nd load -> load #2 preserves new slots
+    await pathModalView.send({ type: "ob-ready" })
+    expect(receivedSlots.at(-1)?.slots).toHaveLength(0)
+    await act(async () => {
+      pathModalView.iframe().dispatchEvent(new Event("load"))
+    })
+    await pathModalView.send({ type: "ob-ready" })
+    await pathModalView.send({
+      type: "ob-dashboard-slots",
+      frame: "tok",
+      contentHeight: 460,
+      slots: [{ id: "s2", plugin: "notes", tab: "board", rect: { top: 10, left: 0, width: 300, height: 200 } }],
+    })
+    await act(async () => {
+      pathModalView.iframe().dispatchEvent(new Event("load"))
+    })
+    expect(receivedSlots.at(-1)?.slots).toHaveLength(1)
+    expect(receivedSlots.at(-1)?.contentHeight).toBe(460)
+    // Subsequent unbridged load (no ob-ready) clears stale slots immediately
+    await act(async () => {
+      pathModalView.iframe().dispatchEvent(new Event("load"))
+    })
+    expect(receivedSlots.at(-1)?.slots).toHaveLength(0)
+    // Authenticated ob-modal-escape works on path modal
+    await pathModalView.send({ type: "ob-modal-escape", frame: "tok" })
+    expect(pathModalEscaped).toBe(1)
+  } finally {
+    pathModalView.close()
   }
 })
 

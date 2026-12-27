@@ -28,6 +28,7 @@ export type SearchEntry = {
   title: string
   hint?: string
   run?: () => void
+  activate?: (event: Event) => void
   shortcut?: string
   /** In-app destination for the shell's go(). */
   path?: string

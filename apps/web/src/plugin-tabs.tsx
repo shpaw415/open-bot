@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react"
+import { flushSync } from "react-dom"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
@@ -93,6 +94,7 @@ import { registerUiFrame, unregisterUiFrame } from "./ui-control/frames"
 import { isUiControlBusy, uiController } from "./ui-control/runtime"
 import { usePluginVaultDialog } from "./plugin-vault-dialog"
 import { usePluginWindow, WindowContext } from "./plugin-window"
+import { usePluginEmbedsOptional } from "./plugin-embed-context"
 import { isDesk, PARAM_PLUGIN_PATH } from "./routes"
 import Stack from "./stack"
 import { APPS_UI } from "./texts"
@@ -229,49 +231,83 @@ export function pollFailure(caught: unknown): {
   }
 }
 
-function usePageData(tab: PluginTab): PageDataState {
+export function isSafeHttpsIframeUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string" || !raw) return false
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password
+  } catch {
+    return false
+  }
+}
+
+function usePageData(
+  tab: PluginTab,
+  options?: { passive?: boolean; enabled?: boolean },
+): PageDataState & { asleep: boolean } {
+  const passive = options?.passive === true
+  const enabled = options?.enabled !== false
   const [data, setData] = useState<Record<string, unknown>>({})
-  const [loading, setLoading] = useState(Boolean(tab.dataUrl))
+  const [loading, setLoading] = useState(Boolean(tab.dataUrl && enabled))
   const [error, setError] = useState("")
+  const [asleep, setAsleep] = useState(false)
   const [nonce, setNonce] = useState(0)
   const pollSeconds = tab.dataUrl
     ? Math.min(3600, Math.max(5, tab.pollSeconds ?? 30))
     : 0
   // biome-ignore lint/correctness/useExhaustiveDependencies: nonce is the manual-retry trigger
   useEffect(() => {
-    if (!tab.dataUrl) return
+    if (!tab.dataUrl || !enabled) {
+      setLoading(false)
+      return
+    }
+    setAsleep(false)
     let alive = true
-    // One retry at most is ever pending, however many polls failed while it
-    // waited: the server sets the pace.
     let retry: ReturnType<typeof setTimeout> | undefined
+    let intervalId: ReturnType<typeof setInterval> | undefined
     const url = `/api/pages/${tab.pluginId}${tab.dataUrl}`
     const tick = () => {
       if (document.visibilityState !== "visible") return
       let waiting = false
-      api<Record<string, unknown>>(url)
+      api<Record<string, unknown>>(
+        url,
+        passive ? { headers: { "x-open-bot-passive": "1" } } : undefined,
+      )
         .then((body) => {
           if (!alive) return
           if (body && typeof body === "object") {
             setData(body)
             setError("")
+            setAsleep(false)
           }
         })
         .catch((caught) => {
           if (!alive) return
+          if (
+            passive &&
+            caught instanceof ApiHttpError &&
+            caught.status === 503 &&
+            (caught.body?.error === "desktop_asleep" ||
+              caught.body?.code === "desktop_asleep" ||
+              caught.body?.code === "plugin_page_desktop")
+          ) {
+            setAsleep(true)
+            setError("")
+            if (intervalId) {
+              clearInterval(intervalId)
+              intervalId = undefined
+            }
+            return
+          }
           const { again, silent } = pollFailure(caught)
           if (again !== null) {
             clearTimeout(retry)
             retry = setTimeout(tick, again)
             if (silent) {
-              // A start in progress, asked again soon: no error to show, and
-              // the first load keeps its skeleton until the server answers
-              // for real.
               waiting = true
               return
             }
           }
-          // First load blocks; later failures keep the last good cards and
-          // surface the message next to them (hasData branch in PageTab).
           setError(
             caught instanceof Error
               ? caught.message
@@ -284,20 +320,26 @@ function usePageData(tab: PluginTab): PageDataState {
     }
     tick()
     if (pollSeconds > 0) {
-      const id = setInterval(tick, pollSeconds * 1000)
+      intervalId = setInterval(tick, pollSeconds * 1000)
       return () => {
         alive = false
         clearTimeout(retry)
-        clearInterval(id)
+        if (intervalId) clearInterval(intervalId)
       }
     }
     return () => {
       alive = false
       clearTimeout(retry)
     }
-  }, [tab.pluginId, tab.dataUrl, pollSeconds, nonce])
-  const reload = useMemo(() => () => setNonce((n) => n + 1), [])
-  return { data, loading, error, reload }
+  }, [tab.pluginId, tab.dataUrl, pollSeconds, nonce, passive, enabled])
+  const reload = useMemo(
+    () => () => {
+      setAsleep(false)
+      setNonce((n) => n + 1)
+    },
+    [],
+  )
+  return { data, loading, error, asleep, reload }
 }
 
 function PageTabSkeleton() {
@@ -319,29 +361,109 @@ function PageTabSkeleton() {
   )
 }
 
-function PageTab({ tab }: { tab: PluginTab }) {
-  const { data, loading, error, reload } = usePageData(tab)
+export function PageTab({
+  tab,
+  passive = false,
+  embedded = false,
+  enabled = true,
+  desktopAsleep = false,
+  waking = false,
+  onWake,
+  fr = false,
+}: {
+  tab: PluginTab
+  passive?: boolean
+  embedded?: boolean
+  enabled?: boolean
+  desktopAsleep?: boolean
+  waking?: boolean
+  onWake?: () => Promise<boolean> | void
+  fr?: boolean
+}) {
+  const blockedBySleep = Boolean(passive && desktopAsleep && tab.dataUrl)
+  const { data, loading, error, asleep, reload } = usePageData(tab, {
+    passive,
+    enabled: enabled && !blockedBySleep,
+  })
   const hasData = Object.keys(data).length > 0
+  if (blockedBySleep || asleep) {
+    return (
+      <Stack
+        spacing={1.25}
+        alignItems="center"
+        sx={{
+          p: 1.5,
+          height: "100%",
+          minHeight: 0,
+          boxSizing: "border-box",
+          justifyContent: "safe center",
+          overflowY: "auto",
+          textAlign: "center",
+        }}
+      >
+        <Typography variant="body2" color="textSecondary">
+          {fr
+            ? "Bureau en veille — démarrez-le pour charger ces données."
+            : "Desktop is sleeping — wake it to load live data."}
+        </Typography>
+        {onWake ? (
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={waking}
+            onClick={(e) => {
+              if (!e.isTrusted) return
+              void Promise.resolve(onWake()).then((ok) => {
+                if (ok !== false) reload()
+              })
+            }}
+          >
+            {waking
+              ? fr
+                ? "Démarrage…"
+                : "Waking…"
+              : fr
+                ? "Démarrer et charger"
+                : "Wake & Load"}
+          </Button>
+        ) : (
+          <Button size="small" variant="outlined" onClick={reload}>
+            {fr ? "Réessayer" : "Retry"}
+          </Button>
+        )}
+      </Stack>
+    )
+  }
   // First load fails: full error state with retry. A later poll fails while
   // good data is on screen: the cards stay, the failure is a quiet note.
   return (
     <Box
       className="ob-scroll"
-      sx={{ p: 2, maxWidth: 860, mx: "auto", width: "100%" }}
+      sx={{
+        p: embedded ? 1.5 : 2,
+        maxWidth: embedded ? "100%" : 860,
+        mx: "auto",
+        width: "100%",
+        boxSizing: "border-box",
+      }}
     >
       <Stack spacing={2}>
-        <Typography variant="h6" component="h1">
-          {tab.title}
-        </Typography>
+        {!embedded && (
+          <Typography variant="h6" component="h1">
+            {tab.title}
+          </Typography>
+        )}
         {loading && !hasData ? <PageTabSkeleton /> : null}
         {!loading && error ? (
           <Alert severity={hasData ? "warning" : "error"}>
             {hasData
-              ? `Refresh failed — showing the last loaded data. ${error}`
+              ? fr
+                ? `Actualisation échouée — dernières données affichées. ${error}`
+                : `Refresh failed — showing the last loaded data. ${error}`
               : error}
             <Box sx={{ mt: 1 }}>
               <Button size="small" variant="outlined" onClick={reload}>
-                Retry
+                {fr ? "Réessayer" : "Retry"}
               </Button>
             </Box>
           </Alert>
@@ -351,7 +473,7 @@ function PageTab({ tab }: { tab: PluginTab }) {
         ) : null}
         {loading && hasData ? (
           <Typography variant="caption" color="textSecondary">
-            Refreshing…
+            {fr ? "Actualisation…" : "Refreshing…"}
           </Typography>
         ) : null}
       </Stack>
@@ -557,7 +679,37 @@ export type AppTabSurface =
       id: string
       data: unknown
       settle: (status: "submitted" | "dismissed", data?: unknown) => Promise<void>
+      onEscape?: () => void
+      onDashboardSlots?: (payload: {
+        contentHeight: number
+        slots: unknown[]
+      }) => void
     }
+  | {
+      kind: "declared-modal"
+      id: string
+      data: unknown
+      settle: (status: "submitted" | "dismissed", data?: unknown) => Promise<void>
+    }
+  | {
+      kind: "dashboard-modal"
+      id: string
+      onEscape?: () => void
+    }
+  | {
+      kind: "embed"
+      id: string
+      slot: "home" | "chat" | "chat-inline" | "dock" | "modal-embed"
+      onEscape?: () => void
+    }
+
+function isRestrictedSurface(surface: AppTabSurface | undefined): boolean {
+  return (
+    surface?.kind === "embed" ||
+    surface?.kind === "dashboard-modal" ||
+    surface?.kind === "declared-modal"
+  )
+}
 
 function pixels(n: unknown): n is number {
   return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 4096
@@ -576,13 +728,17 @@ async function surfaceRequest(pluginId: string, surface: AppTabSurface | undefin
     } else surface.onResize(op)
     return true
   }
+  if (surface?.kind === "embed" || surface?.kind === "dashboard-modal") {
+    throw invalid
+  }
   if (op === "getData" || op === "submit" || op === "close") {
-    if (surface?.kind !== "modal") throw invalid
+    if (surface?.kind !== "modal" && surface?.kind !== "declared-modal") throw invalid
     if (op === "getData") return surface.data
     if (op === "close") return surface.settle("dismissed")
     if (new TextEncoder().encode(JSON.stringify({ data })).length > 16384) throw invalid
     return surface.settle("submitted", data)
   }
+  if (surface?.kind === "declared-modal") throw invalid
   if (op === "presence") return api("/api/plugins/interactions", {
     method: "POST", body: JSON.stringify({ op, pluginId }), signal,
   })
@@ -1047,7 +1203,8 @@ export function AppTab(props: AppTabProps) {
   const { identity, tab, passive, surface } = props
   const host = useContext(WindowContext)
   const desktopKey = host?.desktop && [host.windowId, host.desktop.revision, tab.tabId, tab.path]
-  const key = JSON.stringify([desktopKey, identity, tab.pluginId, tab.installId, tab.frameRevision, !!passive, surface?.kind, surface?.id])
+  const surfaceSlot = surface?.kind === "embed" ? surface.slot : undefined
+  const key = JSON.stringify([desktopKey, identity, tab.pluginId, tab.installId, tab.frameRevision, !!passive, surface?.kind, surface?.id, surfaceSlot])
   return <AppTabFrame key={key} {...props} />
 }
 
@@ -1065,15 +1222,40 @@ export type AppTabProps = {
   onClose?: () => void
   /** The page asked for a share of the window (0.25-0.75). */
   onPaneWidth?: (share: number) => void
+  /** Optional wake callback when a passive embed hits desktop_asleep (503). */
+  onWake?: () => Promise<boolean> | void
+  /** True while the host is actively waking the desktop. */
+  waking?: boolean
 }
 
-function AppTabFrame({ tab, surface, passive = false, launch = null, identity = "", onNavigate, onClose, onPaneWidth }: AppTabProps) {
+const noopPost = () => {}
+
+function AppTabFrame({ tab, surface, passive = false, launch = null, identity = "", onNavigate, onClose, onPaneWidth, onWake, waking = false }: AppTabProps) {
+  const restrictedSurface = isRestrictedSurface(surface)
   const [documentFrame, setDocumentFrame] = useState({ url: "", staticRevision: "", staticTab: "" })
   // Static frames have no bridge URL or frameRef, including after navigation.
   const src = documentFrame.staticRevision ? "" : documentFrame.url
   const [isolated, setIsolated] = useState(false)
+  const srcRef = useRef(src)
+  srcRef.current = src
+  const isolatedRef = useRef(isolated)
+  isolatedRef.current = isolated
+  const lastModalSlotsRef = useRef<{
+    src: string
+    payload: {
+      contentHeight: number
+      slots: unknown[]
+    }
+  } | null>(null)
+  const prevModalSlotsSrcRef = useRef("")
+  const modalLoadCountRef = useRef(0)
+  const modalReadySinceLoadRef = useRef(false)
   const [phase, setPhase] = useState<"minting" | "ready" | "error">("minting")
+  const phaseRef = useRef(phase)
+  phaseRef.current = phase
+  const hasActiveModalHostPromptRef = useRef(false)
   const [error, setError] = useState("")
+  const [desktopAsleep, setDesktopAsleep] = useState(false)
   const [reconnecting, setReconnecting] = useState(false)
   const [nonce, setNonce] = useState(0)
   const [mediaBlocked, setMediaBlocked] = useState(false)
@@ -1095,6 +1277,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   } | null>(null)
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const host = useContext(WindowContext)
+  const embeds = usePluginEmbedsOptional()
   const desk = host?.desktop
   const fr = useContext(French)
   const desktopRef = useRef(desk)
@@ -1123,12 +1306,12 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           : "primary"
   useFrameUiBridge(
     frameRef,
-    !desk && phase === "ready" ? src : "",
+    !desk && !restrictedSurface && phase === "ready" ? src : "",
     isolated,
     tab.pluginId,
     tab.pluginName || tab.title || tab.pluginId,
-    uiPerm,
-    passive,
+    restrictedSurface ? { level: false, hasMessagesRead: false } : uiPerm,
+    passive || restrictedSurface,
     frameVisible,
     frameExpanded,
     paneKind,
@@ -1156,7 +1339,13 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     const target = frameRef.current?.contentWindow
     if (target) sendToFrame(target, msg)
   }, [])
-  const appWindow = usePluginWindow(tab,identity,launch,Boolean(onPaneWidth),postToFrame)
+  const appWindow = usePluginWindow(
+    tab,
+    identity,
+    restrictedSurface ? null : launch,
+    Boolean(onPaneWidth) && !restrictedSurface,
+    restrictedSurface ? noopPost : postToFrame,
+  )
   const replyMedia = (req: MediaAsk, message: Record<string, unknown>) => {
     const data = { source: "open-bot-shell", id: req.id, ...message }
     if (req.reply) req.reply.postMessage(data)
@@ -1471,8 +1660,20 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     // The launch rides the frame URL: the plugin's page server reads the
     // conversation off its first request, and the bridge seeds
     // `openbot.context` from it before the shell says anything.
-    const withLaunch = (frameUrl: string) =>
-      pluginFrameQuery(
+    const withLaunch = (frameUrl: string) => {
+      if (restrictedSurface) {
+        return pluginFrameQuery(
+          frameUrl,
+          pluginFrameContext(
+            tab.pluginId,
+            launchRef.current?.params
+              ? { actionId: null, threadId: null, path: null, params: launchRef.current.params }
+              : null,
+            undefined,
+          ),
+        )
+      }
+      return pluginFrameQuery(
         frameUrl,
         pluginFrameContext(
           tab.pluginId,
@@ -1482,13 +1683,27 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             : undefined,
         ),
       )
+    }
     const mint = async () => {
       const generation = desk ? desktopMintGeneration() : null
       if (desk && generation === null) throw new Error("Desktop session interrupted. Retry this app.")
       if (desk && (!identity || !tab.installId || !desk.revision ||
           tab.frameRevision !== desk.revision || typeof host?.windowId !== "string" || passive || surface))
         throw new Error("Desktop app binding unavailable")
-      const staticFrame = !desk && !passive && !surface && !launchRef.current &&
+      const curSurface = surfaceRef.current
+      const hostSurface =
+        curSurface?.kind === "embed" ||
+        curSurface?.kind === "dashboard-modal" ||
+        curSurface?.kind === "declared-modal"
+          ? curSurface.kind
+          : undefined
+      const embedSlot = curSurface?.kind === "embed" ? curSurface.slot : undefined
+      const frameSurface =
+        curSurface?.kind === "modal" || curSurface?.kind === "floating"
+          ? curSurface.kind
+          : undefined
+      const effectivePassive = hostSurface === "embed" ? true : passive
+      const staticFrame = !desk && !effectivePassive && !surface && !launchRef.current &&
         (tab.path ?? "/") === "/" && tab.installId && tab.frameRevision
         ? { version: 1, installId: tab.installId, frameRevision: tab.frameRevision, tabId: tab.tabId }
         : undefined
@@ -1502,7 +1717,10 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           ...(desk && { desktop: {
             version: 1, installId: tab.installId, frameRevision: desk.revision, tabId: tab.tabId,
           } }),
-          passive,
+          ...(hostSurface ? { hostSurface } : {}),
+          ...(embedSlot ? { embedSlot } : {}),
+          ...(frameSurface ? { frameSurface } : {}),
+          passive: effectivePassive,
         }),
       }).then((body) => {
         if (!alive) {
@@ -1525,7 +1743,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           setGrant(binding)
         }
         // Older controls silently ignore unknown flags and mint active grants.
-        if (passive && body.passive !== true) throw new Error("Passive frames unavailable")
+        if (effectivePassive && body.passive !== true) throw new Error("Passive frames unavailable")
         if (body.staticFrame !== undefined && (body.staticFrame !== 1 || !staticFrame || body.isolated ||
             !/^\/api\/pages\/_frame\/[a-zA-Z0-9_-]{43}\/$/.test(body.frameUrl)))
           throw new Error("Static plugin frame unavailable")
@@ -1536,7 +1754,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           staticRevision: readOnly && staticFrame ? staticFrame.frameRevision : "",
           staticTab: readOnly ? tab.tabId : "",
         })
-        setIsolated(!desk && Boolean(body.isolated))
+        setIsolated(!desk && !restrictedSurface && Boolean(body.isolated))
+        setDesktopAsleep(false)
         setPhase("ready")
         setError("")
         setReconnecting(false)
@@ -1554,6 +1773,12 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       }
       return mint().catch((caught) => {
         if (!alive) return
+        const isAsleep =
+          caught instanceof ApiHttpError &&
+          caught.status === 503 &&
+          (caught.body?.error === "desktop_asleep" ||
+            caught.body?.code === "desktop_asleep" ||
+            /asleep/i.test(caught.message))
         const message =
           caught instanceof Error
             ? caught.message
@@ -1563,6 +1788,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           return
         }
         resetDevices()
+        setDesktopAsleep(isAsleep)
         setPhase("error")
         setError(message)
         desktopRef.current?.onError?.()
@@ -1584,7 +1810,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         .then((res) => {
           if (!alive) return
           const build = res.headers.get("x-open-bot-build")
-          if (build && !passive && !isDesk(window.location.pathname)) {
+          if (build && !passive && !surface && !isDesk(window.location.pathname)) {
             const seen = sessionStorage.getItem(UI_BUILD_KEY)
             if (!seen) {
               sessionStorage.setItem(UI_BUILD_KEY, build)
@@ -1633,15 +1859,29 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     tab.pluginId,
     tab.installId,
   )
-  const hasVaultRequest = !passive && vaultCreateSlugs.length > 0
+  const hasVaultRequest = !passive && !restrictedSurface && vaultCreateSlugs.length > 0
   const uiControlLevel =
-    !desk && !passive && frameVisible && frameExpanded ? uiPerm.level : false
-  const dashboardCaps = useDashboardFrame(frameRef,phase === "ready" ? src : "",isolated,tab,identity,
-    !passive && frameVisible && frameExpanded && surface?.kind !== "modal",peer,host?.windowId)
+    !desk && !passive && !restrictedSurface && frameVisible && frameExpanded ? uiPerm.level : false
+  const allowDashboardFrame =
+    !passive &&
+    frameVisible &&
+    frameExpanded &&
+    !restrictedSurface &&
+    surface?.kind !== "modal"
+  const dashboardCaps = useDashboardFrame(
+    frameRef,
+    phase === "ready" && !restrictedSurface && surface?.kind !== "modal" ? src : "",
+    isolated,
+    tab,
+    identity,
+    allowDashboardFrame,
+    peer,
+    host?.windowId,
+  )
   const dashboardKey = dashboardCaps.join(",")
-  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer, dashboardCaps })
-  bridgeHost.current = { tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel, peer, dashboardCaps }
-  const followedThread = launch?.threadId || ""
+  const bridgeHost = useRef({ tab, identity, host, embeds, handoffHost, voice, hasVaultRequest, uiControlLevel, peer, dashboardCaps })
+  bridgeHost.current = { tab, identity, host, embeds, handoffHost, voice, hasVaultRequest, uiControlLevel, peer, dashboardCaps }
+  const followedThread = restrictedSurface ? "" : launch?.threadId || ""
   const theme = useContext(FrameTheme)
   const themeRef = useRef(theme)
   const postTheme = useCallback(() => {
@@ -1682,11 +1922,28 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   }, [floating?.expanded, floating?.visible, postFloating])
   const postCapabilities = useCallback(() => {
     if (!readyFrame.current || readyFrame.current !== frameRef.current?.contentWindow) return
-    const { tab, identity, host, handoffHost } = bridgeHost.current
+    const { tab, identity, host, embeds: liveEmbeds, handoffHost } = bridgeHost.current
+    const currentSurface = surfaceRef.current
+    if (isRestrictedSurface(currentSurface)) {
+      const capabilities: string[] = ["packDb"]
+      if (identity && tab.installId && tab.pluginId) {
+        capabilities.push("storage", "storage.get", "storage.set", "storage.remove", "storage.keys")
+        if (currentSurface?.kind === "declared-modal") {
+          capabilities.push("modal", "modal.getData", "modal.submit", "modal.close")
+        }
+        if (currentSurface?.kind === "dashboard-modal") {
+          if (!passive) {
+            capabilities.push("apps", "apps.list", "ai")
+          }
+        }
+      }
+      postToFrame({ source: "open-bot-shell", type: "ob-capabilities", capabilities })
+      return
+    }
     const thread = launchRef.current?.threadId
     const capabilities: string[] = host?.desktop ? [] : ["modal", "modal.open", "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset"]
-    if (surfaceRef.current?.kind === "modal") capabilities.push("modal.getData", "modal.submit", "modal.close")
-    if (surfaceRef.current?.kind === "floating") capabilities.push("floating", "floating.expand", "floating.collapse",
+    if (currentSurface?.kind === "modal") capabilities.push("modal.getData", "modal.submit", "modal.close")
+    if (currentSurface?.kind === "floating") capabilities.push("floating", "floating.expand", "floating.collapse",
       "floating.resize", "floating.hide", "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange")
     if (identity && tab.installId && tab.pluginId) {
       capabilities.push(...bridgeHost.current.dashboardCaps)
@@ -1701,8 +1958,13 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       capabilities.push("apps", "apps.request", "apps.handle", "apps.intents.v2", "apps.listIntents")
       if (!passive) {
         capabilities.push("apps.list")
-        if (host) capabilities.push("apps.open")
-        if (surfaceRef.current?.kind !== "modal") {
+        if (host) {
+          capabilities.push("apps.open")
+          if (liveEmbeds?.openModal && currentSurface?.kind !== "modal") {
+            capabilities.push("apps.open.modal")
+          }
+        }
+        if (currentSurface?.kind !== "modal") {
           capabilities.push("apps.embed", "apps.render")
         }
       }
@@ -1734,16 +1996,21 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     postToFrame({ source: "open-bot-shell", type: "ob-capabilities", capabilities })
   }, [postToFrame, mobile, passive])
   // biome-ignore lint/correctness/useExhaustiveDependencies: republish when permissions read through bridgeHost.current change
-  useEffect(postCapabilities, [postCapabilities, voice, hasVaultRequest, uiControlLevel, dashboardKey])
+  useEffect(postCapabilities, [postCapabilities, voice, hasVaultRequest, uiControlLevel, dashboardKey, Boolean(embeds?.openModal)])
   const postContext = useCallback(() => {
+    const effectiveLaunch = restrictedSurface
+      ? surfaceRef.current?.kind === "dashboard-modal" && launchRef.current?.params
+        ? { actionId: null, threadId: null, path: null, params: launchRef.current.params }
+        : null
+      : launchRef.current
     const context = pluginFrameContext(
       tab.pluginId,
-      launchRef.current,
+      effectiveLaunch,
       followedThread ? threadInfo(followedThread) : undefined,
     )
     postCapabilities()
     postToFrame({ source: "open-bot-shell", type: "ob-context", context })
-  }, [postToFrame, tab.pluginId, followedThread, postCapabilities])
+  }, [postToFrame, tab.pluginId, followedThread, postCapabilities, restrictedSurface])
   const paramsKey = launch?.params ? JSON.stringify(launch.params) : ""
   const prevParamsKeyRef = useRef(paramsKey)
   useEffect(() => {
@@ -1754,27 +2021,28 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       return
     }
     postContext()
-    if (launch.threadId !== null) return subscribeThreadInfo(postContext)
-  }, [launch, paramsKey, postContext])
+    if (!restrictedSurface && launch.threadId !== null) return subscribeThreadInfo(postContext)
+  }, [launch, paramsKey, postContext, restrictedSurface])
   // Send updated conversation context before any one-shot input for it.
   const activeSrc = blocked ? "" : src
-  const review = usePluginHandoff(tab, launch, frameRef, activeSrc, peer)
-  const intentReview = usePluginIntents(tab, identity, frameRef, phase === "ready" ? activeSrc : "", Boolean(onPaneWidth), peer)
+  const review = usePluginHandoff(tab, restrictedSurface ? null : launch, frameRef, restrictedSurface ? "" : activeSrc, peer)
+  const intentReview = usePluginIntents(tab, identity, frameRef, phase === "ready" && !restrictedSurface ? activeSrc : "", Boolean(onPaneWidth), peer)
   const appChooser = usePluginAppBridge(
     tab,
     identity,
     frameRef,
-    phase === "ready" ? activeSrc : "",
+    phase === "ready" && (!restrictedSurface || surface?.kind === "dashboard-modal") ? activeSrc : "",
     passive,
     frameVisible,
     theme?.mode ?? null,
-    Boolean(onPaneWidth),
+    Boolean(onPaneWidth) && !restrictedSurface,
     Boolean(surface),
     readyFrame,
     peer,
+    surface?.kind === "dashboard-modal",
   )
-  const vaultDialog = usePluginVaultDialog(tab, identity, frameRef, phase === "ready" && (!desk || (shown && desk.active)) ? activeSrc : "", isolated, passive, peer)
-  useResourceFrame(tab, frameRef, activeSrc, peer)
+  const vaultDialog = usePluginVaultDialog(tab, identity, frameRef, phase === "ready" && !restrictedSurface && (!desk || (shown && desk.active)) ? activeSrc : "", isolated, passive, peer)
+  useResourceFrame(tab, frameRef, restrictedSurface ? "" : activeSrc, peer)
   const onNavigateRef = useRef(onNavigate)
   onNavigateRef.current = onNavigate
   const onCloseRef = useRef(onClose)
@@ -1912,7 +2180,9 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     const { tab, identity, host, peer } = bridgeHost.current
     const handle = peer?.handle()
     if (host?.desktop && !handle) return
-    const thread = launchRef.current?.threadId || null
+    const currentSurface = surfaceRef.current
+    const isRestricted = isRestrictedSurface(currentSurface)
+    const thread = isRestricted ? null : launchRef.current?.threadId || null
     const id = typeof data.id === "string" && data.id.length <= 128 ? data.id : ""
     const recipient = event.source as Window
     const reply = (value: unknown) =>
@@ -1926,7 +2196,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       })
     if (data.type === "ob-ready") {
       readyFrame.current = null
-      appWindow.announce()
+      if (!isRestricted) appWindow.announce()
       postTheme()
       postContext()
       readyFrame.current = frameRef.current?.contentWindow ?? null
@@ -1940,7 +2210,16 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     }
     if (!id) return
     if (data.type === "ai-request") {
-      if (passive || document.hidden || !identity || !tab.installId || !frameVisible || (host?.desktop && !peer?.active())) {
+      if (
+        passive ||
+        currentSurface?.kind === "embed" ||
+        currentSurface?.kind === "declared-modal" ||
+        document.hidden ||
+        !identity ||
+        !tab.installId ||
+        !frameVisible ||
+        (host?.desktop && !peer?.active())
+      ) {
         refuse(new Error("AI requires an active plugin window"))
         return
       }
@@ -2050,9 +2329,10 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       return
     }
     if (data.type === "images-list" || data.type === "images-read") {
+      const denied = new PluginDbError("images_unavailable", "Thread image access unavailable")
+      if (isRestricted) return refuse(denied)
       const scope = imageScopeRef.current
       const read = data.type === "images-read"
-      const denied = new PluginDbError("images_unavailable", "Thread image access unavailable")
       if (!scope || (read && typeof data.item !== "string")) return refuse(denied)
       const query = new URLSearchParams(scope)
       if (read) query.set("item", String(data.item))
@@ -2064,6 +2344,10 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         if (scope !== imageScopeRef.current || event.source !== frameRef.current?.contentWindow) throw denied
         reply(value)
       }).catch(refuse)
+      return
+    }
+    if (isRestricted && data.type?.startsWith("pane-")) {
+      refuse(new PluginDbError("pane_refused", "Window controls unavailable in this surface"))
       return
     }
     if (host?.desktop && (data.type === "pane-close" || data.type === "pane-navigate")) {
@@ -2170,6 +2454,39 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       const data = event.data as FrameInbound | null
       if (!data || data.source !== "open-bot-frame" || typeof data.type !== "string") return
       if (!event.source || event.source !== frameRef.current?.contentWindow) return
+      if (data.type === "ob-modal-escape") {
+        if (phaseRef.current !== "ready" || hasActiveModalHostPromptRef.current) {
+          return
+        }
+        const cur = surfaceRef.current
+        const curSrc = srcRef.current
+        if (!curSrc) return
+        let grantPrefix = ""
+        let expectedOrigin = "null"
+        try {
+          const url = new URL(curSrc, window.location.href)
+          grantPrefix = url.pathname.split("/")[4]?.slice(0, 20) ?? ""
+          if (cur?.kind === "modal" && isolatedRef.current) {
+            expectedOrigin = url.origin
+          }
+        } catch {
+          return
+        }
+        if (!grantPrefix || data.frame !== grantPrefix) return
+        if (
+          cur?.kind === "dashboard-modal" ||
+          (cur?.kind === "embed" && cur.slot === "modal-embed")
+        ) {
+          if (event.origin !== "null") return
+          cur.onEscape?.()
+          return
+        }
+        if (cur?.kind === "modal") {
+          if (event.origin !== expectedOrigin) return
+          cur.onEscape?.()
+        }
+        return
+      }
       if (
         data.type === "ai-request" ||
         data.type === "ob-surface" ||
@@ -2181,6 +2498,18 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         data.type?.startsWith("pane-")
       ) {
         answerBridge(data, event)
+        return
+      }
+      if (isRestrictedSurface(surfaceRef.current)) {
+        for (const port of event.ports ?? []) port.close()
+        if (data.type === "clip-write" && data.id) {
+          postToFrame({
+            source: "open-bot-shell",
+            type: "clip-result",
+            id: String(data.id),
+            err: "clipboard unavailable",
+          })
+        }
         return
       }
       if (data.type === "media-blocked") {
@@ -2323,10 +2652,180 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       for (const id of [...midiBridges.current.keys()]) releaseMidi(id)
     }
   }, [])
-  if (surface && phase === "minting") return null
-  if (surface && (phase === "error" || !src))
+  const hasActiveModalHostPrompt = Boolean(
+    blocked ||
+      review ||
+      intentReview ||
+      appChooser ||
+      vaultDialog ||
+      mediaAsk ||
+      mediaDenied ||
+      mediaBlocked,
+  )
+  hasActiveModalHostPromptRef.current = hasActiveModalHostPrompt
+  useEffect(() => {
+    return () => {
+      lastModalSlotsRef.current = null
+      if (surfaceRef.current?.kind === "modal") {
+        surfaceRef.current.onDashboardSlots?.({ contentHeight: 0, slots: [] })
+      }
+    }
+  }, [])
+  useLayoutEffect(() => {
+    const cur = surfaceRef.current
+    if (cur?.kind !== "modal" || !cur.onDashboardSlots) {
+      if (lastModalSlotsRef.current) {
+        lastModalSlotsRef.current = null
+      }
+      return
+    }
+    const clearSlots = () => {
+      surfaceRef.current?.kind === "modal" &&
+        surfaceRef.current.onDashboardSlots?.({ contentHeight: 0, slots: [] })
+    }
+    if (prevModalSlotsSrcRef.current !== src) {
+      prevModalSlotsSrcRef.current = src
+      modalLoadCountRef.current = 0
+      modalReadySinceLoadRef.current = false
+      lastModalSlotsRef.current = null
+      clearSlots()
+    }
+    if (!src || phase !== "ready" || blocked) {
+      lastModalSlotsRef.current = null
+      clearSlots()
+      return
+    }
+    if (hasActiveModalHostPrompt) {
+      clearSlots()
+      return
+    }
+    if (lastModalSlotsRef.current && lastModalSlotsRef.current.src === src) {
+      cur.onDashboardSlots(lastModalSlotsRef.current.payload)
+    }
+    let expectedOrigin = "null"
+    let grantPrefix = ""
+    try {
+      const url = new URL(src, window.location.href)
+      expectedOrigin = isolated ? url.origin : "null"
+      grantPrefix = url.pathname.split("/")[4]?.slice(0, 20) ?? ""
+    } catch {
+      return
+    }
+    let windowStart = Date.now()
+    let count = 0
+    const onSlotMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | {
+            source?: unknown
+            type?: unknown
+            frame?: unknown
+            contentHeight?: unknown
+            slots?: unknown
+          }
+        | null
+      if (
+        !data ||
+        data.source !== "open-bot-frame" ||
+        !event.source ||
+        event.source !== frameRef.current?.contentWindow
+      ) {
+        return
+      }
+      if (data.type === "ob-ready") {
+        modalReadySinceLoadRef.current = true
+        lastModalSlotsRef.current = null
+        clearSlots()
+        return
+      }
+      if (data.type !== "ob-dashboard-slots") return
+      if (event.origin !== expectedOrigin) return
+      if (!grantPrefix || data.frame !== grantPrefix) return
+      const now = Date.now()
+      if (now - windowStart >= 1000) {
+        windowStart = now
+        count = 0
+      }
+      if (++count > 60) return
+      const payload = {
+        contentHeight:
+          typeof data.contentHeight === "number" &&
+          Number.isFinite(data.contentHeight)
+            ? data.contentHeight
+            : 0,
+        slots: Array.isArray(data.slots) ? data.slots.slice(0, 24) : [],
+      }
+      lastModalSlotsRef.current = { src, payload }
+      if (surfaceRef.current?.kind === "modal") {
+        surfaceRef.current.onDashboardSlots?.(payload)
+      }
+    }
+    const stop = listenFrame(frameRef, onSlotMessage)
+    return () => {
+      stop()
+    }
+  }, [src, isolated, surface?.kind, phase, blocked, hasActiveModalHostPrompt])
+
+  const compactSurface =
+    surface?.kind === "floating" || surface?.kind === "modal"
+  if (compactSurface && phase === "minting") return null
+  if (compactSurface && (phase === "error" || !src))
     return <button type="button" title={error} onClick={() => setNonce(n => n + 1)}>Retry</button>
   if (phase === "minting") return <AppTabSkeleton tab={tab} />
+  if (desktopAsleep && phase === "error") {
+    return (
+      <Stack
+        spacing={1.25}
+        alignItems="center"
+        sx={{
+          p: 1.5,
+          height: "100%",
+          minHeight: 0,
+          boxSizing: "border-box",
+          justifyContent: "safe center",
+          overflowY: "auto",
+          textAlign: "center",
+        }}
+      >
+        <Typography variant="body2" color="textSecondary">
+          {fr
+            ? "Bureau en veille — démarrez-le pour charger ce tableau de bord."
+            : "Desktop is sleeping — wake it to load this dashboard."}
+        </Typography>
+        {onWake ? (
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={waking}
+            onClick={(e) => {
+              if (!e.isTrusted) return
+              void Promise.resolve(onWake()).then((ok) => {
+                if (ok !== false) {
+                  setDesktopAsleep(false)
+                  setNonce((n) => n + 1)
+                }
+              })
+            }}
+          >
+            {waking
+              ? fr
+                ? "Démarrage…"
+                : "Waking…"
+              : fr
+                ? "Démarrer et charger"
+                : "Wake & Load"}
+          </Button>
+        ) : (
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={() => setNonce((n) => n + 1)}
+          >
+            {fr ? "Réessayer" : "Retry"}
+          </Button>
+        )}
+      </Stack>
+    )
+  }
   if (phase === "ready" && documentFrame.staticRevision && documentFrame.staticRevision === tab.frameRevision &&
       documentFrame.staticTab === tab.tabId && !desk && !surface && !passive && !launch && (tab.path ?? "/") === "/")
     return (
@@ -2410,7 +2909,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           Dashboard updated — reloading…
         </Typography>
       ) : null}
-      {!surface && reconnecting ? (
+      {!compactSurface && reconnecting ? (
         <Typography
           variant="caption"
           color="textSecondary"
@@ -2425,7 +2924,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             pointerEvents: "none",
           }}
         >
-          Reconnecting…
+          {fr ? "Reconnexion…" : "Reconnecting…"}
         </Typography>
       ) : null}
       {/* The iframe fires `load` for error pages too, so readiness comes from
@@ -2433,31 +2932,56 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           happens here: the frame's interior is the plugin's business. */}
       <iframe
         key={JSON.stringify([identity, tab.installId, src])}
-        data-tour-frame={desk ? undefined : tab.pluginId}
-        data-tour-tab={tab.key}
-        data-tour-path={tab.path ?? '/'}
+        data-tour-frame={desk || restrictedSurface ? undefined : tab.pluginId}
+        data-tour-tab={desk || restrictedSurface ? undefined : tab.key}
+        data-tour-path={desk || restrictedSurface ? undefined : (tab.path ?? "/")}
         ref={frameRef}
         title={tab.title}
         src={src}
         inert={blocked ? true : undefined}
-        {...(desk ? { sandbox: appTabSandbox(false), allow: "camera 'none'; microphone 'none'; display-capture 'none'; midi 'none'; geolocation 'none'" } : appTabFrameProps(isolated))}
+        {...(desk || restrictedSurface
+          ? {
+              sandbox: appTabSandbox(false),
+              allow:
+                "camera 'none'; microphone 'none'; display-capture 'none'; midi 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'",
+            }
+          : appTabFrameProps(isolated))}
         referrerPolicy="no-referrer"
-        style={{ display: "block", width: "100%", height: "100%", border: "none", background: "transparent" }}
+        style={{
+          display: "block",
+          width: "100%",
+          height: "100%",
+          border: "none",
+          background: "transparent",
+          ...(surface?.kind === "modal"
+            ? { position: "relative", zIndex: 1 }
+            : {}),
+        }}
         onLoad={() => {
           // New Classic shims request after load. Retire the previous
           // document even if its pagehide message never arrived.
           for (const req of captureIds.current.values()) {
             if (req.reply) cancelMedia(req, "cancelled")
           }
+          if (
+            modalLoadCountRef.current > 0 &&
+            !modalReadySinceLoadRef.current &&
+            surfaceRef.current?.kind === "modal"
+          ) {
+            lastModalSlotsRef.current = null
+            surfaceRef.current.onDashboardSlots?.({ contentHeight: 0, slots: [] })
+          }
+          modalReadySinceLoadRef.current = false
+          modalLoadCountRef.current += 1
           setFrameLoaded(true)
-          appWindow.announce()
+          if (!restrictedSurface) appWindow.announce()
           postTheme()
           // The bridge announces itself when its script runs; a document
           // that never asks still gets the conversation it was opened for.
           postContext()
         }}
       />
-      {!surface && !frameLoaded ? (
+      {!compactSurface && !frameLoaded ? (
         <Box
           sx={{
             position: "absolute",
@@ -2488,6 +3012,7 @@ export function PluginTabView({
   onClose?: () => void
   onPaneWidth?: (share: number) => void
 }) {
+  const fr = useContext(French)
   if (tab.kind === "app")
     return (
       <AppTab
@@ -2499,20 +3024,32 @@ export function PluginTabView({
         onPaneWidth={onPaneWidth}
       />
     )
-  if (tab.kind === "iframe" && tab.url && /^https:\/\//.test(tab.url)) {
+  if (tab.kind === "iframe") {
+    if (!isSafeHttpsIframeUrl(tab.url)) {
+      return (
+        <Box sx={{ p: 2 }}>
+          <Alert severity="error">
+            {fr
+              ? "URL externe invalide (HTTPS requis)."
+              : "Invalid external URL (HTTPS required)."}
+          </Alert>
+        </Box>
+      )
+    }
     return (
       <Box sx={{ height: "100%", width: "100%" }}>
         <iframe
           title={tab.title}
           src={tab.url}
           sandbox="allow-scripts allow-forms allow-popups"
+          allow="camera 'none'; microphone 'none'; geolocation 'none'; display-capture 'none'; clipboard-read 'none'; clipboard-write 'none'; midi 'none'"
           referrerPolicy="no-referrer"
           style={{ width: "100%", height: "100%", border: "none" }}
         />
       </Box>
     )
   }
-  return <PageTab tab={tab} />
+  return <PageTab tab={tab} fr={fr} />
 }
 
 function AppsLoadState({ status }: { status: PluginsViewStatus }) {
@@ -2762,6 +3299,7 @@ function AppsLauncher({
   const [folderId, setFolderId] = useState<string | null>(null)
   const [details, setDetails] = useState<PluginTab | null>(null)
   const titleId = useId()
+  const embeds = usePluginEmbedsOptional()
   useBackLayer(folderId !== null, () => setFolderId(null), { name: "folder" })
   const [order, setOrder] = useState("custom")
   const mobile = useMobile()
@@ -3117,6 +3655,17 @@ function AppsLauncher({
                       >
                         Ouvrir
                       </Button>
+                      {embeds?.openModal && (
+                        <Button
+                          onClick={() => {
+                            const key = details.key
+                            flushSync(() => setDetails(null))
+                            embeds.openModal({ tabKey: key })
+                          }}
+                        >
+                          {embeds.fr ? "Ouvrir en modale" : "Open in modal"}
+                        </Button>
+                      )}
                       {onSplit && (
                         <Button
                           onClick={() => {

@@ -194,11 +194,39 @@ nav.dash-actions {
   gap: 10px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
+.dash-apps .ob-app-tile-wrap {
+  position: relative;
+  min-width: 0;
+}
 .dash-apps .ob-app-tile {
   min-height: 64px;
+  width: 100%;
   padding: 12px;
+  padding-right: 44px;
   border-radius: 12px;
   font-size: inherit;
+}
+.dash-apps .ob-app-tile-modal-btn {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ob-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.dash-apps .ob-app-tile-modal-btn:hover,
+.dash-apps .ob-app-tile-modal-btn:focus-visible {
+  background: color-mix(in srgb, var(--ob-text) 10%, transparent);
+  color: var(--ob-text);
 }
 .dash-assistant {
   flex-direction: column;
@@ -260,6 +288,10 @@ nav.dash-actions {
 @media (pointer: coarse) {
   .ob-dashboard .dash-assistant .dash-actions button {
     min-height: 44px;
+  }
+  .dash-apps .ob-app-tile-modal-btn {
+    width: 36px;
+    height: 36px;
   }
 }
 nav.dash-actions {

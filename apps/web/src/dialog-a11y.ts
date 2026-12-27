@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useSyncExternalStore } from "react"
 import { useBackLayer } from "./back-nav"
 
 const FOCUSABLE =
@@ -10,14 +10,36 @@ const FOCUSABLE =
  * handles Escape. Pure bookkeeping, unit-tested without a DOM.
  */
 const overlayStack: symbol[] = []
+const overlayListeners = new Set<() => void>()
+
+function emitOverlayChange() {
+  for (const listener of overlayListeners) {
+    try {
+      listener()
+    } catch {
+      /* ignore listener errors */
+    }
+  }
+}
+
+export function subscribeOverlayDepth(listener: () => void): () => void {
+  overlayListeners.add(listener)
+  return () => {
+    overlayListeners.delete(listener)
+  }
+}
 
 export function registerOverlay(id: symbol) {
   overlayStack.push(id)
+  emitOverlayChange()
 }
 
 export function unregisterOverlay(id: symbol) {
   const index = overlayStack.lastIndexOf(id)
-  if (index !== -1) overlayStack.splice(index, 1)
+  if (index !== -1) {
+    overlayStack.splice(index, 1)
+    emitOverlayChange()
+  }
 }
 
 export function isTopOverlay(id: symbol): boolean {
@@ -27,6 +49,11 @@ export function isTopOverlay(id: symbol): boolean {
 /** Test/visibility helper. */
 export function overlayDepth(): number {
   return overlayStack.length
+}
+
+/** Reactive subscription to overlayStack depth for shell chrome & docks. */
+export function useOverlayDepth(): number {
+  return useSyncExternalStore(subscribeOverlayDepth, overlayDepth, () => 0)
 }
 
 /**
@@ -90,7 +117,14 @@ export function useOverlayA11y(
   onClose: () => void,
   rootRef?: React.RefObject<HTMLElement | null>,
   suspendEscape?: boolean,
-  opts?: { backName?: string; backEnabled?: boolean; reopen?: () => void },
+  opts?: {
+    backName?: string
+    backEnabled?: boolean
+    reopen?: () => void
+    overlayIdRef?: React.MutableRefObject<symbol | null>
+    /** Optional escape interceptor (read via ref). Return true to consume Escape without closing the overlay. */
+    onBeforeEscape?: () => boolean
+  },
 ) {
   useBackLayer(open, onClose, {
     name: opts?.backName ?? "overlay",
@@ -99,6 +133,8 @@ export function useOverlayA11y(
     enabled: opts?.backEnabled !== false,
   })
   const idRef = useRef<symbol | null>(null)
+  const onBeforeEscapeRef = useRef(opts?.onBeforeEscape)
+  onBeforeEscapeRef.current = opts?.onBeforeEscape
   // The trigger is captured at RENDER time, when `open` first flips true —
   // before React commits the overlay. A dialog field carrying autoFocus
   // takes focus during the commit, so an effect-time capture would record
@@ -116,6 +152,7 @@ export function useOverlayA11y(
     if (!open) return
     const id = Symbol("overlay")
     idRef.current = id
+    if (opts?.overlayIdRef) opts.overlayIdRef.current = id
     registerOverlay(id)
     const focusTimer = window.setTimeout(() => {
       const root = rootRef?.current
@@ -125,8 +162,9 @@ export function useOverlayA11y(
     }, 0)
     const onKey = (event: KeyboardEvent) => {
       if (!isTopOverlay(id)) return
-      if (event.key === "Escape" && !suspendEscape) {
+      if (event.key === "Escape" && !event.isComposing && !suspendEscape) {
         event.stopPropagation()
+        if (onBeforeEscapeRef.current?.()) return
         onClose()
         return
       }
@@ -161,6 +199,7 @@ export function useOverlayA11y(
       window.clearTimeout(focusTimer)
       unregisterOverlay(id)
       if (idRef.current === id) idRef.current = null
+      if (opts?.overlayIdRef?.current === id) opts.overlayIdRef.current = null
       window.removeEventListener("keydown", onKey, true)
       const trigger = triggerRef.current
       if (trigger && document.contains(trigger)) trigger.focus?.()

@@ -1,5 +1,5 @@
 import Dialog, { type DialogProps } from "@shpaw415/mui-lite/Dialog"
-import { useCallback, useRef } from "react"
+import { type MutableRefObject, useCallback, useRef } from "react"
 import { useOverlayA11y } from "./dialog-a11y"
 
 export type AccessibleDialogProps = DialogProps & {
@@ -9,6 +9,12 @@ export type AccessibleDialogProps = DialogProps & {
   disableBackClose?: boolean
   /** Mark the dialog paper as protected from remote/plugin UI control. */
   uiProtected?: boolean
+  /** Optional back-nav layer name (defaults to "dialog"). */
+  backName?: string
+  /** Optional ref receiving the active overlay stack symbol for isTopOverlay checks. */
+  overlayIdRef?: MutableRefObject<symbol | null>
+  /** Optional Escape interceptor (read via ref). Return true to consume Escape without closing the dialog. */
+  onBeforeEscape?: () => boolean
 }
 
 /**
@@ -28,6 +34,9 @@ export function AccessibleDialog({
   suspendEscape,
   disableBackClose,
   uiProtected,
+  backName,
+  overlayIdRef,
+  onBeforeEscape,
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
   slotProps,
@@ -42,7 +51,12 @@ export function AccessibleDialog({
     handleClose,
     paperRef,
     Boolean(suspendEscape) || !onClose,
-    { backName: "dialog", backEnabled: !disableBackClose && Boolean(onClose) },
+    {
+      backName: backName ?? "dialog",
+      backEnabled: !disableBackClose && Boolean(onClose),
+      overlayIdRef,
+      onBeforeEscape,
+    },
   )
   return (
     <Dialog

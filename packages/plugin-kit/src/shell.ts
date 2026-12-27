@@ -1,5 +1,12 @@
 import { DASHBOARD_DESTINATIONS, DASHBOARD_SLOTS, nativeSlotAllowed, type DashboardActionName, type DashboardDestination } from "./dashboard-actions"
-import type { ManifestIssue } from "./manifest"
+import { compareApiVersion, type ManifestIssue } from "./manifest"
+
+export const EMBED_SLOTS = ["home", "chat", "dock"] as const
+export type EmbedSlot = (typeof EMBED_SLOTS)[number]
+export const PLUGIN_MODAL_SIZES = ["compact", "medium", "large"] as const
+export type PluginModalSize = (typeof PLUGIN_MODAL_SIZES)[number]
+export const MODAL_SIZES = [...PLUGIN_MODAL_SIZES, "fullscreen"] as const
+export type ModalSize = (typeof MODAL_SIZES)[number]
 
 export const SHELL_SLOTS = [
   "thread.contextMenu",
@@ -20,7 +27,9 @@ export function pluginPathOk(value: unknown): value is string {
 const corners = ["top-left", "top-right", "bottom-left", "bottom-right"] as const
 type Size = { width: number; height: number }
 type Surface = Partial<Size> & { id: string; title: string }
-export type PluginModal = Surface & { path: string; dismissible?: boolean }
+export type PluginModal =
+  | (Surface & { path: string; tab?: never; dismissible?: boolean })
+  | (Surface & { tab: string; path?: never; dismissible?: boolean })
 export type FloatingVisibility = "global" | {
   include?: string[]
   exclude?: string[]
@@ -146,6 +155,7 @@ export function validateShell(
   allowModals = false,
   configs: unknown = [],
   dashboardActions: readonly DashboardActionName[] = [],
+  minApiVersion?: string,
 ) {
   const error = (path: string, message: string) => {
     issues.push({ path: `dashboard.${path}`, message })
@@ -162,11 +172,16 @@ export function validateShell(
       (a) => a?.id,
     ),
   )
+  const rawTabs = Array.isArray(dashboard.tabs) ? dashboard.tabs : []
   const tabs = new Set(
-    (Array.isArray(dashboard.tabs) ? dashboard.tabs : [])
-      .filter((t) => t?.kind === "app")
-      .map((t) => t.id),
+    rawTabs.filter((t) => t?.kind === "app").map((t) => t.id),
   )
+  const allTabs = new Map<string, string>()
+  for (const t of rawTabs) {
+    if (typeof t?.id === "string" && typeof t?.kind === "string") {
+      allTabs.set(t.id, t.kind)
+    }
+  }
   function text(value: unknown, max: number) {
     return typeof value === "string" && value.trim() && value.length <= max
   }
@@ -204,6 +219,7 @@ export function validateShell(
       error(`${path}.path`, "Expected a local / path and dashboard.pages.entry")
   }
   const modals = new Set<string>()
+  let checkedModalTabApi = false
   for (const [i, item] of list("modals", 8).entries()) {
     const path = `modals[${i}]`
     if (!allowModals) error(path, "Requires permissions.modals")
@@ -212,7 +228,27 @@ export function validateShell(
       continue
     }
     surface(item, path, modals)
-    if (item.path === undefined) error(`${path}.path`, "Required")
+    const hasPath = item.path !== undefined
+    const hasTab = item.tab !== undefined
+    if (hasPath === hasTab) {
+      error(path, "Specify exactly one of path or tab")
+    } else if (hasTab) {
+      if (!checkedModalTabApi) {
+        checkedModalTabApi = true
+        if (typeof minApiVersion !== "string" || compareApiVersion(minApiVersion, "1.9.0") < 0) {
+          issues.push({
+            path: "compatibility.minApiVersion",
+            message: "dashboard.modals[].tab requires plugin API 1.9.0 or later",
+          })
+        }
+      }
+      const tabKind = typeof item.tab === "string" ? allTabs.get(item.tab) : undefined
+      if (!tabKind) {
+        error(`${path}.tab`, "Reference an own declared dashboard tab")
+      } else if (tabKind !== "app" && item.dismissible === false) {
+        error(`${path}.dismissible`, "page and iframe tab modals must remain dismissible")
+      }
+    }
     if (item.dismissible !== undefined && typeof item.dismissible !== "boolean")
       error(`${path}.dismissible`, "Expected a boolean")
   }

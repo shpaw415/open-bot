@@ -995,13 +995,15 @@
           }
         },
         "modals": {
-          "description": "Requires permissions.modals and dashboard.pages.entry.",
+          "description": "Requires permissions.modals. Use path (with dashboard.pages.entry) or tab (API 1.8.0+, referencing any declared dashboard.tabs[].id).",
           "type": "array", "maxItems": 8,
           "items": {
-            "type": "object", "additionalProperties": false, "required": ["id", "title", "path"],
+            "type": "object", "additionalProperties": false, "required": ["id", "title"],
+            "oneOf": [{ "required": ["path"] }, { "required": ["tab"] }],
             "properties": {
               "id": { "$ref": "#/$defs/shellId" }, "title": { "$ref": "#/$defs/shellText" },
-              "path": { "$ref": "#/$defs/localPath" }, "dismissible": { "type": "boolean" },
+              "path": { "$ref": "#/$defs/localPath" }, "tab": { "$ref": "#/$defs/shellId" },
+              "dismissible": { "type": "boolean" },
               "width": { "$ref": "#/$defs/pixels" }, "height": { "$ref": "#/$defs/pixels" }
             }
           }

@@ -15,7 +15,10 @@ import {
   isFilepathRef,
   stripFilepathPrefix,
 } from "../../../packages/plugin-kit/src/manifest"
-import { EXTENSION_PATTERN } from "../../../packages/plugin-kit/src/shell"
+import {
+  EXTENSION_PATTERN,
+  type PluginModalSize,
+} from "../../../packages/plugin-kit/src/shell"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
@@ -26,10 +29,13 @@ import { usePaneNav } from "./back-nav"
 import { listenFrame, sendToFrame } from "./desktop/frame-transport"
 import { type DesktopPeer, sameDocument, soleReview } from "./desktop/peer"
 import { overlayDepth } from "./dialog-a11y"
+import { autoPopupAllowed } from "./PluginFloating"
+import { usePluginEmbedsOptional } from "./plugin-embed-context"
 import { French } from "./plugin-handoff"
 import {
   pluginPanelUrl,
   pluginPathShape,
+  stripReservedEmbedPathParams,
   validateLaunchParams,
 } from "./plugin-panel"
 import type { PluginTab } from "./plugin-tabs"
@@ -692,6 +698,29 @@ function desktopCandidates(
   return choices
 }
 
+const MODAL_OPEN_RATE_MAX = 5
+const MODAL_OPEN_RATE_WINDOW_MS = 60_000
+const MODAL_DISMISS_COOLDOWN_MS = 30_000
+const modalOpenWindows = new Map<string, number[]>()
+
+export function resetPluginModalRateLimitsForTest() {
+  modalOpenWindows.clear()
+}
+
+function allowPluginModalOpen(installKey: string): boolean {
+  const now = Date.now()
+  const times = (modalOpenWindows.get(installKey) ?? []).filter(
+    (t) => now - t < MODAL_OPEN_RATE_WINDOW_MS,
+  )
+  if (times.length >= MODAL_OPEN_RATE_MAX) {
+    modalOpenWindows.set(installKey, times)
+    return false
+  }
+  times.push(now)
+  modalOpenWindows.set(installKey, times)
+  return true
+}
+
 type OpenChooser = {
   handle?: string
   embed?: () => void
@@ -700,8 +729,10 @@ type OpenChooser = {
   candidates: Candidate[]
   path: string | null
   params: Record<string, unknown> | null
-  target: "split" | "current"
+  target: "split" | "current" | "modal"
   width: number | null
+  modalSize?: PluginModalSize
+  confirmModal?: boolean
   from: string
   fromPluginId: string
   expires: number
@@ -720,12 +751,14 @@ export function usePluginAppBridge(
   isSurface = false,
   readyFrameRef?: RefObject<Window | null>,
   desktop?: DesktopPeer,
+  listOnly = false,
 ) {
   const owner = useRef(desktop)
   owner.current = desktop
   const isDesktop = !!desktop
   const store = usePluginsOptional()
   const host = useContext(WindowContext)
+  const embeds = usePluginEmbedsOptional()
   const { active } = usePaneNav()
   const fr = useContext(French)
   const [chooser, setChooser] = useState<OpenChooser | null>(null)
@@ -738,6 +771,7 @@ export function usePluginAppBridge(
     identity,
     store,
     host,
+    embeds,
     active,
     passive,
     visible,
@@ -745,12 +779,14 @@ export function usePluginAppBridge(
     readyFrameRef,
     split,
     isSurface,
+    listOnly,
   })
   latest.current = {
     tab,
     identity,
     store,
     host,
+    embeds,
     active,
     passive,
     visible,
@@ -758,6 +794,7 @@ export function usePluginAppBridge(
     readyFrameRef,
     split,
     isSurface,
+    listOnly,
   }
 
   useEffect(() => {
@@ -847,7 +884,11 @@ export function usePluginAppBridge(
 
   useEffect(() => {
     if (!chooser) return
-    if (desktop && (!desktop.active() || !sameDocument(desktop, chooser.handle))) {
+    if (
+      !visible ||
+      !active ||
+      (desktop && (!desktop.active() || !sameDocument(desktop, chooser.handle)))
+    ) {
       finishChooser(chooser, { ok: false, code: "cancelled", message: "Window changed" })
       return
     }
@@ -861,8 +902,22 @@ export function usePluginAppBridge(
         }),
       remaining,
     )
-    return () => clearTimeout(timer)
-  }, [chooser, finishChooser, desktop])
+    const onVisibility = () => {
+      if (document.hidden) {
+        finishChooser(chooser, { ok: false, code: "cancelled", message: "Window hidden" })
+      }
+    }
+    const onPageHide = () => {
+      finishChooser(chooser, { ok: false, code: "cancelled", message: "Page hidden" })
+    }
+    document.addEventListener("visibilitychange", onVisibility)
+    window.addEventListener("pagehide", onPageHide)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener("visibilitychange", onVisibility)
+      window.removeEventListener("pagehide", onPageHide)
+    }
+  }, [chooser, finishChooser, desktop, visible, active])
 
   const openEntry = useCallback(
     (
@@ -870,10 +925,23 @@ export function usePluginAppBridge(
       opts: {
         path: string | null
         params: Record<string, unknown> | null
-        target: "split" | "current"
+        target: "split" | "current" | "modal"
         width: number | null
+        modalSize?: PluginModalSize
       },
     ): boolean => {
+      if (opts.target === "modal") {
+        const { embeds: liveEmbeds, tab: callerTab } = latest.current
+        if (!liveEmbeds?.openModal) return false
+        const cleanPath = stripReservedEmbedPathParams(opts.path) ?? null
+        return liveEmbeds.openModal({
+          tabKey: entry.app,
+          path: cleanPath,
+          params: opts.params,
+          size: opts.modalSize ?? "large",
+          openedByPluginId: callerTab.pluginId,
+        })
+      }
       const { host } = latest.current
       if (!host) return false
       const url = pluginPanelUrl(entry.app, {
@@ -969,12 +1037,13 @@ export function usePluginAppBridge(
         const fields = data.type === "apps-list" ? ["filter"] :
           data.type === "apps-verify-files" ? ["params"] :
           ["app","pluginId","tab","path","params","extension","format",
-            ...(data.type === "apps-open" ? ["target","placement","width"] : ["forceEmbed"])]
+            ...(data.type === "apps-open" ? ["target","placement","width","modalSize"] : ["forceEmbed"])]
         if (Object.keys(data).some(key => !["id","type","source", ...fields].includes(key)) ||
             ["app","pluginId","tab","path","extension","format"].some(key => data[key] !== undefined &&
               (typeof data[key] !== "string" || !data[key].trim() ||
                data[key].length > (key === "extension" || key === "format" ? 2048 : 512))) ||
-            (data.width !== undefined && typeof data.width !== "number"))
+            (data.width !== undefined && typeof data.width !== "number") ||
+            (data.modalSize !== undefined && typeof data.modalSize !== "string"))
           return deny("invalid_request")
       }
       if (data.type === "apps-list") {
@@ -1005,6 +1074,9 @@ export function usePluginAppBridge(
         return postReply(source, id, { ok: true, value: items })
       }
 
+      if (latest.current.listOnly || latest.current.isSurface) {
+        return deny("unavailable", "App bridge unavailable")
+      }
       if (parent && !parent.active()) return deny("unavailable", "Window inactive")
       const desktopBinding = handle ? { handle, pluginId: liveTab.pluginId } : undefined
       if (data.type === "apps-verify-files") {
@@ -1085,12 +1157,19 @@ export function usePluginAppBridge(
         })
       }
 
-      const offer = (candidates: Candidate[], label: string, target: "split" | "current",
-          width: number | null, embed?: () => void) => {
+      const offer = (
+        candidates: Candidate[],
+        label: string,
+        target: "split" | "current" | "modal",
+        width: number | null,
+        embed?: () => void,
+        modalSize?: PluginModalSize,
+        confirmModal?: boolean,
+      ) => {
         if (currentChooser.current || activeChooserOwner !== null) return deny("apps_busy")
         if (!candidates.length) return deny("apps_unavailable")
         const item: OpenChooser = {
-          id, handle, extension: label, candidates, path, params, target, width, embed,
+          id, handle, extension: label, candidates, path, params, target, width, embed, modalSize, confirmModal,
           from: liveTab.pluginName || liveTab.pluginId,
           fromPluginId: liveTab.pluginId, expires: Date.now() + 120_000, source,
         }
@@ -1105,11 +1184,13 @@ export function usePluginAppBridge(
             identity: curIdentity,
             store: curStore,
             host: curHost,
+            embeds: curEmbeds,
             active: curActive,
             passive: curPassive,
             visible: curVisible,
+            isSurface: curIsSurface,
           } = latest.current
-          if (curPassive || !curIdentity || !curTab.installId || !curTab.pluginId) {
+          if (curPassive || curIsSurface || !curIdentity || !curTab.installId || !curTab.pluginId) {
             return deny("unavailable", "App bridge unavailable")
           }
           if (
@@ -1132,7 +1213,26 @@ export function usePluginAppBridge(
           if (overlayDepth()) {
             return deny("unavailable", "Window inactive")
           }
-          if (!curHost) return deny("unavailable", "Window host unavailable")
+          if (!curHost) {
+            return deny("unavailable", "Window host unavailable")
+          }
+          if (targetMode === "modal") {
+            if (!curEmbeds?.openModal) {
+              return deny("unavailable", "Modal host unavailable")
+            }
+            if (!autoPopupAllowed(curIdentity, curTab.pluginId)) {
+              return deny("denied", "Modal popups are disabled for this plugin")
+            }
+            if (
+              Date.now() - curEmbeds.lastDismissedAt(curTab.pluginId) <
+              MODAL_DISMISS_COOLDOWN_MS
+            ) {
+              return deny("rate_limited", "Modal recently dismissed")
+            }
+            if (!allowPluginModalOpen(`${curIdentity}:${curTab.installId}`)) {
+              return deny("rate_limited", "Too many modal requests")
+            }
+          }
           const curPlugins =
             curStore && curStore.identityKey === curIdentity ? curStore.plugins : []
           const curFileDefaults =
@@ -1155,8 +1255,31 @@ export function usePluginAppBridge(
                 `No compatible app for ${parsedExt?.label ?? extension}`,
               )
             }
-            return offer(parent ? desktopCandidates(candidates, curPlugins, parent, curIdentity,
-              path, targetMode === "split") : candidates, parsedExt.label, targetMode, width)
+            const prepared: Candidate[] = parent
+              ? desktopCandidates(
+                  candidates,
+                  curPlugins,
+                  parent,
+                  curIdentity,
+                  path,
+                  targetMode === "split",
+                )
+              : candidates.map((cand) => {
+                  const install = curPlugins.find(
+                    (p) => p.enabled && p.pluginId === cand.pluginId,
+                  )
+                  return install
+                    ? { ...cand, installId: install.id, revision: install.frameRevision }
+                    : cand
+                })
+            return offer(
+              prepared,
+              parsedExt.label,
+              targetMode,
+              width,
+              undefined,
+              modalSize,
+            )
           }
 
           const catalog = buildAppCatalog(curPlugins, curFileDefaults, {
@@ -1172,6 +1295,47 @@ export function usePluginAppBridge(
             return deny("apps_unavailable", "Target app is not installed or enabled")
           }
           const effectivePath = path ?? resolved.path
+          if (targetMode === "modal") {
+            if (resolved.pluginId !== curTab.pluginId) {
+              const targetInstall = curPlugins.find(
+                (p) => p.enabled && p.pluginId === resolved.pluginId,
+              )
+              const candidate: Candidate = {
+                ...resolved,
+                installId: targetInstall?.id,
+                revision: targetInstall?.frameRevision,
+              }
+              return offer(
+                [candidate],
+                `${resolved.pluginName} · ${resolved.title}`,
+                "modal",
+                null,
+                undefined,
+                modalSize,
+                true,
+              )
+            }
+            const ok = openEntry(resolved, {
+              path,
+              params,
+              target: "modal",
+              width: null,
+              modalSize,
+            })
+            if (!ok) return deny("pane_refused", "Could not open target modal")
+            return postReply(source, id, {
+              ok: true,
+              value: {
+                status: "opened",
+                app: resolved.app,
+                pluginId: resolved.pluginId,
+                tabId: resolved.tabId,
+                title: resolved.title,
+                path: effectivePath,
+                params,
+              },
+            })
+          }
           // If the target app is already open in split screen, deliver live
           // via apps.onOpen without reloading or refreshing its iframe.
           if (parent && targetMode === "split") {
@@ -1249,19 +1413,46 @@ export function usePluginAppBridge(
         if (overlayDepth()) {
           return deny("unavailable", "Window inactive")
         }
-        if (!liveHost) return deny("unavailable", "Window host unavailable")
         const rawPlacement = data.placement ?? data.target
-        const targetMode: "split" | "current" =
-          rawPlacement === "current" ? "current" : "split"
         if (
           rawPlacement !== undefined &&
           rawPlacement !== "split" &&
-          rawPlacement !== "current"
+          rawPlacement !== "current" &&
+          rawPlacement !== "modal"
         ) {
           return deny("invalid_request", "Invalid target")
         }
+        const targetMode: "split" | "current" | "modal" =
+          rawPlacement === "current"
+            ? "current"
+            : rawPlacement === "modal"
+              ? "modal"
+              : "split"
+        if (!liveHost || latest.current.isSurface) {
+          return deny("unavailable", "Window host unavailable")
+        }
+        if (targetMode === "modal" && !latest.current.embeds?.openModal) {
+          return deny("unavailable", "Modal host unavailable")
+        }
+        let modalSize: PluginModalSize | undefined
+        if (data.modalSize !== undefined && data.modalSize !== null) {
+          if (targetMode !== "modal") {
+            return deny("invalid_request", "modalSize requires target: modal")
+          }
+          if (
+            data.modalSize !== "compact" &&
+            data.modalSize !== "medium" &&
+            data.modalSize !== "large"
+          ) {
+            return deny("invalid_request", "Invalid modalSize")
+          }
+          modalSize = data.modalSize
+        }
         let width: number | null = null
         if (data.width !== undefined && data.width !== null) {
+          if (targetMode === "modal") {
+            return deny("invalid_request", "width is not valid for target: modal")
+          }
           const parsedWidth = Number(data.width)
           if (!(parsedWidth >= 0.25 && parsedWidth <= 0.75)) {
             return deny("invalid_request", "Width must be between 0.25 and 0.75")
@@ -1431,9 +1622,12 @@ export function usePluginAppBridge(
     }
 
     const off = listenFrame(frameRef, receive)
+    const frameEl = frameRef.current
+    frameEl?.addEventListener("load", cancelPending)
     return () => {
       controller.abort()
       off()
+      frameEl?.removeEventListener("load", cancelPending)
       cancelPending()
       if (activeChooserOwner === chooserOwner.current) activeChooserOwner = null
     }
@@ -1441,9 +1635,17 @@ export function usePluginAppBridge(
 
   if (!chooser) return null
 
-  const title = fr
-    ? `Ouvrir avec… (${chooser.extension})`
-    : `Open with… (${chooser.extension})`
+  const title = chooser.confirmModal
+    ? fr
+      ? `Ouvrir en modale : ${chooser.extension}`
+      : `Open in modal: ${chooser.extension}`
+    : chooser.target === "modal"
+      ? fr
+        ? `Ouvrir en modale avec… (${chooser.extension})`
+        : `Open in modal with… (${chooser.extension})`
+      : fr
+        ? `Ouvrir avec… (${chooser.extension})`
+        : `Open with… (${chooser.extension})`
   const rawFileLabelRaw =
     typeof chooser.params?.file === "string"
       ? chooser.params.file
@@ -1497,7 +1699,7 @@ export function usePluginAppBridge(
               key={candidate.app + ":" + (candidate.instance?.label ?? "")}
               variant={candidate.preferred ? "contained" : "outlined"}
               onClick={(e) => {
-                if (!e.isTrusted || currentChooser.current !== chooser || (owner.current && !soleReview(e.currentTarget))) return
+                if (!e.isTrusted || currentChooser.current !== chooser || !soleReview(e.currentTarget)) return
                 const caller = owner.current
                 if (!sameDocument(caller, chooser.handle) || (caller && !caller.active()) ||
                     document.hidden || Date.now() >= chooser.expires) {
@@ -1513,7 +1715,8 @@ export function usePluginAppBridge(
                   (p) =>
                     p.enabled &&
                     p.pluginId === candidate.pluginId &&
-                    (!caller || (candidate.installId === p.id && candidate.revision === p.frameRevision)) &&
+                    (candidate.installId === undefined ||
+                      (candidate.installId === p.id && candidate.revision === p.frameRevision)) &&
                     p.manifest.dashboard?.tabs?.some(
                       (t) => t.kind === "app" && t.id === candidate.tabId,
                     ),
@@ -1587,6 +1790,7 @@ export function usePluginAppBridge(
                   params: chooser.params,
                   target: chooser.target,
                   width: chooser.width,
+                  modalSize: chooser.modalSize,
                 })
                 if (ok)
                   finishChooser(chooser, {

@@ -2923,4 +2923,11 @@ describe("the tag's manifest against the reviewed one, on every release", () => 
       "The submitted manifest is not a valid manifest at `license`",
     )
   })
+
+  test("security review prompt includes dashboard.modals[].tab and apps.open modal rules", () => {
+    const req = glmReviewRequest("review plugin")
+    const sys = (req.messages as { role: string; content: string }[])[0]!.content
+    expect(sys).toContain("dashboard.modals[].tab")
+    expect(sys).toContain('target: "modal"')
+  })
 })

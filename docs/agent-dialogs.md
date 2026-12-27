@@ -35,7 +35,15 @@ The dashboard returns one object keyed by field ID. An empty optional input can 
 
 ## Custom views in React
 
-Export a default component from one TSX file. The desktop compiler provides React, the mount and the `App` wrapper from `@open-bot/plugin-ui`. Your component receives `language` (`en` or `fr`) and `dialog` with the methods below. Use static imports from `react` and `@open-bot/plugin-ui`. Avoid local imports, package installation and plugin-specific hooks. The pinned compiler builds a self-contained document on the desktop. The dashboard treats it as untrusted and uses the same sandbox and review step as plain HTML.
+Export a default component from one TSX file. The desktop compiler provides React, the mount and the `App` wrapper from `@open-bot/plugin-ui`. Your component receives `language` (`en` or `fr`), `theme` (reactive host theme `{ mode, tokens }` kept in sync with the dashboard), `PluginDashboard` (declarative target tag for embedding installed plugin dashboards), and `dialog` with the methods below. Use static imports from `react` and `@open-bot/plugin-ui`. Avoid local imports, package installation and plugin-specific hooks. The pinned compiler builds a self-contained document on the desktop. The dashboard treats it as untrusted and uses the same sandbox and review step as plain HTML.
+
+## Composing installed plugin dashboards in a modal
+
+React and HTML agent dialogs can embed one or more installed plugin dashboards (`app`, `page`, or HTTPS `iframe` tabs) alongside custom React components, filters, KPIs, or cross-source charts by placing `<PluginDashboard plugin="..." tab="..." path="..." height="medium" />` (React) or `<open-bot-dashboard plugin="..." tab="..." path="..." height="360"></open-bot-dashboard>` (HTML) inside their layout. See [the multi-dashboard starter](../examples/agent-dialogs/multi-dashboard.tsx).
+
+- **Host-owned isolation:** The sandboxed dialog iframe never nests plugin iframes (`frame-src 'none'` stays intact) and never receives plugin data or tokens. Instead, the host observes the placeholder tag rectangles and overlays real host-mounted dashboards (`slot="modal-embed"`, opaque-origin sandbox, passive desktop wake policy) in a unified modal scroll container.
+- **Consent & anti-clickjacking:** Every `<open-bot-dashboard>` slot inside an agent dialog starts as a host-owned preview card showing plugin name, ID, tab title, and validated path. Clicking **Load** (or **Load all (N)** in the top consent banner when 2+ slots are present) requires a trusted user click (`e.isTrusted`) after a brief settling cooldown whenever slot coordinates shift. Mutating `plugin`, `tab`, or `path` invalidates approval and requires fresh confirmation.
+- **Layout & limits:** Up to 6 live dashboard slots per modal. Use responsive grids (`display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px;`) so slots stay at least `240×180px` and never overlap; overlapping or undersized tags fall back cleanly into a host stack below the dialog view. Keyboard focus reaches host-mounted dashboard cards in reading order after the custom dialog content; pressing Escape inside any mounted dashboard dismisses the modal cleanly.
 
 ## Shared sandbox bridge
 

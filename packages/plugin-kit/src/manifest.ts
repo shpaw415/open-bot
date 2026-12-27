@@ -44,7 +44,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.8.0"
+export const PLUGIN_API_VERSION = "1.9.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -2909,7 +2909,20 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
       issues.push({ path: "compatibility.minApiVersion", message: "Appearance presets require plugin API 1.6.0 or later" })
     issues.push(...validateAppearance(input.dashboard.appearance, input.dashboard.themes))
   }
-  validateShell(isRecord(input.dashboard) ? input.dashboard : {}, issues, input.textbox, modals, configs, dashboardActions)
+  const minApiVersion =
+    isRecord(input.compatibility) &&
+    typeof input.compatibility.minApiVersion === "string"
+      ? input.compatibility.minApiVersion
+      : undefined
+  validateShell(
+    isRecord(input.dashboard) ? input.dashboard : {},
+    issues,
+    input.textbox,
+    modals,
+    configs,
+    dashboardActions,
+    minApiVersion,
+  )
 
   if (input.opencode !== undefined) {
     const opencode = input.opencode

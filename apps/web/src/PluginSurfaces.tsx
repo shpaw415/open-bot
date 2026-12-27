@@ -2,19 +2,42 @@ import Button from "@shpaw415/mui-lite/Button"
 import {
   type ComponentProps,
   createContext,
+  type MutableRefObject,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react"
 import { AccessibleDialog } from "./AccessibleDialog"
 import { api } from "./api"
+import { isTopOverlay } from "./dialog-a11y"
 import { useEventStream } from "./hooks"
+import {
+  isProtectedEmbedRoute,
+  usePluginEmbedsOptional,
+} from "./plugin-embed-context"
 import { autoPopupAllowed, PluginFloating } from "./PluginFloating"
 import { PluginInbox } from "./plugin-inbox"
-import { AppTab, type AppTabSurface } from "./plugin-tabs"
-import type { InstalledPluginInfo as Plugin } from "./plugin-ui"
+import {
+  ModalSlotWorkspace,
+  parseModalDashboardSlots,
+  type ParsedModalDashboardSlot,
+} from "./plugin-modal-slots"
+import {
+  AppTab,
+  type AppTabSurface,
+  isSafeHttpsIframeUrl,
+  PageTab,
+  type PluginTab,
+  pluginTabs,
+} from "./plugin-tabs"
+import {
+  type InstalledPluginInfo as Plugin,
+  usePluginsOptional,
+} from "./plugin-ui"
 
 const Account = createContext("")
 const endpoint = "/api/plugins/interactions"
@@ -47,12 +70,16 @@ export function SurfaceFrame({
   title,
   surface,
   passive = false,
+  tabId,
+  frameRevision,
 }: {
   plugin: Plugin
   path: string
   title: string
   surface: AppTabSurface
   passive?: boolean
+  tabId?: string
+  frameRevision?: string
 }) {
   return (
     <AppTab
@@ -61,10 +88,11 @@ export function SurfaceFrame({
       surface={surface}
       tab={{
         key: `${plugin.id}:${surface.kind}:${surface.id}`,
-        tabId: surface.id,
+        tabId: tabId ?? surface.id,
         kind: "app",
         pluginId: plugin.pluginId,
         installId: plugin.id,
+        frameRevision,
         pluginName: plugin.name,
         path,
         title,
@@ -77,6 +105,200 @@ export function SurfaceFrame({
 function run(pluginId: string, command: string) {
   window.dispatchEvent(
     new CustomEvent("ob-plugin-command", { detail: { pluginId, command } }),
+  )
+}
+
+function PathModalContent({
+  account,
+  plugin,
+  title,
+  path,
+  modalId,
+  modalWidth,
+  modalHeight,
+  data,
+  settle,
+  allowDismiss,
+  onEscape,
+  overlayIdRef,
+  liveTabs,
+  pluginsLoading,
+  layoutSignal,
+  fr,
+}: {
+  account: string
+  plugin: Plugin
+  title: string
+  path: string
+  modalId: string
+  modalWidth: number
+  modalHeight: number
+  data: unknown
+  settle: (status: "submitted" | "dismissed", data?: unknown) => Promise<void>
+  allowDismiss: boolean
+  onEscape: () => void
+  overlayIdRef: MutableRefObject<symbol | null>
+  liveTabs: PluginTab[]
+  pluginsLoading: boolean
+  layoutSignal?: unknown
+  fr: boolean
+}) {
+  const embeds = usePluginEmbedsOptional()
+  const [rawSlots, setRawSlots] = useState<unknown[]>([])
+  const [stageHeight, setStageHeight] = useState(modalHeight)
+  const [approvedKeys, setApprovedKeys] = useState<Set<string>>(() => new Set())
+  const [previouslyApprovedIds, setPreviouslyApprovedIds] = useState<Set<string>>(
+    () => new Set(),
+  )
+  const [standaloneProtected, setStandaloneProtected] = useState(() =>
+    typeof window !== "undefined"
+      ? isProtectedEmbedRoute(
+          window.location.pathname + window.location.search,
+          false,
+          { allowDesk: true },
+        )
+      : false,
+  )
+  useEffect(() => {
+    if (embeds) return
+    const check = () =>
+      setStandaloneProtected(
+        isProtectedEmbedRoute(
+          window.location.pathname + window.location.search,
+          false,
+          { allowDesk: true },
+        ),
+      )
+    window.addEventListener("popstate", check)
+    return () => window.removeEventListener("popstate", check)
+  }, [embeds])
+  const protectedRoute = embeds ? embeds.protectedForModal : standaloneProtected
+
+  useEffect(() => {
+    if (protectedRoute) setRawSlots([])
+  }, [protectedRoute])
+
+  const handleDashboardSlots = useCallback(
+    (payload: { contentHeight: number; slots: unknown[] }) => {
+      const nextSlots = Array.isArray(payload.slots)
+        ? payload.slots.slice(0, 24)
+        : []
+      setRawSlots(nextSlots)
+      if (nextSlots.length === 0) {
+        setStageHeight(modalHeight)
+      } else if (Number.isFinite(payload.contentHeight)) {
+        setStageHeight(
+          Math.max(
+            modalHeight,
+            Math.min(6000, Math.round(payload.contentHeight)),
+          ),
+        )
+      }
+    },
+    [modalHeight],
+  )
+  const fallbackWidth = Math.max(240, modalWidth)
+  const hasValidSlots = useMemo(
+    () =>
+      !protectedRoute &&
+      parseModalDashboardSlots(rawSlots, {
+        stageWidth: fallbackWidth,
+        stageHeight,
+      }).all.length > 0,
+    [protectedRoute, rawSlots, fallbackWidth, stageHeight],
+  )
+
+  const requireConsent = useCallback(
+    (slot: ParsedModalDashboardSlot) => slot.plugin !== plugin.pluginId,
+    [plugin.pluginId],
+  )
+  const approveOne = useCallback((approvalKey: string, slotId: string) => {
+    setApprovedKeys((prev) => {
+      if (prev.has(approvalKey)) return prev
+      const next = new Set(prev)
+      next.add(approvalKey)
+      return next
+    })
+    setPreviouslyApprovedIds((prev) => {
+      if (prev.has(slotId)) return prev
+      const next = new Set(prev)
+      next.add(slotId)
+      return next
+    })
+  }, [])
+  const approveMany = useCallback(
+    (frozenItems: readonly { key: string; slotId: string }[]) => {
+      if (!frozenItems.length) return
+      setApprovedKeys((prev) => {
+        const next = new Set(prev)
+        for (const entry of frozenItems) next.add(entry.key)
+        return next
+      })
+      setPreviouslyApprovedIds((prev) => {
+        const next = new Set(prev)
+        for (const entry of frozenItems) next.add(entry.slotId)
+        return next
+      })
+    },
+    [],
+  )
+
+  return (
+    <div
+      style={{
+        width: "100%",
+        maxWidth: "100%",
+        flex: "1 1 auto",
+        height: hasValidSlots
+          ? `min(${Math.max(modalHeight, 520)}px, 80dvh)`
+          : `min(${modalHeight}px, 70dvh)`,
+        display: "flex",
+        flexDirection: "column",
+        minHeight: 0,
+      }}
+    >
+      <ModalSlotWorkspace
+        rawSlots={rawSlots}
+        stageHeight={stageHeight}
+        fallbackStageWidth={fallbackWidth}
+        emptyStageHeight="100%"
+        account={account}
+        tabs={liveTabs}
+        pluginsLoading={pluginsLoading}
+        protectedRoute={protectedRoute}
+        requireConsent={requireConsent}
+        approvedKeys={approvedKeys}
+        previouslyApprovedIds={previouslyApprovedIds}
+        onApprove={approveOne}
+        onApproveAll={approveMany}
+        overlayIdRef={overlayIdRef}
+        onExpandDashboard={
+          allowDismiss && embeds?.openModal
+            ? (tabKey, p) => embeds.openModal({ tabKey, path: p })
+            : undefined
+        }
+        onEscape={onEscape}
+        desktopPhase={embeds?.desktopPhase ?? "stopped"}
+        waking={embeds?.waking ?? false}
+        onWake={embeds ? () => embeds.wakeDesktop() : undefined}
+        layoutSignal={layoutSignal}
+        fr={fr}
+      >
+        <SurfaceFrame
+          plugin={plugin}
+          title={title}
+          path={path}
+          surface={{
+            kind: "modal",
+            id: modalId,
+            data,
+            settle,
+            onEscape,
+            onDashboardSlots: handleDashboardSlots,
+          }}
+        />
+      </ModalSlotWorkspace>
+    </div>
   )
 }
 
@@ -98,6 +320,8 @@ export function PluginSurfaces({
   const [awake, setAwake] = useState(false)
   const [selected, select] = useState("")
   const [error, setError] = useState("")
+  const overlayIdRef = useRef<symbol | null>(null)
+  const pluginsStore = usePluginsOptional()
   const { subscribe, reconnects } = useEventStream(true)
   const waiting = useRef(new Map<string, Waiter>())
   const refresh = useRef(() => {})
@@ -279,6 +503,42 @@ export function PluginSurfaces({
     }
   }
   const dismiss = () => void settle("dismissed").catch(() => {})
+  const liveTabs = useMemo(() => {
+    if (!account) return []
+    if (pluginsStore) {
+      if (
+        pluginsStore.status !== "ready" ||
+        pluginsStore.error ||
+        pluginsStore.identityKey !== account
+      ) {
+        return []
+      }
+      return pluginTabs(pluginsStore.plugins)
+    }
+    return pluginTabs(plugins)
+  }, [pluginsStore, plugins, account])
+  const pluginsLoading = Boolean(
+    pluginsStore && pluginsStore.status === "loading",
+  )
+  const currentTab: PluginTab | undefined =
+    current && "tab" in current.modal && typeof current.modal.tab === "string"
+      ? liveTabs.find(
+          (t) => t.key === `${current.plugin.pluginId}:${current.modal.tab}`,
+        )
+      : undefined
+  const isTabBacked = Boolean(
+    current && "tab" in current.modal && typeof current.modal.tab === "string",
+  )
+  const allowDismiss =
+    !current ||
+    current.modal.dismissible !== false ||
+    (isTabBacked && currentTab?.kind !== "app")
+  const handleModalEscape = () => {
+    if (!allowDismiss) return
+    if (typeof document !== "undefined" && document.hidden) return
+    if (!overlayIdRef.current || !isTopOverlay(overlayIdRef.current)) return
+    dismiss()
+  }
   return (
     <Account.Provider value={account}>
       <PluginInbox.Provider value={inbox}>{children}</PluginInbox.Provider>
@@ -293,22 +553,27 @@ export function PluginSurfaces({
         <AccessibleDialog
           key={current.requestId}
           open
+          uiProtected
+          overlayIdRef={overlayIdRef}
           slotProps={{
             paper: {
               style: {
                 width: `min(${current.modal.width ?? 560}px, calc(100vw - 24px))`,
                 maxWidth: "calc(100vw - 24px)",
+                maxHeight: "calc(100dvh - 24px)",
                 margin: 12,
+                overflow: "hidden",
               },
             },
           }}
           aria-label={`${current.plugin.name}: ${current.modal.title}`}
-          onClose={current.modal.dismissible === false ? undefined : dismiss}
+          onClose={allowDismiss ? dismiss : undefined}
         >
           <div
             style={{
               display: "flex",
               alignItems: "center",
+              flexShrink: 0,
               padding: "8px 12px 8px 18px",
               gap: 12,
               borderBottom: "1px solid var(--ob-border)",
@@ -347,27 +612,82 @@ export function PluginSurfaces({
                 : "Response not confirmed. Try again."}
             </div>
           )}
-          <div
-            style={{
-              width: "100%",
-              maxWidth: "100%",
-              height: `min(${current.modal.height ?? 420}px, 70dvh)`,
-              display: "flex",
-              minHeight: 0,
-            }}
-          >
-            <SurfaceFrame
+          {isTabBacked ? (
+            <div
+              style={{
+                width: "100%",
+                maxWidth: "100%",
+                height: `min(${current.modal.height ?? 420}px, 70dvh)`,
+                display: "flex",
+                minHeight: 0,
+              }}
+            >
+              {!currentTab ? (
+                <div role="alert" style={{ padding: 16 }}>
+                  {fr
+                    ? "Tableau de bord introuvable ou désactivé."
+                    : "Dashboard tab unavailable or disabled."}
+                </div>
+              ) : currentTab.kind === "page" ? (
+                <PageTab tab={currentTab} embedded fr={fr} />
+              ) : currentTab.kind === "iframe" ? (
+                isSafeHttpsIframeUrl(currentTab.url) ? (
+                  <iframe
+                    title={current.modal.title}
+                    src={currentTab.url}
+                    sandbox="allow-scripts allow-forms allow-popups"
+                    allow="camera 'none'; microphone 'none'; geolocation 'none'; display-capture 'none'; clipboard-read 'none'; clipboard-write 'none'; midi 'none'"
+                    referrerPolicy="no-referrer"
+                    style={{ width: "100%", height: "100%", border: "none" }}
+                  />
+                ) : (
+                  <div role="alert" style={{ padding: 16 }}>
+                    {fr
+                      ? "URL externe invalide (HTTPS requis)."
+                      : "Invalid external URL (HTTPS required)."}
+                  </div>
+                )
+              ) : (
+                <SurfaceFrame
+                  plugin={current.plugin}
+                  title={current.modal.title}
+                  path={currentTab.path ?? "/"}
+                  tabId={currentTab.tabId}
+                  frameRevision={currentTab.frameRevision}
+                  surface={{
+                    kind: "declared-modal",
+                    id: current.id,
+                    data: current.data,
+                    settle,
+                  }}
+                />
+              )}
+            </div>
+          ) : (
+            <PathModalContent
+              key={`${account}:${current.requestId}`}
+              account={account}
               plugin={current.plugin}
               title={current.modal.title}
-              path={current.modal.path}
-              surface={{
-                kind: "modal",
-                id: current.id,
-                data: current.data,
-                settle,
-              }}
+              path={
+                "path" in current.modal && current.modal.path
+                  ? current.modal.path
+                  : "/"
+              }
+              modalId={current.id}
+              modalWidth={current.modal.width ?? 560}
+              modalHeight={current.modal.height ?? 420}
+              data={current.data}
+              settle={settle}
+              allowDismiss={allowDismiss}
+              onEscape={handleModalEscape}
+              overlayIdRef={overlayIdRef}
+              liveTabs={liveTabs}
+              pluginsLoading={pluginsLoading}
+              layoutSignal={error === current.requestId}
+              fr={fr}
             />
-          </div>
+          )}
         </AccessibleDialog>
       )}
     </Account.Provider>

@@ -4,6 +4,7 @@ import { sha256 } from "./passwords"
 import {
   resetPageEmbedStateForTest,
   revokeUserPluginPageAccess,
+  setDesktopPhaseResolverForTest,
   touchPageFrameToken,
 } from "./plugin-pages"
 import { createServer } from "./server"
@@ -29,13 +30,22 @@ const server = createServer(db, {} as never, "127.0.0.1", {
   emit() {},
 } as never)
 
-afterAll(() => server.stop(true))
+afterAll(() => {
+  setDesktopPhaseResolverForTest(null)
+  server.stop(true)
+})
+
+const sameOriginHeaders = () => ({
+  "content-type": "application/json",
+  cookie: "ob_session=tok",
+  origin: `http://127.0.0.1:${server.port}`,
+})
 
 describe("POST /api/pages/frame dispatch", () => {
   test("passive mode is bound to the grant and malformed flags never mint", async () => {
     const mint = (passive: unknown) => fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie: "ob_session=tok" },
+      headers: sameOriginHeaders(),
       body: JSON.stringify({ pluginId: "stock-pro", passive }),
     })
     expect((await mint("true")).status).toBe(400)
@@ -44,13 +54,108 @@ describe("POST /api/pages/frame dispatch", () => {
     expect(touchPageFrameToken(body.frameUrl.split("/")[4] ?? "")?.passive).toBe(true)
   })
 
-  test("mints an app-tab frame token instead of falling into the page proxy", async () => {
-    const res = await fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
+  test("enforces CSRF, auth restrictions, mutual-exclusion, and hostSurface passive wake rules", async () => {
+    // Missing Origin / Sec-Fetch-Site rejected by CSRF check
+    const noOrigin = await fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: "ob_session=tok" },
+      body: JSON.stringify({ pluginId: "stock-pro" }),
+    })
+    expect(noOrigin.status).toBe(403)
+
+    // Cross-origin rejected
+    const crossOrigin = await fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         cookie: "ob_session=tok",
+        origin: "https://evil.example",
       },
+      body: JSON.stringify({ pluginId: "stock-pro" }),
+    })
+    expect(crossOrigin.status).toBe(403)
+
+    // Authorization header rejected
+    const withAuth = await fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
+      method: "POST",
+      headers: { ...sameOriginHeaders(), authorization: "Bearer agent-tok" },
+      body: JSON.stringify({ pluginId: "stock-pro" }),
+    })
+    expect(withAuth.status).toBe(403)
+
+    // Invalid enums and mutual exclusions rejected before desktop/embed dispatch
+    for (const bad of [
+      { pluginId: "stock-pro", hostSurface: "bogus" },
+      { pluginId: "stock-pro", frameSurface: "bogus" },
+      { pluginId: "stock-pro", hostSurface: "embed", frameSurface: "modal" },
+      { pluginId: "stock-pro", hostSurface: "dashboard-modal", embedSlot: "home" },
+      { pluginId: "stock-pro", hostSurface: "embed", embedSlot: "invalid" },
+      { pluginId: "stock-pro", hostSurface: "embed", desktop: { version: 1 } },
+      { pluginId: "stock-pro", hostSurface: "embed", embed: true },
+    ]) {
+      const res = await fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
+        method: "POST",
+        headers: sameOriginHeaders(),
+        body: JSON.stringify(bad),
+      })
+      expect(res.status).toBe(400)
+    }
+
+    // hostSurface: "embed" returns 503 desktop_asleep when desktop is not running
+    setDesktopPhaseResolverForTest(() => "stopped")
+    const asleep = await fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
+      method: "POST",
+      headers: sameOriginHeaders(),
+      body: JSON.stringify({
+        pluginId: "stock-pro",
+        hostSurface: "embed",
+        embedSlot: "home",
+        path: "/view?obthread=ses_leak&x=1",
+      }),
+    })
+    expect(asleep.status).toBe(503)
+    expect(await asleep.json()).toMatchObject({ error: "desktop_asleep" })
+
+    // When desktop is running, hostSurface: "embed" mints an opaque passive grant and strips RESERVED_OB_PARAMS
+    setDesktopPhaseResolverForTest(() => "running")
+    const awake = await fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
+      method: "POST",
+      headers: sameOriginHeaders(),
+      body: JSON.stringify({
+        pluginId: "stock-pro",
+        hostSurface: "embed",
+        embedSlot: "home",
+        passive: false,
+        path: "/view?obthread=ses_leak&obsurface=tab&x=1",
+      }),
+    })
+    expect(awake.status).toBe(200)
+    const awakeBody = (await awake.json()) as {
+      frameUrl: string
+      passive: boolean
+      isolated: boolean
+    }
+    expect(awakeBody.passive).toBe(true)
+    expect(awakeBody.isolated).toBe(false)
+    expect(awakeBody.frameUrl).not.toContain("obthread")
+    expect(awakeBody.frameUrl).not.toContain("obsurface")
+    expect(awakeBody.frameUrl).toContain("x=1")
+    const embedToken = awakeBody.frameUrl.split("/")[4] ?? ""
+    const grant = touchPageFrameToken(embedToken)
+    expect(grant?.hostSurface).toBe("embed")
+    expect(grant?.embedSlot).toBe("home")
+    expect(grant?.passive).toBe(true)
+
+    // Revocation invalidates hostSurface grants immediately
+    revokeUserPluginPageAccess("user-1")
+    expect(touchPageFrameToken(embedToken)).toBeNull()
+    setDesktopPhaseResolverForTest(null)
+  })
+
+  test("mints an app-tab frame token instead of falling into the page proxy", async () => {
+    const res = await fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
+      method: "POST",
+      headers: sameOriginHeaders(),
       body: JSON.stringify({ pluginId: "stock-pro" }),
     })
     expect(res.status).toBe(200)
@@ -62,7 +167,7 @@ describe("POST /api/pages/frame dispatch", () => {
     const mint = (payload: Record<string, unknown>) =>
       fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
         method: "POST",
-        headers: { "content-type": "application/json", cookie: "ob_session=tok" },
+        headers: sameOriginHeaders(),
         body: JSON.stringify({ pluginId: "stock-pro", ...payload }),
       })
 
@@ -165,5 +270,37 @@ describe("POST /api/pages/frame dispatch", () => {
     expect(limited.status).toBe(429)
     expect(await limited.json()).toMatchObject({ code: "rate_limited" })
     resetPageEmbedStateForTest()
+  })
+
+  test("POST /api/pages/frame accepts hostSurface: embed with embedSlot: modal-embed under unconditional opaque isolation", async () => {
+    setDesktopPhaseResolverForTest(() => "running")
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
+        method: "POST",
+        headers: sameOriginHeaders(),
+        body: JSON.stringify({
+          pluginId: "stock-pro",
+          path: "/board?view=1&obthread=evil",
+          hostSurface: "embed",
+          embedSlot: "modal-embed",
+          passive: true,
+        }),
+      })
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as {
+        frameUrl: string
+        isolated?: boolean
+      }
+      expect(body.isolated).toBe(false)
+      expect(body.frameUrl).toContain("view=1")
+      expect(body.frameUrl).not.toContain("obthread")
+      const token =
+        new URL(body.frameUrl, "http://127.0.0.1").pathname.split("/")[4] ?? ""
+      const grant = touchPageFrameToken(token)
+      expect(grant?.hostSurface).toBe("embed")
+      expect(grant?.embedSlot).toBe("modal-embed")
+    } finally {
+      setDesktopPhaseResolverForTest(null)
+    }
   })
 })

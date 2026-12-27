@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { buildDialog } from "./dialog"
 
 test("React dialog inputs are self-contained and limited to the UI library", () => {
@@ -19,4 +21,16 @@ test("React dialog inputs are self-contained and limited to the UI library", () 
   expect(() => buildDialog("export const wrong = 42")).toThrow(
     "React build failed",
   )
+})
+
+test("buildDialog compiles multi-dashboard starter using PluginDashboard prop without breaking size cap", () => {
+  const source = readFileSync(
+    join(import.meta.dir, "../../../examples/agent-dialogs/multi-dashboard.tsx"),
+    "utf8",
+  )
+  const html = buildDialog(source)
+  expect(html).toContain("open-bot-dashboard")
+  expect(html).toContain("sales-crm")
+  expect(html).toContain("metrics")
+  expect(html.length).toBeLessThanOrEqual(320_000)
 })

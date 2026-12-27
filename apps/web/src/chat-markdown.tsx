@@ -1,7 +1,11 @@
 import { memo, useMemo } from "react"
 import Markdown, { type Components, defaultUrlTransform } from "react-markdown"
 import remarkGfm from "remark-gfm"
-import { AssistantCodeBlock, AssistantStreaming } from "./chat-renderers"
+import {
+  AssistantCodeBlock,
+  AssistantStreaming,
+  MarkdownBlockContext,
+} from "./chat-renderers"
 import { ChatLink } from "./chat-link"
 import { chatImageUrl, chatLinkUrl } from "./chat-view"
 import { MarkdownCodeBlock } from "./code-copy"
@@ -96,11 +100,15 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   text,
   assistantStreaming,
   basePath,
+  messageId,
+  segmentIndex,
 }: {
   text: string
   assistantStreaming?: boolean
   /** Folder relative links/images resolve against (file previewer). */
   basePath?: string
+  messageId?: string
+  segmentIndex?: number
 }) {
   const refs = useProjectRefs()
   const plugins = useMemo(
@@ -114,19 +122,25 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     () => (basePath ? makeChatUrlTransform(basePath) : chatUrlTransform),
     [basePath],
   )
+  const blockMeta = useMemo(
+    () => ({ messageId: messageId ?? "", segmentIndex: segmentIndex ?? 0 }),
+    [messageId, segmentIndex],
+  )
   return (
     <AssistantStreaming.Provider value={!!assistantStreaming}>
-      <Markdown
-        remarkPlugins={plugins}
-        urlTransform={urlTransform}
-        components={
-          assistantStreaming === undefined
-            ? markdownComponents
-            : assistantComponents
-        }
-      >
-        {text}
-      </Markdown>
+      <MarkdownBlockContext.Provider value={blockMeta}>
+        <Markdown
+          remarkPlugins={plugins}
+          urlTransform={urlTransform}
+          components={
+            assistantStreaming === undefined
+              ? markdownComponents
+              : assistantComponents
+          }
+        >
+          {text}
+        </Markdown>
+      </MarkdownBlockContext.Provider>
     </AssistantStreaming.Provider>
   )
 })

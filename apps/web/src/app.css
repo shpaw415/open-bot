@@ -492,7 +492,7 @@ body,
 
 /* Very narrow phones: logo-only brand. The link keeps its accessible name
    ("open-bot — go to chat"), so the text node is the thing that yields. */
-@media (max-width: 379px) {
+@media (max-width: 439px) {
   .ob-header-name {
     display: none;
   }
@@ -1087,6 +1087,36 @@ body,
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.6px;
+}
+
+.ob-search-row-wrap {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+}
+
+.ob-search-row-wrap .ob-search-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.ob-search-row-modal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ob-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ob-search-row-modal-btn:hover,
+.ob-search-row-modal-btn:focus-visible {
+  background: rgba(var(--bg-primary, 53, 101, 212), 0.14);
+  color: var(--ob-text);
 }
 
 .ob-search-row {

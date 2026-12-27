@@ -192,15 +192,25 @@ function sendParent(message, ports) {
 }
 var query = new URLSearchParams(location.search);
 var isEmbedded = boot.embedded === true || query.get("obembed") === "1";
-var pluginId = query.get("obplugin") || "";
-var actionId = isEmbedded ? "" : (query.get("obaction") || "");
-var threadId = isEmbedded ? "" : (query.get("obthread") || "");
-var folderId = isEmbedded ? "" : (query.get("obfolderid") || "");
-var folderName = isEmbedded ? "" : (query.get("obfolder") || "");
-var projectSlug = isEmbedded ? "" : (query.get("obproject") || "");
-var projectId = isEmbedded ? "" : (query.get("obprojectid") || "");
-var projectName = isEmbedded ? "" : (query.get("obprojectname") || "");
-var projectInherited = !isEmbedded && query.get("obprojectinherited") === "1";
+var hostSurface = typeof boot.hostSurface === "string" ? boot.hostSurface : "";
+var contextSurface = hostSurface === "embed"
+  ? "embed"
+  : (hostSurface === "dashboard-modal" || hostSurface === "declared-modal" || boot.frameSurface === "modal")
+    ? "modal"
+    : boot.frameSurface === "floating"
+      ? "floating"
+      : "";
+var contextEmbedSlot = hostSurface === "embed" && typeof boot.embedSlot === "string" ? boot.embedSlot : "";
+var noThreadContext = isEmbedded || !!hostSurface;
+var pluginId = (typeof boot.pluginId === "string" && boot.pluginId) || query.get("obplugin") || "";
+var actionId = noThreadContext ? "" : (query.get("obaction") || "");
+var threadId = noThreadContext ? "" : (query.get("obthread") || "");
+var folderId = noThreadContext ? "" : (query.get("obfolderid") || "");
+var folderName = noThreadContext ? "" : (query.get("obfolder") || "");
+var projectSlug = noThreadContext ? "" : (query.get("obproject") || "");
+var projectId = noThreadContext ? "" : (query.get("obprojectid") || "");
+var projectName = noThreadContext ? "" : (query.get("obprojectname") || "");
+var projectInherited = !noThreadContext && query.get("obprojectinherited") === "1";
 function stripProxyPrefix(pathname) {
   if (typeof pathname !== "string" || !pathname) return "/";
   var stripped = pathname.replace(/^\\/api\\/pages\\/_frame\\/[^/]+/, "");
@@ -305,6 +315,20 @@ var context = {
 };
 if (initialParams) context.params = Object.freeze(initialParams);
 if (isEmbedded) context.embedded = true;
+if (contextSurface) context.surface = contextSurface;
+if (contextEmbedSlot) context.embedSlot = contextEmbedSlot;
+function attachSurfaceContext(target) {
+  var next = Object.assign({}, target);
+  if (hostSurface) {
+    next.action = { id: null };
+    next.thread = null;
+  }
+  if (contextSurface) next.surface = contextSurface;
+  else delete next.surface;
+  if (contextEmbedSlot) next.embedSlot = contextEmbedSlot;
+  else delete next.embedSlot;
+  return next;
+}
 var contextListeners = [];
 var openListeners = new Set();
 var pendingOpenEvent = null;
@@ -412,6 +436,13 @@ var localCapabilities = isEmbedded
       "tours", "tours.offer", "tours.feature", "tours.register", "tours.simulate",
     ];
 if (deskPort) localCapabilities = localCapabilities.filter(function (name) { return !name.startsWith("tours"); });
+if (hostSurface) {
+  localCapabilities = localCapabilities.filter(function (name) {
+    if (name === "onInput" || name.startsWith("tours") || name === "window" || name.startsWith("window.")) return false;
+    if ((hostSurface === "embed" || hostSurface === "declared-modal") && name === "apps.onOpen") return false;
+    return true;
+  });
+}
 if (boot.db && !isEmbedded) localCapabilities.push("db", "db.status", "db.get", "db.all", "db.run", "db.tx", "db.sync", "db.onChange");
 var hostCapabilities = new Set([
   ...${JSON.stringify(dashboardCapabilities(DASHBOARD_ACTIONS))},
@@ -421,7 +452,7 @@ var hostCapabilities = new Set([
   "modal", "modal.open", "modal.getData", "modal.submit", "modal.close",
   "vault", "vault.request",
   "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset",
-  "apps", "apps.request", "apps.handle", "apps.intents.v2", "apps.listIntents", "apps.list", "apps.open", "apps.embed", "apps.render",
+  "apps", "apps.request", "apps.handle", "apps.intents.v2", "apps.listIntents", "apps.list", "apps.open", "apps.open.modal", "apps.embed", "apps.render",
   "voice", "voice.availability", "voice.start",
   "ui", "ui.state", "ui.read", "ui.wait", "ui.navigate", "ui.click", "ui.type", "ui.select", "ui.scroll", "ui.key", "ui.release",
   "images", "images.list", "images.read", "images.onChange",
@@ -864,7 +895,7 @@ function storageCall(verb, scope, key, value) {
     };
     if (incomingParams) updatedCtx.params = Object.freeze(incomingParams);
     hasLiveParamsOverride = true;
-    context = updatedCtx;
+    context = attachSurfaceContext(updatedCtx);
     emitContext();
     emitLifecycle("contextChanged", context);
     var openEvent = Object.freeze({
@@ -887,14 +918,14 @@ function storageCall(verb, scope, key, value) {
     if (incomingLaunchJson !== lastLaunchParamsJson) {
       lastLaunchParamsJson = incomingLaunchJson;
       hasLiveParamsOverride = false;
-      context = data.context;
+      context = attachSurfaceContext(data.context);
     } else if (hasLiveParamsOverride) {
-      var mergedCtx = Object.assign({}, data.context);
+      var mergedCtx = attachSurfaceContext(data.context);
       if (context.params !== undefined) mergedCtx.params = context.params;
       else delete mergedCtx.params;
       context = mergedCtx;
     } else {
-      context = data.context;
+      context = attachSurfaceContext(data.context);
     }
     emitContext();
     emitLifecycle("contextChanged", context);
@@ -1112,7 +1143,7 @@ function runVisitCallback(visit){
 }
 window.addEventListener('pagehide',function(){closeVisit();closeInspect();});
 window.addEventListener('message',function(event){
-  if(isEmbedded||deskPort)return;
+  if(isEmbedded||deskPort||hostSurface)return;
   var d=event.data;
   if(event.source!==parent||!d||d.source!=='open-bot-shell'||d.type!=='ob-tour-inspect'||typeof d.token!=='string'||!d.token)return;
   if(!d.active){if(activeInspect&&activeInspect.token===d.token)closeInspect();return;}
@@ -1152,7 +1183,7 @@ window.addEventListener('message',function(event){
   window.addEventListener('click',pick,{capture:true,signal:signal});
 });
 window.addEventListener('message',function(event){
-  if(isEmbedded||deskPort)return;
+  if(isEmbedded||deskPort||hostSurface)return;
   var d=event.data;
   if(event.source!==parent||!d||d.source!=='open-bot-shell'||d.type!=='ob-tour-watch')return;
   if(d.stop){if(activeVisit && activeVisit.token===d.token)closeVisit();return;}
@@ -1411,8 +1442,8 @@ var api = {
     release: function () { return uiApiCall("release", {}); },
   },
   tours:{
-    offer:function(id){say({type:'ob-tour-offer',id:id});},
-    feature:function(id){say({type:'ob-tour-offer',id:id,automatic:true});},
+    offer:function(id){if(hostSurface)return;say({type:'ob-tour-offer',id:id});},
+    feature:function(id){if(hostSurface)return;say({type:'ob-tour-offer',id:id,automatic:true});},
     register:function(name,fn){
       tourHandlers.set(name,fn);
       if(activeVisit&&!activeVisit.demo&&activeVisit.callback===name)runVisitCallback(activeVisit);
@@ -1623,10 +1654,18 @@ var api = {
         throw failure("invalid_request", "Expected app, pluginId, tab, extension or format");
       }
       if (options.target !== undefined) {
-        if (options.target !== "split" && options.target !== "current") throw failure("invalid_request");
+        if (options.target !== "split" && options.target !== "current" && options.target !== "modal") throw failure("invalid_request");
         payload.placement = options.target;
       }
+      if (options.modalSize !== undefined) {
+        if (options.target !== "modal") throw failure("invalid_request", "modalSize requires target: modal");
+        if (options.modalSize !== "compact" && options.modalSize !== "medium" && options.modalSize !== "large") {
+          throw failure("invalid_request", "Invalid modalSize");
+        }
+        payload.modalSize = options.modalSize;
+      }
       if (options.width !== undefined) {
+        if (options.target === "modal") throw failure("invalid_request", "width is not valid for target: modal");
         var width = Number(options.width);
         if (!(width >= 0.25 && width <= 0.75)) throw failure("invalid_request");
         payload.width = width;
@@ -1637,7 +1676,7 @@ var api = {
         payload.params = cleanParams;
       }
       var chooser = !payload.app && !payload.pluginId && !payload.tab && !!payload.extension;
-      return call("apps-open", payload, chooser || deskPort ? 180000 : CALL_TIMEOUT_MS);
+      return call("apps-open", payload, chooser || deskPort || options.target === "modal" ? 180000 : CALL_TIMEOUT_MS);
     },
     embed: async function (options) {
       if (!options || typeof options !== "object" || Array.isArray(options)) throw failure("invalid_request");
@@ -2109,6 +2148,162 @@ if (isEmbedded && nativeFetch && typeof location !== "undefined" && location.hre
     document.removeEventListener("visibilitychange", onKeepAliveVisible);
   });
 }
+if (
+  hostSurface === "dashboard-modal" ||
+  (hostSurface === "embed" && contextEmbedSlot === "modal-embed") ||
+  (!isEmbedded && !hostSurface && !deskPort && boot.frameSurface === "modal")
+) {
+  window.addEventListener("keydown", function (e) {
+    if (!e.isTrusted || e.defaultPrevented || e.isComposing || e.key !== "Escape") return;
+    say({ type: "ob-modal-escape", frame: voiceFrame || "" });
+  });
+}
+if (!isEmbedded && !hostSurface && !deskPort && boot.frameSurface === "modal") {
+  (function () {
+    var slotStyleId = "__ob_modal_slot_style__";
+    var lastSlotsJson = "";
+    var slotRaf = 0;
+    var slotRo = null;
+    var observed = new WeakSet();
+    function resolveSlotHeight(raw) {
+      if (!raw) return "";
+      var s = String(raw).trim().toLowerCase();
+      if (s === "compact") return "240px";
+      if (s === "medium") return "360px";
+      if (s === "tall") return "520px";
+      var n = Number(s.replace(/px$/i, ""));
+      if (!Number.isFinite(n)) return "";
+      return Math.max(180, Math.min(1200, Math.round(n))) + "px";
+    }
+    function ensureSlotStyle() {
+      if (!document.head || document.getElementById(slotStyleId)) return;
+      var st = document.createElement("style");
+      st.id = slotStyleId;
+      st.textContent =
+        "open-bot-dashboard{display:block;width:100%;min-height:180px;box-sizing:border-box;border-radius:12px}" +
+        'html[data-ob-slots="1"],html[data-ob-slots="1"] body{overflow-y:hidden!important;height:auto!important;min-height:0!important}' +
+        'html[data-ob-slots="1"] .ob-app{min-height:0!important}';
+      document.head.appendChild(st);
+    }
+    function measureContentHeight(maxSlotBottom) {
+      var body = document.body;
+      if (!body) return Math.ceil(maxSlotBottom);
+      var scrollY = window.scrollY || 0;
+      var bottom = maxSlotBottom;
+      var children = body.children;
+      for (var i = 0; i < children.length; i++) {
+        var cr = children[i].getBoundingClientRect();
+        bottom = Math.max(bottom, cr.bottom + scrollY);
+      }
+      var cs = window.getComputedStyle ? window.getComputedStyle(body) : null;
+      var padBottom = cs ? (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.marginBottom) || 0) : 0;
+      return Math.max(0, Math.ceil(bottom + padBottom));
+    }
+    function emitSlots() {
+      slotRaf = 0;
+      if (!document.documentElement || !document.body) return;
+      ensureSlotStyle();
+      var nodes = document.querySelectorAll("open-bot-dashboard");
+      if (!nodes.length) {
+        delete document.documentElement.dataset.obSlots;
+        var emptyPayload = JSON.stringify({ contentHeight: 0, slots: [] });
+        if (emptyPayload !== lastSlotsJson) {
+          lastSlotsJson = emptyPayload;
+          say({ type: "ob-dashboard-slots", frame: voiceFrame || "", contentHeight: 0, slots: [] });
+        }
+        return;
+      }
+      if (document.documentElement.dataset.obSlots !== "1") {
+        document.documentElement.dataset.obSlots = "1";
+        try { window.scrollTo(0, 0); } catch (_) {}
+      }
+      var scrollY = window.scrollY || 0;
+      var scrollX = window.scrollX || 0;
+      var slots = [];
+      var maxBottom = 0;
+      var cap = Math.min(nodes.length, 24);
+      for (var i = 0; i < cap; i++) {
+        var el = nodes[i];
+        if (el.getAttribute("aria-hidden") !== "true") el.setAttribute("aria-hidden", "true");
+        var synced = resolveSlotHeight(el.getAttribute("height"));
+        if (synced) {
+          if (
+            el.style.height !== synced &&
+            (!el.style.height || el.style.height === el.dataset.obSyncedHeight)
+          ) {
+            el.style.height = synced;
+            el.dataset.obSyncedHeight = synced;
+          }
+        } else if (
+          el.dataset.obSyncedHeight &&
+          el.style.height === el.dataset.obSyncedHeight
+        ) {
+          el.style.height = "";
+          delete el.dataset.obSyncedHeight;
+        }
+        if (slotRo && !observed.has(el)) {
+          observed.add(el);
+          try { slotRo.observe(el); } catch (_) {}
+        }
+        var rect = el.getBoundingClientRect();
+        var top = Math.round(rect.top + scrollY);
+        var left = Math.round(rect.left + scrollX);
+        var width = Math.round(rect.width);
+        var height = Math.round(rect.height);
+        if (top + height > maxBottom) maxBottom = top + height;
+        var slotId = el.getAttribute("data-slot-id") || el.getAttribute("id") || ("slot_" + i);
+        var pathAttr = el.getAttribute("path");
+        slots.push({
+          id: slotId,
+          plugin: el.getAttribute("plugin") || "",
+          tab: el.getAttribute("tab") || "",
+          path: pathAttr !== null ? pathAttr : undefined,
+          rect: { top: top, left: left, width: width, height: height }
+        });
+      }
+      var contentHeight = measureContentHeight(maxBottom);
+      var serialized = JSON.stringify({ contentHeight: contentHeight, slots: slots });
+      if (serialized === lastSlotsJson) return;
+      lastSlotsJson = serialized;
+      say({ type: "ob-dashboard-slots", frame: voiceFrame || "", contentHeight: contentHeight, slots: slots });
+    }
+    function scheduleSlots() {
+      if (slotRaf) return;
+      slotRaf = typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(emitSlots)
+        : setTimeout(emitSlots, 16);
+    }
+    function startSlots() {
+      ensureSlotStyle();
+      if (typeof ResizeObserver === "function") {
+        slotRo = new ResizeObserver(scheduleSlots);
+        if (document.body) {
+          try { slotRo.observe(document.body); } catch (_) {}
+        }
+      }
+      if (typeof MutationObserver === "function" && document.documentElement) {
+        var mo = new MutationObserver(scheduleSlots);
+        mo.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["plugin", "tab", "path", "height", "id", "data-slot-id", "style", "class"]
+        });
+      }
+      window.addEventListener("resize", scheduleSlots);
+      scheduleSlots();
+    }
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", startSlots, { once: true });
+    } else {
+      startSlots();
+    }
+    window.addEventListener("load", function () {
+      lastSlotsJson = "";
+      scheduleSlots();
+    });
+  })();
+}
 say({ type: "ob-ready" });
 })()`
 
@@ -2120,14 +2315,26 @@ say({ type: "ob-ready" });
  */
 export function pluginFrameBridge(options: {
   db: boolean
+  pluginId?: string
   desktopProof?: string
   embedded?: boolean
+  hostSurface?: "embed" | "dashboard-modal" | "declared-modal"
+  embedSlot?: "home" | "chat" | "chat-inline" | "dock" | "modal-embed"
+  frameSurface?: "modal" | "floating"
   embedFrom?: string | null
   embedTab?: string
   embedPath?: string
 }): string {
   const bootJson = JSON.stringify({
     db: options.db === true,
+    ...(options.pluginId ? { pluginId: options.pluginId } : {}),
+    ...(options.hostSurface ? { hostSurface: options.hostSurface } : {}),
+    ...(options.hostSurface === "embed" && options.embedSlot
+      ? { embedSlot: options.embedSlot }
+      : {}),
+    ...(!options.hostSurface && options.frameSurface
+      ? { frameSurface: options.frameSurface }
+      : {}),
     ...(options.embedded
       ? {
           embedded: true,
@@ -2146,10 +2353,9 @@ export function pluginFrameBridge(options: {
   // ring onto the surrounding surface and use the validated accent instead.
   const boot = `<script data-cfasync="false">window.__openBotBoot=${bootJson};</script>
 <style>:root[data-ob-theme] .ob-app :focus-visible{outline:3px solid var(--ob-focus,var(--ob-accent,Highlight));outline-offset:2px}</style>`
-  // Never inject the nav-dom frame agent into an embedded child app: it posts
-  // a MessageChannel port to window.parent, which for an embedded app is an
-  // untrusted embedding plugin rather than the dashboard shell.
-  if (options.desktopProof && !options.embedded) {
+  // Never inject the nav-dom frame agent into an embedded child app or
+  // restricted host surface (embed / dashboard-modal / declared-modal).
+  if (options.desktopProof && !options.embedded && !options.hostSurface) {
     // Remove the one-use bootstrap proof from the document before page scripts
     // run. The only wildcard message transfers a fresh port to the real parent.
     const proof = JSON.stringify(options.desktopProof).replace(/</g, "\\u003c")
@@ -2163,6 +2369,9 @@ deskPort.start();
 `)
     return `${boot}<script data-cfasync="false">${body}</script>`
   }
-  const body = options.embedded ? SCRIPT : `${SCRIPT};\n${NAV_DOM_FRAME_IIFE}`
+  const body =
+    options.embedded || options.hostSurface
+      ? SCRIPT
+      : `${SCRIPT};\n${NAV_DOM_FRAME_IIFE}`
   return `${boot}<script data-cfasync="false">${body}</script>`
 }

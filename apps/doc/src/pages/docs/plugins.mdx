@@ -353,6 +353,10 @@ A desktop update (or any sleep/start cycle that recreates the container) wipes t
 
 What does **not** survive: anything a setup command installed into the container layer (apt packages, `/venv`, etc.). The boot re-apply re-runs `setup.commands` right after the container starts — it is what restores them, so keep the commands idempotent and expect a freshly recreated desktop to need a few minutes before root-installed dependencies are back.
 
+## Embedded dashboards & modals (API 1.9.0)
+
+Installed plugin dashboards (`app`, `page`, and HTTPS `iframe` tabs) can be opened in the Universal Dashboard Modal (Classic and Desktop Mode, with multi-tile comparison up to 4 dashboards via `+ Add dashboard`), pinned to Home, Chat (global or per-thread), or the Global Dock (`Ctrl+Shift+.`), and previewed opt-in inside assistant chat messages via fenced `plugin-dashboard` blocks. Plugins declaring `minApiVersion: "1.9.0"` may also declare tab-backed modals (`dashboard.modals[].tab`) or request modal launches via `openbot.apps.open({ target: "modal", modalSize })`. Agent dialogs (`ob-ask ui --react` / `--html`) and plugin path modals (`dashboard.modals[].path`) can compose up to 6 live plugin dashboards between custom React components and cross-source charts using `<PluginDashboard>` / `<open-bot-dashboard>` tags (`embedSlot: "modal-embed"`), rendered by the host as opaque-origin overlays with trusted user consent for untrusted or cross-plugin targets. All embedded and modal frames run under opaque-origin sandboxing with least-privilege bridge capabilities. See `docs/plugin-embedded-dashboards.md` and `docs/agent-dialogs.md` for full contract, security guarantees, and layout limits.
+
 ## Updates
 
 - `installed_plugins.latest_version` refreshes from the marketplace (throttled, on `GET /api/plugins/installed`).

@@ -215,3 +215,94 @@ test("app tab extensions validate distinct lowercase extensions, formats, and MI
     expect(res.ok).toBe(false)
   }
 })
+
+test("dashboard.modals[].tab requires API 1.9.0, enforces XOR with path, and blocks dismissible: false on page/iframe tabs", () => {
+  const appTabId = stock.dashboard.tabs[0]!.id
+  const pageTabId = stock.dashboard.tabs[1]!.id
+  const baseWithTabs = {
+    ...stock,
+    compatibility: { minApiVersion: "1.9.0" },
+    permissions: { modals: true },
+    dashboard: {
+      ...stock.dashboard,
+      tabs: [
+        ...stock.dashboard.tabs,
+        {
+          id: "ext",
+          title: "External",
+          kind: "iframe",
+          url: "https://example.com/embed",
+        },
+      ],
+    },
+  }
+
+  // Valid tab-backed modals for app, page, and iframe tabs
+  const validModals = validatePluginManifest({
+    ...baseWithTabs,
+    dashboard: {
+      ...baseWithTabs.dashboard,
+      modals: [
+        { id: "app-modal", title: "App modal", tab: appTabId, dismissible: false },
+        { id: "page-modal", title: "Page modal", tab: pageTabId },
+        { id: "iframe-modal", title: "Iframe modal", tab: "ext" },
+      ],
+    },
+  })
+  expect(validModals.ok).toBe(true)
+
+  // Works without dashboard.pages.entry when targeting a page or iframe tab
+  const serverless = validatePluginManifest({
+    id: "cards-only",
+    name: "Cards Only",
+    version: "1.0.0",
+    description: "Serverless tab modal",
+    author: "open-bot",
+    repo: "shpaw415/open-bot",
+    category: "utilities",
+    compatibility: { minApiVersion: "1.9.0" },
+    permissions: { modals: true },
+    dashboard: {
+      tabs: [
+        {
+          id: "summary",
+          title: "Summary",
+          kind: "page",
+          cards: [{ kind: "stat", label: "Count", value: "42" }],
+        },
+      ],
+      modals: [{ id: "summary-modal", title: "Summary", tab: "summary" }],
+      commands: [{ id: "open-summary", title: "Open Summary", modal: "summary-modal" }],
+    },
+  })
+  expect(serverless.ok).toBe(true)
+
+  // Pre-1.9.0 rejected
+  const tooOld = validatePluginManifest({
+    ...baseWithTabs,
+    compatibility: { minApiVersion: "1.8.0" },
+    dashboard: {
+      ...baseWithTabs.dashboard,
+      modals: [{ id: "m1", title: "Modal", tab: appTabId }],
+    },
+  })
+  expect(tooOld.ok).toBe(false)
+  if (!tooOld.ok) {
+    expect(tooOld.issues.some((i) => i.path === "compatibility.minApiVersion")).toBe(true)
+  }
+
+  // Both path and tab rejected, neither rejected, unknown tab rejected
+  for (const modal of [
+    { id: "m1", title: "Both", path: "/x", tab: appTabId },
+    { id: "m2", title: "Neither" },
+    { id: "m3", title: "Unknown", tab: "missing" },
+    { id: "m4", title: "Page stuck", tab: pageTabId, dismissible: false },
+    { id: "m5", title: "Iframe stuck", tab: "ext", dismissible: false },
+  ]) {
+    const res = validatePluginManifest({
+      ...baseWithTabs,
+      dashboard: { ...baseWithTabs.dashboard, modals: [modal] },
+    })
+    expect(res.ok).toBe(false)
+  }
+})

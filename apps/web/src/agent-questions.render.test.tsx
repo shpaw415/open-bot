@@ -19,6 +19,12 @@ import {
   ThreadQuestions,
   ThreadWaitingMark,
 } from "./AgentQuestions"
+import { AgentDialog } from "./AgentDialog"
+import {
+  PluginEmbedsContext,
+  type PluginEmbedsContextValue,
+} from "./plugin-embed-context"
+import { PluginsContext, type InstalledPluginInfo, type PluginsStore } from "./plugin-ui"
 import { CouncilRail } from "./CouncilView"
 import { noticeFromQuestionEvent } from "./notices"
 import { setNoticeFocus } from "./notify"
@@ -1225,6 +1231,168 @@ test("display-only views have no waiting mark or request for an answer and show 
   } finally {
     await view.close()
     net.restore()
+  }
+})
+
+test("AgentDialog mounts host-owned <open-bot-dashboard> slots after consent and tears them down on review", async () => {
+  const samplePlugin = {
+    id: "inst-agent-slot",
+    pluginId: "metrics",
+    name: "Metrics",
+    enabled: true,
+    frameRevision: "rev-1",
+    manifest: {
+      dashboard: {
+        tabs: [
+          {
+            id: "summary",
+            title: "Summary",
+            kind: "page",
+            cards: [{ kind: "stat", label: "Active Users", value: "1,284" }],
+          },
+        ],
+      },
+    },
+  } as unknown as InstalledPluginInfo
+  const store = {
+    identityKey: "u1",
+    status: "ready",
+    error: "",
+    plugins: [samplePlugin],
+    refresh: async () => {},
+  } as unknown as PluginsStore
+  const embedsCtx: PluginEmbedsContextValue = {
+    account: "u1",
+    protectedForModal: false,
+    layout: { v: 1, dockEdge: "right", dockSize: "medium", entries: [] },
+    revision: 1,
+    loading: false,
+    desktopPhase: "running",
+    waking: false,
+    wakeDesktop: async () => true,
+    dockOpen: false,
+    setDockOpen: () => {},
+    toggleDock: () => {},
+    modal: null,
+    openModal: () => true,
+    closeModal: () => {},
+    lastDismissedAt: () => 0,
+    pin: async () => true,
+    unpin: async () => true,
+    move: async () => true,
+    updateEntry: async () => true,
+    setDockEdge: async () => true,
+    setDockSize: async () => true,
+    openPicker: () => {},
+    openFullApp: () => true,
+    openInSplit: () => true,
+    onDesk: false,
+    fr: false,
+  }
+  const ui = {
+    engine: "react" as const,
+    html: '<div><open-bot-dashboard plugin="metrics" tab="summary"></open-bot-dashboard></div>',
+    displayOnly: false,
+    size: "large" as const,
+  }
+  const item = question({
+    id: "q-slots",
+    spec: {
+      ...spec,
+      kind: "information",
+      title: "Multi-source overview",
+      ui,
+    },
+  })
+  const view = await mount(
+    <PluginsContext.Provider value={store}>
+      <PluginEmbedsContext.Provider value={embedsCtx}>
+        <AgentDialog
+          account="u1"
+          item={item as never}
+          ui={ui}
+          en
+          onClose={() => {}}
+          answered={() => {}}
+        />
+      </PluginEmbedsContext.Provider>
+    </PluginsContext.Provider>,
+  )
+  try {
+    // User explicitly clicks "Open interactive view" to start the untrusted sandbox
+    await act(async () =>
+      trustedClick(button(document.body, "Open interactive view")),
+    )
+    await flush(30)
+    const iframe = must(
+      document.querySelector<HTMLIFrameElement>(".ob-agent-dialog iframe"),
+    )
+    const fakeFrameWin = { postMessage() {} } as unknown as Window
+    Object.defineProperty(iframe, "contentWindow", {
+      value: fakeFrameWin,
+      configurable: true,
+    })
+    const ch = new MessageChannel()
+    await act(async () => {
+      const ev = new MessageEvent("message", {
+        data: "ob-agent-dialog-ready",
+        origin: "null",
+        source: fakeFrameWin,
+        ports: [ch.port2],
+      })
+      window.dispatchEvent(ev)
+      await sleep(20)
+    })
+    // Report one anchored <open-bot-dashboard> slot from the dialog frame
+    await act(async () => {
+      ch.port1.postMessage({
+        op: "dashboard-slots",
+        data: {
+          contentHeight: 420,
+          slots: [
+            {
+              id: "slot_0",
+              plugin: "metrics",
+              tab: "summary",
+              rect: { top: 40, left: 0, width: 420, height: 240 },
+            },
+          ],
+        },
+      })
+      await sleep(30)
+    })
+    // Host renders preview card above iframe; never auto-mounts and enforces 500ms settling cooldown
+    const slotLayer = document.querySelector(".ob-modal-slot-layer")
+    expect(slotLayer).not.toBeNull()
+    expect(slotLayer?.textContent).toContain("Summary")
+    expect(slotLayer?.textContent).not.toContain("1,284")
+    const getLoadBtn = () =>
+      must(
+        Array.from(slotLayer!.querySelectorAll("button")).find((b) =>
+          b.textContent?.includes("Load"),
+        ),
+      )
+    expect(getLoadBtn().disabled).toBe(true)
+    // Wait for the 500ms settling cooldown to expire, then click Load with a trusted click
+    await flush(540)
+    expect(getLoadBtn().disabled).toBe(false)
+    await act(async () => trustedClick(getLoadBtn()))
+    await flush(30)
+    expect(slotLayer?.textContent).toContain("1,284")
+    // Submitting transitions to review step and tears down all mounted slots
+    await act(async () => {
+      ch.port1.postMessage({ op: "submit", data: { picked: "ok" } })
+      await sleep(30)
+    })
+    expect(document.querySelector(".ob-modal-slot-layer")).toBeNull()
+    expect(document.body.textContent).toContain("Review what will be sent")
+
+    // Going back to view and navigating to a protected route clears slots and keeps stage collapsed
+    await act(async () => trustedClick(button(document.body, "Back to view")))
+    await flush(30)
+    ch.port1.close()
+  } finally {
+    await view.close()
   }
 })
 

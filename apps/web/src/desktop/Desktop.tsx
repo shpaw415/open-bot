@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom"
 import {
   type Ref,
   useContext,
@@ -25,6 +26,7 @@ import {
 import { AppearanceWallpaper } from "../AppearanceStage"
 import { dirtyForms } from "../dirty-form"
 import { AppTileIcon } from "../icons"
+import { usePluginEmbedsOptional } from "../plugin-embed-context"
 import { pluginActionsOf } from "../plugin-actions"
 import { Handoff } from "../plugin-handoff"
 import {
@@ -123,6 +125,7 @@ export default function Desktop({
   useLayoutEffect(() => mountDesktopLeases(), [])
   const store = usePlugins()
   const handoff = useContext(Handoff)
+  const embeds = usePluginEmbedsOptional()
   const actions = useMemo(
     () => pluginActionsOf(store.plugins, tabs),
     [store.plugins, tabs],
@@ -1120,6 +1123,17 @@ export default function Desktop({
                         {tab.title}
                         {tab.kind !== "app" && " ↗"}
                       </button>
+                      {embeds?.openModal && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            flushSync(dismissPanel)
+                            embeds.openModal({ tabKey: tab.key })
+                          }}
+                        >
+                          {t("Modal", "Modale")}
+                        </button>
+                      )}
                       {tab.kind === "app" && (
                         <>
                           <button type="button" onClick={() => pin(tab.key)}>

@@ -15,9 +15,15 @@ import {
   buildAppCatalog,
   EMBED_SANDBOX,
   normalizeExtension,
+  resetPluginModalRateLimitsForTest,
   resolveAppTarget,
   tabExtensions,
 } from "./plugin-apps"
+import {
+  type DashboardModalRequest,
+  PluginEmbedsContext,
+  type PluginEmbedsContextValue,
+} from "./plugin-embed-context"
 import { HandoffProvider } from "./plugin-handoff"
 import { AppTab, pluginTabs, type PluginTab } from "./plugin-tabs"
 import { FrameTheme } from "./plugin-theme"
@@ -1628,6 +1634,272 @@ describe("usePluginAppBridge host RPCs", () => {
         value: true,
       })
     } finally {
+      await act(async () => root.unmount())
+      container.remove()
+      globalThis.fetch = realFetch
+      globalThis.WebSocket = realWebSocket
+    }
+  })
+
+  test("apps.open({ target: 'modal' }) enforces same-plugin fast path, cross-plugin consent, cooldown, rate limit, autoPopupAllowed, and surface lockdown", async () => {
+    resetPluginModalRateLimitsForTest()
+    const realFetch = globalThis.fetch
+    const realWebSocket = globalThis.WebSocket
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root: Root = createRoot(container)
+    const posted: Record<string, unknown>[] = []
+    const openedModals: DashboardModalRequest[] = []
+    let dismissedAt = 0
+
+    globalThis.WebSocket = class {
+      addEventListener() {}
+      removeEventListener() {}
+      close() {}
+      send() {}
+    } as unknown as typeof WebSocket
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes("/api/plugins/installed")) {
+        return new Response(
+          JSON.stringify({
+            plugins: samplePlugins.map((p) => ({ ...p, frameRevision: "rev-1" })),
+            fileDefaults: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      if (url.includes("/api/pages/frame")) {
+        return new Response(
+          JSON.stringify({
+            frameUrl: "/api/pages/_frame/modal-test-tok/",
+            expiresAt: Date.now() + 60_000,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      return new Response("{}", { status: 200 })
+    }) as typeof fetch
+
+    const fakeWin = {
+      postMessage(data: Record<string, unknown>) {
+        posted.push(data)
+      },
+    } as unknown as Window
+    const paneNav: PaneNav = {
+      pathname: "/files:explorer",
+      search: "",
+      active: true,
+      pushSearch: () => true,
+      backOr: () => {},
+    }
+    const winHost: WindowHost = {
+      windowId: 1,
+      focus() {},
+      publish() {},
+      open: () => true,
+      openSplit: () => true,
+    }
+    const embedsCtx: PluginEmbedsContextValue = {
+      account: "u1",
+      protectedForModal: false,
+      layout: { v: 1, dockEdge: "bottom", dockSize: "medium", entries: [] },
+      revision: 0,
+      loading: false,
+      desktopPhase: "running",
+      waking: false,
+      wakeDesktop: async () => true,
+      dockOpen: false,
+      setDockOpen: () => {},
+      toggleDock: () => {},
+      modal: null,
+      openModal: (req) => {
+        openedModals.push(req)
+        return true
+      },
+      closeModal: () => {},
+      lastDismissedAt: () => dismissedAt,
+      pin: async () => true,
+      unpin: async () => true,
+      move: async () => true,
+      updateEntry: async () => true,
+      setDockEdge: async () => true,
+      setDockSize: async () => true,
+      openPicker: () => {},
+      openFullApp: () => true,
+      openInSplit: () => true,
+      onDesk: false,
+      fr: false,
+    }
+    const callerTab: PluginTab = {
+      key: "files:explorer",
+      pluginId: "files",
+      installId: "inst-files",
+      frameRevision: "rev-1",
+      pluginName: "File Manager",
+      tabId: "explorer",
+      title: "Files",
+      kind: "app",
+      path: "/",
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          <HandoffProvider fr={false}>
+            <PluginsProvider active identity="u1">
+              <PluginEmbedsContext.Provider value={embedsCtx}>
+                <PaneNavContext.Provider value={paneNav}>
+                  <WindowContext.Provider value={winHost}>
+                    <AppTab tab={callerTab} identity="u1" />
+                  </WindowContext.Provider>
+                </PaneNavContext.Provider>
+              </PluginEmbedsContext.Provider>
+            </PluginsProvider>
+          </HandoffProvider>,
+        )
+      })
+      await act(async () => {
+        await Bun.sleep(20)
+      })
+      const iframe = container.querySelector("iframe")!
+      Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWin })
+
+      const send = async (data: Record<string, unknown>) => {
+        await act(async () => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              data: { source: "open-bot-frame", ...data },
+              source: fakeWin,
+            }),
+          )
+        })
+        await act(async () => {
+          await Bun.sleep(15)
+        })
+      }
+
+      // 1. Same-plugin target: "modal" opens directly with modalSize and strips reserved ob* params
+      await send({
+        type: "apps-open",
+        id: "m-self",
+        tab: "detail",
+        target: "modal",
+        modalSize: "compact",
+        path: "/detail?view=1&obthread=evil",
+      })
+      expect(openedModals).toHaveLength(1)
+      expect(openedModals[0]).toMatchObject({
+        tabKey: "files:detail",
+        size: "compact",
+        path: "/detail?view=1",
+        openedByPluginId: "files",
+      })
+      expect(posted.find((m) => m.id === "m-self")).toMatchObject({
+        ok: true,
+        value: { status: "opened", app: "files:detail" },
+      })
+
+      // 2. Invalid modalSize or width with target: "modal" is rejected
+      await send({
+        type: "apps-open",
+        id: "m-bad-size",
+        tab: "detail",
+        target: "modal",
+        modalSize: "fullscreen",
+      })
+      expect(posted.find((m) => m.id === "m-bad-size")).toMatchObject({
+        ok: false,
+        error: { code: "invalid_request" },
+      })
+      await send({
+        type: "apps-open",
+        id: "m-bad-width",
+        tab: "detail",
+        target: "modal",
+        width: 0.5,
+      })
+      expect(posted.find((m) => m.id === "m-bad-width")).toMatchObject({
+        ok: false,
+        error: { code: "invalid_request" },
+      })
+
+      // 3. Cross-plugin target: "modal" requires trusted soleReview consent dialog
+      await send({
+        type: "apps-open",
+        id: "m-cross",
+        app: "pdf-viewer:viewer",
+        target: "modal",
+        modalSize: "medium",
+      })
+      const dialog = document.querySelector('[role="dialog"][data-ob-ui-protected="true"]')
+      expect(dialog).not.toBeNull()
+      expect(openedModals).toHaveLength(1)
+      const approveBtn = Array.from(dialog!.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("PDF Viewer"),
+      )
+      expect(approveBtn).toBeDefined()
+      // Untrusted click ignored
+      act(() => approveBtn!.click())
+      expect(openedModals).toHaveLength(1)
+      // Extra overlay blocks soleReview
+      const extraOverlay = Symbol("extra")
+      registerOverlay(extraOverlay)
+      act(() => trustedClick(approveBtn!))
+      expect(openedModals).toHaveLength(1)
+      unregisterOverlay(extraOverlay)
+      // Trusted soleReview click approves and opens modal
+      await act(async () => {
+        trustedClick(approveBtn!)
+      })
+      expect(openedModals).toHaveLength(2)
+      expect(openedModals[1]).toMatchObject({
+        tabKey: "pdf-viewer:viewer",
+        size: "medium",
+      })
+      expect(posted.find((m) => m.id === "m-cross")).toMatchObject({
+        ok: true,
+        value: { status: "opened", app: "pdf-viewer:viewer" },
+      })
+
+      // 4. Dismissal cooldown rejects before consuming rate-limit budget
+      dismissedAt = Date.now()
+      await send({
+        type: "apps-open",
+        id: "m-cool",
+        tab: "detail",
+        target: "modal",
+      })
+      expect(posted.find((m) => m.id === "m-cool")).toMatchObject({
+        ok: false,
+        error: { code: "rate_limited", message: "Modal recently dismissed" },
+      })
+      dismissedAt = 0
+
+      // 5. Remaining 3 slots succeed (total 5/min), 6th hits rate_limited
+      for (const id of ["m-3", "m-4", "m-5"]) {
+        await send({ type: "apps-open", id, tab: "detail", target: "modal" })
+        expect(posted.find((m) => m.id === id)).toMatchObject({ ok: true })
+      }
+      await send({ type: "apps-open", id: "m-6", tab: "detail", target: "modal" })
+      expect(posted.find((m) => m.id === "m-6")).toMatchObject({
+        ok: false,
+        error: { code: "rate_limited", message: "Too many modal requests" },
+      })
+
+      // 6. Disabling autoPopup denies modal opens
+      resetPluginModalRateLimitsForTest()
+      localStorage.setItem("ob-floating:u1", JSON.stringify({ blocked: ["files"] }))
+      await send({ type: "apps-open", id: "m-nopop", tab: "detail", target: "modal" })
+      expect(posted.find((m) => m.id === "m-nopop")).toMatchObject({
+        ok: false,
+        error: { code: "denied" },
+      })
+      localStorage.removeItem("ob-floating:u1")
+    } finally {
+      localStorage.removeItem("ob-floating:u1")
+      resetPluginModalRateLimitsForTest()
       await act(async () => root.unmount())
       container.remove()
       globalThis.fetch = realFetch

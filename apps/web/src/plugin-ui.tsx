@@ -541,12 +541,12 @@ export function useInstalledPlugins(opts?: {
 // chat composer surfaces) reads the same authenticated state. No private
 // caches, so no account A data can survive into account B's view.
 
-type PluginsStore = InstalledPluginsState & {
+export type PluginsStore = InstalledPluginsState & {
   refresh: () => Promise<void>
   refreshChecked: (signal?: AbortSignal) => Promise<boolean>
 }
 
-const PluginsContext = createContext<PluginsStore | null>(null)
+export const PluginsContext = createContext<PluginsStore | null>(null)
 
 /** App tabs and floating/modal surfaces must match the same live install. */
 export function usePluginVoicePermission(identity: string, pluginId: string, installId?: string) {

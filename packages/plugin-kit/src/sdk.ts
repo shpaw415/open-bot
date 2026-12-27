@@ -386,10 +386,12 @@ export type AppTarget = {
 }
 
 export type AppOpenOptions = AppTarget & {
-  /** Open beside the current view in a split pane ("split", default) or replace the current pane ("current"). */
-  target?: "split" | "current"
+  /** Open beside the current view in a split pane ("split", default), replace the current pane ("current"), or open in the host dashboard modal ("modal", API 1.8.0+). */
+  target?: "split" | "current" | "modal"
   /** Optional split pane width share (0.25–0.75) when target is "split". */
   width?: number
+  /** Optional modal size preset when target is "modal" (API 1.8.0+). Fullscreen is user-toggle only. */
+  modalSize?: "compact" | "medium" | "large"
   /** Optional file extension, path, URL, MIME type, or format token to open via a host "Open with…" chooser when no specific app/pluginId is given. */
   extension?: string
   /** Alias for `extension` (e.g. "url", "base64", "json"). */
@@ -501,6 +503,22 @@ export type OpenBotContext = {
   params?: Readonly<AppLaunchParams> | null
   /** True when this app is rendered embedded inside another plugin's iframe. */
   embedded?: boolean
+  /** Host surface hosting this frame (API 1.8.0+). Omitted for default full-tab frames. */
+  surface?: "modal" | "embed" | "floating"
+  /** Host embed slot when `surface === "embed"` (API 1.8.0+). */
+  embedSlot?: "home" | "chat" | "chat-inline" | "dock" | "modal-embed"
+}
+
+/**
+ * Attributes accepted by the `<open-bot-dashboard>` target embed tag and
+ * the `PluginDashboard` React component in composable modals.
+ */
+export type OpenBotDashboardTagProps = {
+  plugin: string
+  tab: string
+  path?: string
+  height?: "compact" | "medium" | "tall" | number
+  id?: string
 }
 
 export type StorageScope = "user" | "session" | "thread" | "window"

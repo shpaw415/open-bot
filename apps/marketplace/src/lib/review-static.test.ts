@@ -707,3 +707,32 @@ test("dashboard requests require review even for small diffs", () => {
     {reviewedPayloadChars:200,staticSignalsCount:0,isDiffReview:true,
       securitySurfaceChanged:false,modifiedExecutableOrEntryFiles:0})).toMatchObject({tier:"medium"})
 })
+
+test("iframe-backed dashboard.modals[].tab elevates risk with explicit reason", () => {
+  const risk = assessPluginRisk(
+    {
+      ...MANIFEST,
+      permissions: { ...MANIFEST.permissions, modals: true },
+      dashboard: {
+        tabs: [
+          {
+            id: "ext",
+            title: "External",
+            kind: "iframe",
+            url: "https://example.com/embed",
+          },
+        ],
+        modals: [{ id: "m-ext", title: "External Modal", tab: "ext" }],
+      },
+    },
+    {
+      reviewedPayloadChars: 200,
+      staticSignalsCount: 0,
+      isDiffReview: true,
+      securitySurfaceChanged: false,
+      modifiedExecutableOrEntryFiles: 0,
+    },
+  )
+  expect(risk.tier).toBe("medium")
+  expect(risk.reasons).toContain("dashboard.modals(iframe)")
+})

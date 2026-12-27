@@ -31,8 +31,10 @@ import {
   ChevronRightIcon,
   CloseIcon,
   DarkModeIcon,
+  DashboardIcon,
   ExtensionIcon,
   FolderIcon,
+  FullscreenIcon,
   LightModeIcon,
   LogoutIcon,
   MenuIcon,
@@ -43,6 +45,7 @@ import {
   SplitScreenIcon,
   TuneIcon,
 } from "./icons"
+import { usePluginEmbedsOptional } from "./plugin-embed-context"
 import {
   markAllNoticesRead,
   markNoticeRead,
@@ -636,23 +639,27 @@ function SearchResults({
   flat,
   activeIndex,
   onPickIndex,
+  onOpenModalTab,
   onHoverIndex,
   data,
   onRetry,
   onWake,
   query,
   listboxId,
+  fr,
 }: {
   groups: SearchGroup[]
   flat: SearchEntry[]
   activeIndex: number
   onPickIndex: (index: number, event: Event) => void
+  onOpenModalTab?: (tabKey: string) => void
   onHoverIndex: (index: number) => void
   data: SearchDataState
   onRetry: () => void
   onWake: () => void
   query: string
   listboxId: string
+  fr: boolean
 }) {
   let flatIndex = -1
   const loading =
@@ -682,9 +689,13 @@ function SearchResults({
             flatIndex += 1
             const index = flatIndex
             const active = index === activeIndex
-            return (
+            const appTabKey =
+              onOpenModalTab && entry.id.startsWith("app:")
+                ? entry.id.slice(4)
+                : null
+            const rowButton = (
               <button
-                key={entry.id}
+                key={appTabKey ? undefined : entry.id}
                 type="button"
                 id={`${listboxId}-opt-${index}`}
                 role="option"
@@ -704,6 +715,30 @@ function SearchResults({
                   ) : null}
                 </span>
               </button>
+            )
+            if (!appTabKey) return rowButton
+            return (
+              <div
+                key={entry.id}
+                role="presentation"
+                className="ob-search-row-wrap"
+              >
+                {rowButton}
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  className="ob-search-row-modal-btn"
+                  aria-label={
+                    fr
+                      ? `Ouvrir ${entry.title} en modale`
+                      : `Open ${entry.title} in modal`
+                  }
+                  title={fr ? "Ouvrir en modale" : "Open in modal"}
+                  onClick={() => onOpenModalTab?.(appTabKey)}
+                >
+                  <FullscreenIcon width={14} height={14} />
+                </button>
+              </div>
             )
           })}
         </Box>
@@ -786,6 +821,7 @@ function SearchControl({
   onNewThread,
   go,
   mobile,
+  allowSearchModal = true,
 }: {
   me: Me
   appTabs: { key: string; title: string; pluginName: string }[]
@@ -794,7 +830,9 @@ function SearchControl({
   onNewThread: () => void
   go: (path: string) => void
   mobile: boolean
+  allowSearchModal?: boolean
 }) {
+  const embeds = usePluginEmbedsOptional()
   const [query, setQuery] = useState("")
   const [open, setOpen] = useState(false)
   const [activeId, setActiveId] = useState<string | undefined>()
@@ -889,6 +927,17 @@ function SearchControl({
     [flat, close, go, onOpenThread, onNewThread, query, trimmed],
   )
 
+  const openModalTab = useCallback(
+    (tabKey: string) => {
+      if (!allowSearchModal || !embeds?.openModal) return
+      flushSync(close)
+      embeds.openModal({ tabKey })
+    },
+    [allowSearchModal, embeds, close],
+  )
+  const onOpenModalTab =
+    allowSearchModal && embeds?.openModal ? openModalTab : undefined
+
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (!open || event.nativeEvent.isComposing) return
     if (event.key === "ArrowDown") {
@@ -966,12 +1015,14 @@ function SearchControl({
         flat={flat}
         activeIndex={activeIndex}
         onPickIndex={pick}
+        onOpenModalTab={onOpenModalTab}
         onHoverIndex={setActiveIndex}
         data={data}
         onRetry={onRetry}
         onWake={wake}
         query={query}
         listboxId={SEARCH_RESULTS_ID}
+        fr={me.language !== "en"}
       />
       <Typography
         variant="caption"
@@ -1067,6 +1118,10 @@ export type AppHeaderProps = {
   /** Global split screen: show two pages side by side. */
   splitOpen?: boolean
   onToggleSplit?: () => void
+  /** Show the Global Dock toggle button in .ob-header-left (hidden on /desk & protected routes). */
+  allowDock?: boolean
+  /** Show inline "Open in modal" action on app search rows (hidden on protected routes). */
+  allowSearchModal?: boolean
 }
 
 export function AppHeader({
@@ -1087,7 +1142,11 @@ export function AppHeader({
   onLogout,
   splitOpen,
   onToggleSplit,
+  allowDock,
+  allowSearchModal,
 }: AppHeaderProps) {
+  const embeds = usePluginEmbedsOptional()
+  const fr = me.language !== "en"
   const [localNotice, setLocalNotice] = useState<NoticeItem | null>(null)
 
   useEffect(() => {
@@ -1192,6 +1251,37 @@ export function AppHeader({
               </IconButton>
             </Tip>
           ) : null}
+          {allowDock && embeds ? (
+            <Tip
+              title={
+                embeds.dockOpen
+                  ? fr
+                    ? "Fermer le panneau des tableaux de bord (Ctrl+Shift+.)"
+                    : "Close dashboard dock (Ctrl+Shift+.)"
+                  : fr
+                    ? "Panneau des tableaux de bord (Ctrl+Shift+.)"
+                    : "Dashboard dock (Ctrl+Shift+.)"
+              }
+              placement="bottom"
+            >
+              <IconButton
+                size="medium"
+                aria-label={
+                  embeds.dockOpen
+                    ? fr
+                      ? "Fermer le panneau des tableaux de bord"
+                      : "Close dashboard dock"
+                    : fr
+                      ? "Ouvrir le panneau des tableaux de bord"
+                      : "Open dashboard dock"
+                }
+                aria-pressed={embeds.dockOpen}
+                onClick={embeds.toggleDock}
+              >
+                <DashboardIcon width={20} height={20} />
+              </IconButton>
+            </Tip>
+          ) : null}
         </Box>
         <ThreadDeletionStatus fr={me.language !== "en"} />
         {/* Required order, left to right: Profile · Theme · Notifications · Search. */}
@@ -1226,6 +1316,7 @@ export function AppHeader({
             onNewThread={onNewThread}
             go={go}
             mobile={mobile}
+            allowSearchModal={allowSearchModal}
           />
         </Box>
       </header>

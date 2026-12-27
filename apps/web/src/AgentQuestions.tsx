@@ -166,7 +166,12 @@ type InboxValue = {
   claim: () => Promise<void>
   /** The user is reading these requests where they stand: no popup. */
   markShown: (ids: string[]) => void
+  /** Opens the specified agent dialog modal. */
   showDialog: (id: string) => void
+  /** Currently active agent UI dialog, rendered by QuestionsProvider (default) or QuestionsDialogHost. */
+  activeDialog?: Question
+  closeDialog: () => void
+  account: string
   /** Hands the user the asking thread's screen, over everything. */
   takeScreen: (question: Question) => void
   answered: (id: string, receipt?: string) => void
@@ -186,6 +191,9 @@ const Inbox = createContext<InboxValue>({
   claim: async () => {},
   markShown: () => {},
   showDialog: () => {},
+  activeDialog: undefined,
+  closeDialog: () => {},
+  account: "",
   takeScreen: () => {},
   answered: () => {},
 })
@@ -195,10 +203,13 @@ export function QuestionsProvider({
   children,
   lang = "fr",
   account = "",
+  renderDialog = true,
 }: {
   children: ReactNode
   lang?: "en" | "fr"
   account?: string
+  /** When false, caller mounts `<QuestionsDialogHost />` inside `<PluginEmbedsProvider>` so AgentDialog shares plugin & embed context. */
+  renderDialog?: boolean
 }) {
   const [pending, setPending] = useState<Question[]>([])
   const [dialogId, showDialog] = useState("")
@@ -341,6 +352,9 @@ export function QuestionsProvider({
         markShown,
         answered,
         showDialog,
+        activeDialog: dialog,
+        closeDialog,
+        account,
         takeScreen: (question) => setTakeover({ question }),
         open: (threadId) => {
           const items = pending.filter((q) => !threadId || askedOf(q, threadId))
@@ -357,9 +371,10 @@ export function QuestionsProvider({
       }}
     >
       {children}
-      {dialog?.spec.ui && (
+      {renderDialog && dialog?.spec.ui && (
         <AgentDialog
-          key={dialog.id}
+          key={`${account}:${dialog.id}`}
+          account={account}
           item={dialog}
           ui={dialog.spec.ui}
           en={lang === "en"}
@@ -389,6 +404,26 @@ export function QuestionsProvider({
         />
       ) : null}
     </Inbox.Provider>
+  )
+}
+
+/**
+ * Mounts the active AgentDialog inside `<PluginEmbedsProvider>` (so it inherits
+ * `PluginsContext`, `PluginEmbedsContext`, and paints below `UniversalDashboardModal`).
+ */
+export function QuestionsDialogHost() {
+  const { activeDialog, closeDialog, answered, lang, account } = useQuestions()
+  if (!activeDialog?.spec.ui) return null
+  return (
+    <AgentDialog
+      key={`${account}:${activeDialog.id}`}
+      account={account}
+      item={activeDialog}
+      ui={activeDialog.spec.ui}
+      en={lang === "en"}
+      answered={answered}
+      onClose={closeDialog}
+    />
   )
 }
 

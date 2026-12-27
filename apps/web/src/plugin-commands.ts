@@ -92,7 +92,17 @@ export function shellRegistry(
     const dashboard = plugin.manifest.dashboard
     if (!plugin.enabled || !dashboard?.commands) continue
     const { pluginId } = plugin
-    const modals = new Set((dashboard.modals ?? []).filter(m => pluginPathOk(m.path)).map(m => m.id))
+    const modals = new Set(
+      (dashboard.modals ?? [])
+        .filter(
+          (m) =>
+            ("path" in m && pluginPathOk(m.path)) ||
+            ("tab" in m &&
+              typeof m.tab === "string" &&
+              tabs.some((t) => t.key === `${pluginId}:${m.tab}`)),
+        )
+        .map((m) => m.id),
+    )
     for (const [index, cmd] of dashboard.commands.entries()) {
       const { endpoint, modal } = cmd
       if ([cmd.action, cmd.tab, endpoint, modal].filter(v => v !== undefined).length !== 1) continue

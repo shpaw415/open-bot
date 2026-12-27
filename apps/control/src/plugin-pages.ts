@@ -404,18 +404,58 @@ const RESERVED_OB_PARAMS = new Set([
   "obfolder",
   "obproject",
   "obprojectid",
+  "obprojectslug",
   "obprojectname",
   "obprojectinherited",
   "obparams",
   "obembed",
   "obtheme",
   "obtab",
+  "tabcontextid",
   "obshare",
+  "obsurface",
+  "obslot",
+  "obtoken",
 ])
+export type HostFrameSurface = "embed" | "dashboard-modal" | "declared-modal"
+export type FrameSurfaceHint = "modal" | "floating"
+export type EmbedFrameSlot =
+  | "home"
+  | "chat"
+  | "chat-inline"
+  | "dock"
+  | "modal-embed"
+
+export function stripReservedObParams(rest: string): string {
+  const q = rest.indexOf("?")
+  if (q === -1) return rest
+  const pathPart = rest.slice(0, q)
+  const rawQuery = rest.slice(q + 1).split("#", 1)[0] ?? ""
+  const kept = new URLSearchParams()
+  for (const [k, v] of new URLSearchParams(rawQuery)) {
+    if (!RESERVED_OB_PARAMS.has(k.toLowerCase())) kept.append(k, v)
+  }
+  const serialized = kept.toString()
+  return serialized ? `${pathPart}?${serialized}` : pathPart
+}
+
+let desktopPhaseOverride: ((userId: string) => Promise<string> | string) | null = null
+export function setDesktopPhaseResolverForTest(
+  fn: ((userId: string) => Promise<string> | string) | null,
+) {
+  desktopPhaseOverride = fn
+}
+export async function resolveDesktopPhase(userId: string): Promise<string> {
+  return desktopPhaseOverride ? await desktopPhaseOverride(userId) : await desktopPhase(userId)
+}
+
 type PageFrameGrant = {
   lease?: DesktopLease
   passive: boolean
   embedded: boolean
+  hostSurface?: HostFrameSurface
+  embedSlot?: EmbedFrameSlot
+  frameSurface?: FrameSurfaceHint
   embedFrom?: string | null
   embedTab?: string
   embedPath?: string
@@ -2472,7 +2512,21 @@ export async function proxyPluginPage(
   }
   let state = pageStateFor(user.id, parsed.pluginId)
   if (!state || !(await healthy(user.id, parsed.pluginId, state.port))) {
-    await wakeDesktopForPage(db, user.id)
+    const passivePage =
+      !isWs &&
+      (req.method === "GET" || req.method === "HEAD") &&
+      req.headers.get("x-open-bot-passive") === "1"
+    if (passivePage) {
+      const phase = await resolveDesktopPhase(user.id)
+      if (phase !== "running") {
+        return Response.json(
+          { error: "desktop_asleep", code: "plugin_page_desktop", phase },
+          { status: 503, headers: { "cache-control": "no-store" } },
+        )
+      }
+    } else {
+      await wakeDesktopForPage(db, user.id)
+    }
     try {
       await ensurePluginPageServer(user.id, row, hub)
     } catch (error) {
@@ -2879,6 +2933,11 @@ export function mintPageFrameToken(
     embedPath?: string
   },
   lease?: DesktopLease,
+  surfaceMeta?: {
+    hostSurface?: HostFrameSurface
+    embedSlot?: EmbedFrameSlot
+    frameSurface?: FrameSurfaceHint
+  },
 ) {
   evictGrantMap(
     pageFrameGrants,
@@ -2897,6 +2956,9 @@ export function mintPageFrameToken(
     ...(lease ? { lease } : {}),
     passive,
     embedded,
+    ...(surfaceMeta?.hostSurface ? { hostSurface: surfaceMeta.hostSurface } : {}),
+    ...(surfaceMeta?.embedSlot ? { embedSlot: surfaceMeta.embedSlot } : {}),
+    ...(surfaceMeta?.frameSurface ? { frameSurface: surfaceMeta.frameSurface } : {}),
     ...(embedded
       ? {
           embedFrom: embedMeta?.embedFrom ?? null,
@@ -2933,7 +2995,7 @@ export function mintPageFrameToken(
     contextId,
     expiresAt: lease?.expiresAt ?? deadline,
     frameUrl: pageFrameUrl(token, rest),
-    isolated: Boolean(pagesOrigin()),
+    isolated: !surfaceMeta?.hostSurface && Boolean(pagesOrigin()),
   }
 }
 
@@ -3031,7 +3093,9 @@ export async function proxyPluginPageFrame(
 ): Promise<Response | undefined> {
   const parsed = parsePageFramePath(url.pathname)
   const current = parsed && pageFrameGrants.get(parsed.token)
-  const isEmbedded = Boolean(current?.embedded || current?.lease)
+  const isEmbedded = Boolean(
+    current?.embedded || current?.lease || current?.hostSurface,
+  )
   try {
     const res = await proxyPluginPageFrameInner(
       req,
@@ -3078,6 +3142,17 @@ async function proxyPluginPageFrameInner(
   const grant = touchPageFrameToken(parsed.token)
   if (!grant)
     return pageFrameCors(req, new Response("unauthorized", { status: 401 }))
+  if (grant.hostSurface) {
+    const fetchDest = (req.headers.get("sec-fetch-dest") ?? "")
+      .trim()
+      .toLowerCase()
+    if (
+      fetchDest === "document" ||
+      (isPageNavigation(req) && fetchDest && fetchDest !== "iframe")
+    ) {
+      return pageFrameCors(req, new Response("forbidden", { status: 403 }))
+    }
+  }
   if (!userAllowedForPluginPage(db, grant.userId))
     return pageFrameCors(req, new Response("forbidden", { status: 403 }))
   const row = db.installedPlugin(grant.userId, grant.pluginId)
@@ -3099,7 +3174,7 @@ async function proxyPluginPageFrameInner(
     if (lease && !lease.valid()) return unauthorized()
     // Never enter the wake path after a phase probe: sleep can race the probe.
     if (grant.passive || req.method === "HEAD") {
-      if ((await desktopPhase(grant.userId)) !== "running")
+      if ((await resolveDesktopPhase(grant.userId)) !== "running")
         return pageFrameCors(req, new Response(null, { status: 503 }))
     } else await wakeDesktopForPage(db, grant.userId)
     if (lease && !lease.valid()) return unauthorized()
@@ -3149,9 +3224,10 @@ async function proxyPluginPageFrameInner(
     wsHeaders.set("x-open-bot-owner-token", expectedOwner)
     wsHeaders.set("x-open-bot-language", instanceLanguage(db))
     if (grant.contextId) wsHeaders.set("x-open-bot-context", grant.contextId)
-    const wsThread = grant.embedded
-      ? ""
-      : validThreadIdHeader(url.searchParams.get("obthread"))
+    const wsThread =
+      grant.embedded || grant.hostSurface
+        ? ""
+        : validThreadIdHeader(url.searchParams.get("obthread"))
     if (wsThread) {
       wsHeaders.set("x-open-bot-thread", wsThread)
       if (typeof db.userById === "function") {
@@ -3249,7 +3325,7 @@ async function proxyPluginPageFrameInner(
     state.ownerToken,
     grant.contextId,
   )
-  if (!grant.embedded) {
+  if (!grant.embedded && !grant.hostSurface) {
     const frameThread = threadContextOf(req.headers)
     applyThreadContext(upstreamHeaders, frameThread)
     const effectiveThread =
@@ -3312,6 +3388,10 @@ async function proxyPluginPageFrameInner(
       if (rewrittenLocation) headers.set("location", rewrittenLocation)
     }
     headers.delete("x-frame-options")
+    if (lease || grant.hostSurface) {
+      headers.set("cache-control", "no-store")
+      headers.set("referrer-policy", "no-referrer")
+    }
     return pageFrameCors(
       req,
       new Response(null, {
@@ -3346,13 +3426,17 @@ async function proxyPluginPageFrameInner(
       `/api/pages/_frame/${parsed.token}`,
       // Sandboxed opaque origin: keep storage-using pages alive and let edge
       // SSO cookies ride the page's fetches (see FRAME_STORAGE_SHIM). Embedded
-      // frames use the storage-only variant so clipboard/media/geo/MIDI shims
-      // can never post to an untrusted embedding plugin.
-      grant.embedded ? "embedded" : lease ? "desktop" : true,
+      // and host-embedded surface frames use the storage-only variant so
+      // clipboard/media/geo/MIDI shims can never post to the parent.
+      grant.embedded || grant.hostSurface ? "embedded" : lease ? "desktop" : true,
       lease && !grant.embedded && !desktopProof ? "" : pluginFrameBridge({
         desktopProof,
         db: !grant.embedded && pluginDeclaresDatabase(row.manifest),
         embedded: grant.embedded,
+        pluginId: grant.pluginId,
+        hostSurface: grant.hostSurface,
+        embedSlot: grant.embedSlot,
+        frameSurface: grant.frameSurface,
         embedFrom: grant.embedFrom,
         embedTab: grant.embedTab,
         embedPath: grant.embedPath,
@@ -3368,8 +3452,8 @@ async function proxyPluginPageFrameInner(
       new Response("page server error", { status: 502 }),
     )
   }
-  if (lease) {
-    if (!lease.valid()) {
+  if (lease || grant.hostSurface) {
+    if (lease && !lease.valid()) {
       void rewritten.body?.cancel().catch(() => {})
       return unauthorized()
     }

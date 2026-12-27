@@ -92,12 +92,49 @@ const RESERVED_OB_PARAMS = new Set([
   "obproject",
   "obprojectid",
   "obprojectname",
+  "obprojectslug",
   "obprojectinherited",
   "obparams",
   "obembed",
   "obtheme",
   "obshare",
+  "obsurface",
+  "obslot",
+  "obtoken",
 ])
+
+export const RESERVED_EMBED_PATH_PARAMS = new Set([
+  ...RESERVED_OB_PARAMS,
+  "lang",
+  "obtab",
+  "tabcontextid",
+])
+
+/**
+ * Validate a plugin path and strip any host-reserved query parameters so the
+ * resulting path is safe for modal opens and persisted embed pins.
+ */
+export function stripReservedEmbedPathParams(
+  raw: string | null | undefined,
+): string | undefined {
+  if (typeof raw !== "string") return undefined
+  const clean = pluginPathShape(raw.trim())
+  if (!clean) return undefined
+  const q = clean.indexOf("?")
+  if (q === -1) return clean
+  const basePath = clean.slice(0, q)
+  const params = new URLSearchParams(clean.slice(q + 1))
+  let changed = false
+  for (const key of [...params.keys()]) {
+    if (RESERVED_EMBED_PATH_PARAMS.has(key.toLowerCase())) {
+      params.delete(key)
+      changed = true
+    }
+  }
+  if (!changed) return clean
+  const qs = params.toString()
+  return qs ? `${basePath}?${qs}` : basePath
+}
 
 /** A plugin-server-relative path: root-relative, no traversal, bounded. */
 export function pluginPathShape(path: string): string | null {

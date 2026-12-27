@@ -21,7 +21,9 @@ import {
   splitJobProblems,
 } from "./dashboard-data"
 import { useEventStream } from "./hooks"
-import { AppTileIcon, ChatIcon, FolderIcon } from "./icons"
+import { AppTileIcon, ChatIcon, FolderIcon, FullscreenIcon } from "./icons"
+import { usePluginEmbedsOptional } from "./plugin-embed-context"
+import { HomeEmbeddedBoard } from "./plugin-embeds"
 import type { PluginTab } from "./plugin-tabs"
 import { CHAT_PATH, HELP_PATH, pluginPath, workspacePath } from "./routes"
 import { DashboardSubscriptionSection } from "./SubscriptionUsage"
@@ -326,6 +328,7 @@ export function Dashboard({
   onNewThread: (seed?: string) => void
 }) {
   const { subscribe } = useEventStream(true)
+  const embeds = usePluginEmbedsOptional()
   const questions = useQuestions()
   const needsAnswer = questions.pending.some((q) => q.source !== "display")
   const threads = useSnapshot(readThreads)
@@ -590,6 +593,7 @@ export function Dashboard({
         />
 
         {widgets}
+        <HomeEmbeddedBoard account={me.id} tabs={tabs} />
         <section>
           <div className="dash-head">
             <h2>Applications</h2>
@@ -605,17 +609,37 @@ export function Dashboard({
           {shortcuts.length ? (
             <div className="dash-apps">
               {shortcuts.map((tab) => (
-                <button
-                  type="button"
-                  className="ob-app-tile"
-                  key={tab.key}
-                  onClick={() => go(pluginPath(tab))}
-                >
-                  <AppTileIcon icon={tab.icon} name={tab.title} size={22} />
-                  <strong className="dash-title" title={tab.title}>
-                    {tab.title}
-                  </strong>
-                </button>
+                <div className="ob-app-tile-wrap" key={tab.key}>
+                  <button
+                    type="button"
+                    className="ob-app-tile"
+                    onClick={() => go(pluginPath(tab))}
+                  >
+                    <AppTileIcon icon={tab.icon} name={tab.title} size={22} />
+                    <strong className="dash-title" title={tab.title}>
+                      {tab.title}
+                    </strong>
+                  </button>
+                  {embeds?.openModal && (
+                    <button
+                      type="button"
+                      className="ob-app-tile-modal-btn"
+                      aria-label={
+                        embeds.fr
+                          ? `Ouvrir ${tab.title} en modale`
+                          : `Open ${tab.title} in modal`
+                      }
+                      title={
+                        embeds.fr
+                          ? "Ouvrir en modale"
+                          : "Open in modal"
+                      }
+                      onClick={() => embeds.openModal({ tabKey: tab.key })}
+                    >
+                      <FullscreenIcon width={15} height={15} />
+                    </button>
+                  )}
+                </div>
               ))}
             </div>
           ) : (

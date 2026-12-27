@@ -2417,3 +2417,159 @@ test("Desktop grants bootstrap one document, retire live streams and close only 
     else process.env.OPEN_BOT_DESKTOP_MODE = previous
   }
 })
+
+describe("embedded dashboard surface isolation and passive mode", () => {
+  test("proxyPluginPage with x-open-bot-passive: 1 returns 503 desktop_asleep without waking sleeping desktop", async () => {
+    clearPluginPageState()
+    shCalls.length = 0
+    wakeDesktopCalls = 0
+    phase = "sleeping"
+    const row = {
+      pluginId: "stock-pro",
+      enabled: true,
+      manifest: { dashboard: { pages: { entry: "server.ts" } } },
+    } as unknown as InstalledPlugin
+    const db = {
+      installedPlugin: (_userId: string, pluginId: string) =>
+        pluginId === "stock-pro" ? row : null,
+      getSetting: () => null,
+      desktop: () => ({}),
+      touchDesktop: () => {},
+    } as never
+    try {
+      const res = await proxyPluginPage(
+        new Request("http://x/api/pages/stock-pro/data", {
+          headers: { "x-open-bot-passive": "1" },
+        }),
+        new URL("http://x/api/pages/stock-pro/data"),
+        db,
+        { id: "u1" } as unknown as User,
+        { emit() {} } as never,
+        { upgrade: () => false } as never,
+      )
+      expect(res?.status).toBe(503)
+      expect(await res?.json()).toEqual({
+        error: "desktop_asleep",
+        code: "plugin_page_desktop",
+        phase: "sleeping",
+      })
+      expect(wakeDesktopCalls).toBe(0)
+    } finally {
+      clearPluginPageState()
+      phase = "running"
+    }
+  })
+
+  test("hostSurface grants enforce opaque CSP sandbox, no-store, no-referrer, Sec-Fetch-Dest document rejection, and strip thread headers even when OPEN_BOT_PAGES_ORIGIN is set", async () => {
+    clearPluginPageState()
+    const prevPagesOrigin = process.env.OPEN_BOT_PAGES_ORIGIN
+    process.env.OPEN_BOT_PAGES_ORIGIN = "https://pages.open-bot.test"
+    const originalFetch = globalThis.fetch
+    const seenHeaders: Headers[] = []
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (String(input).endsWith("/healthz")) return new Response("ok")
+      seenHeaders.push(new Headers(init?.headers))
+      return new Response("<!doctype html><html><body>ok</body></html>", {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      })
+    }) as unknown as typeof fetch
+
+    const row = {
+      pluginId: "stock-pro",
+      enabled: true,
+      manifest: { dashboard: { pages: { entry: "server.ts" } } },
+    } as unknown as InstalledPlugin
+    const db = {
+      installedPlugin: (_userId: string, pluginId: string) =>
+        pluginId === "stock-pro" ? row : null,
+      getSetting: () => null,
+      desktop: () => ({}),
+      touchDesktop: () => {},
+    } as never
+    const hub = { emit() {} } as never
+    const upgradedHeaders: Record<string, string>[] = []
+    const server = {
+      upgrade: (_req: Request, opts?: { data?: { headers?: Record<string, string> } }) => {
+        if (opts?.data?.headers) upgradedHeaders.push(opts.data.headers)
+        return true
+      },
+    } as never
+
+    try {
+      const minted = mintPageFrameToken(
+        "u1",
+        "stock-pro",
+        "/",
+        Date.now(),
+        undefined,
+        false,
+        false,
+        undefined,
+        undefined,
+        { hostSurface: "embed", embedSlot: "home" },
+      )
+      expect(minted.isolated).toBe(false)
+
+      // Top-level document navigation is rejected with 403 on hostSurface
+      const topLevel = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${minted.token}/`, {
+          headers: { "Sec-Fetch-Dest": "Document" },
+        }),
+        new URL(`http://x/api/pages/_frame/${minted.token}/`),
+        db,
+        hub,
+        server,
+      )
+      expect(topLevel?.status).toBe(403)
+
+      // Iframe request succeeds with unconditional opaque sandbox + no-store + no-referrer, and drops x-open-bot-thread
+      const framed = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${minted.token}/`, {
+          headers: {
+            origin: "null",
+            "sec-fetch-dest": "iframe",
+            "x-open-bot-thread": "ses_forged",
+          },
+        }),
+        new URL(`http://x/api/pages/_frame/${minted.token}/`),
+        db,
+        hub,
+        server,
+      )
+      expect(framed?.status).toBe(200)
+      expect(framed?.headers.get("content-security-policy")).toContain(
+        "sandbox allow-scripts allow-forms allow-popups",
+      )
+      expect(framed?.headers.get("content-security-policy")).not.toContain(
+        "allow-same-origin",
+      )
+      expect(framed?.headers.get("cache-control")).toBe("no-store")
+      expect(framed?.headers.get("referrer-policy")).toBe("no-referrer")
+      expect(seenHeaders.at(-1)?.get("x-open-bot-thread")).toBeNull()
+
+      // WebSocket upgrade also strips x-open-bot-thread on hostSurface
+      const wsRes = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${minted.token}/ws`, {
+          headers: {
+            upgrade: "websocket",
+            "x-open-bot-thread": "ses_forged_ws",
+          },
+        }),
+        new URL(`http://x/api/pages/_frame/${minted.token}/ws`),
+        db,
+        hub,
+        server,
+      )
+      expect(wsRes).toBeUndefined()
+      expect(upgradedHeaders.at(-1)?.["x-open-bot-thread"]).toBeUndefined()
+    } finally {
+      globalThis.fetch = originalFetch
+      clearPluginPageState()
+      if (prevPagesOrigin === undefined) delete process.env.OPEN_BOT_PAGES_ORIGIN
+      else process.env.OPEN_BOT_PAGES_ORIGIN = prevPagesOrigin
+    }
+  })
+})
