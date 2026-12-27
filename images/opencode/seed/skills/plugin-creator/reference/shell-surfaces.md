@@ -2,7 +2,7 @@
 
 Read only when using `permissions.dashboardActions`, `dashboard.nativeCommands`, `dashboard.modals[]`, `dashboard.floating[]`, `openbot.voice`, `openbot.ui`, `openbot.agent.*`, `openbot.images`, `openbot.vault`, `dashboard.tours[]` constraints, or public webhook/mention rules.
 
-For native navigation, pins, page actions, Chat STT/TTS and draft insertion read [dashboard actions](../dashboard-actions.md) (API 1.7.0).
+For native navigation, pins, page actions, Chat STT/TTS and draft insertion read [dashboard actions](../dashboard-actions.md) (API 1.7.0). For embedded dashboards (Home/Chat/Dock/Modal), `dashboard.modals[].tab`, `apps.open({ target: "modal" })` and composable `<open-bot-dashboard>` modals read [embedded dashboards](../embedded-dashboards.md) (API 1.9.0).
 
 ## Desktop Mode
 
@@ -10,10 +10,12 @@ On `/desk`, use the host window controls in `../desktop-mode.md`. Plugin frames 
 
 ## Modals (`dashboard.modals[]`, max 8)
 
-Requires `permissions.modals: true` + `dashboard.pages.entry`.
-- Manifest entry: `{ id, title (≤48), path, dismissible?: boolean, width?: 1..4096, height?: 1..4096 }`.
+Requires `permissions.modals: true` (and `dashboard.pages.entry` when using `path`).
+- Manifest entry: `{ id, title (≤48), path | tab, dismissible?: boolean, width?: 1..4096, height?: 1..4096 }`.
+- **`path`** serves your modal route and may include up to 6 `<open-bot-dashboard>` tags to compose multiple plugin dashboards with custom UI (see [embedded dashboards](../embedded-dashboards.md)).
+- **`tab`** (API 1.9.0, mutually exclusive with `path`) mounts any declared `dashboard.tabs[].id` (`app`, `page`, or `iframe`) in the modal. `page` and `iframe` tab modals are display-only, forbid `dismissible: false`, and work without `dashboard.pages.entry`.
 - Open from server (`ctx.openbot.modal.open(id, { data?, timeout?, deferred?, signal? })` / `.request` → `{ requestId }` / `.result(requestId)` → `{ status: "pending"|"submitted"|"dismissed"|"expired", data? }`), CLI (`ob-plugin modal open|status`), or frame (`openbot.modal.open({ id, data?, deferred?, timeout? })`).
-- Inside the modal's own iframe: `await openbot.modal.getData()`, `await openbot.modal.submit(data)`, `await openbot.modal.close()`.
+- Inside a `path` modal's own iframe: `await openbot.modal.getData()`, `await openbot.modal.submit(data)`, `await openbot.modal.close()`.
 
 ## Floating widgets & FAB (`dashboard.floating[]`, max 8)
 
@@ -54,7 +56,7 @@ For a user preference, add a public `bool` to root `configs` and reference its k
 - **Thread images (`dashboard.actions[].threadImages: true`, requires `context: ["thread"]`):** `openbot.images.list()` → `{ id, name, mime, bytes, createdAt }[]`, `openbot.images.read(item)` → `Blob`, `openbot.images.onChange(listener)`.
 - **File/folder inputs (`dashboard.fileHandlers` / `dashboard.resources`):** `dashboard.resources` requires at least one `kind: "app"` tab; `onInput` delivers `FileResource` (`kind: "resource"`) or `FolderResource` (`{ kind: "folder", path, uri, name, source }`).
 - **Native vault (`permissions.vaultCreate`):** `openbot.vault.request({ slug, mode?: "set" | "append-binding", title?, destination, permissions, binding?, accountId?, baseUrl?, secretLabel, secretField, reason })` (`mode: "set"` is default when `binding` is omitted; receipt includes optional `configSync`).
-- **Frame metadata:** `openbot.apiVersion`, `openbot.system.info()` → `{ apiVersion, language, theme, capabilities }`, `isOpenBotError(err)`, `openbot.lifecycle.state` (`"running"|"suspended"|"closing"`), `openbot.storage.{get,set,remove,keys}`, `?obtheme=light|dark`, and `x-open-bot-context` (`ctx.contextId`).
+- **Frame metadata:** `openbot.apiVersion`, `openbot.system.info()` → `{ apiVersion, language, theme, capabilities }`, `openbot.context.surface` (`"modal"|"embed"|"floating"`, API 1.9.0), `openbot.context.embedSlot` (`"home"|"chat"|"chat-inline"|"dock"|"modal-embed"`, API 1.9.0), `isOpenBotError(err)`, `openbot.lifecycle.state` (`"running"|"suspended"|"closing"`), `openbot.storage.{get,set,remove,keys}`, `?obtheme=light|dark`, and `x-open-bot-context` (`ctx.contextId`).
 
 ## Plugin `dashboard.tours[]` & `tour.json` (`parseTour`) rules
 

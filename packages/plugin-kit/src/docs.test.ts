@@ -907,6 +907,40 @@ describe("docs drift", () => {
     })
   })
 
+  test("both plugin indexes lead to embedded dashboards & composable modals that validate (API 1.9.0)", () => {
+    const card = "embedded-dashboards.md"
+    expect(guide("SKILL")).toContain(`../plugin-creator/${card}`)
+    expect(readFileSync(seedSkill("plugin-creator/SKILL.md"), "utf8")).toContain(card)
+    const text = readFileSync(seedSkill(`plugin-creator/${card}`), "utf8")
+    const snippet = /```json\n([\s\S]*?)```/.exec(text)?.[1]
+    if (!snippet) throw Error("Missing embedded dashboards manifest example")
+    const fields = JSON.parse(snippet)
+    const app = JSON.parse(
+      readFileSync(join(repoRoot, "examples/embedded-dashboards/open-bot.plugin.json"), "utf8"),
+    )
+    const standalone = validatePluginManifest(app)
+    if (!standalone.ok) throw Error(JSON.stringify(standalone.issues))
+    expect(standalone.manifest.compatibility?.minApiVersion).toBe("1.9.0")
+    expect(standalone.manifest.dashboard?.modals).toContainEqual({
+      id: "quick-summary",
+      title: "KPI Summary",
+      tab: "summary",
+    })
+    const merged = validatePluginManifest({
+      ...app,
+      ...fields,
+      dashboard: { pages: app.dashboard.pages, ...fields.dashboard },
+    })
+    if (!merged.ok) throw Error(JSON.stringify(merged.issues))
+    expect(merged.manifest.dashboard?.modals).toContainEqual({
+      id: "compare",
+      title: "Combined Overview",
+      path: "/compare",
+      width: 960,
+      height: 680,
+    })
+  })
+
   test("both plugin indexes lead to a valid inline renderer example", () => {
     const creator = readFileSync(seedSkill("plugin-creator/SKILL.md"), "utf8")
     expect(creator).toContain("../plugin/chat-renderers.md")

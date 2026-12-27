@@ -7,6 +7,7 @@ const index = readFileSync(join(skillDir, "SKILL.md"), "utf8")
 const CARDS = [
   "ai-connectors.md",
   "dashboard-actions.md",
+  "embedded-dashboards.md",
   "directive.md",
   "shape.md",
   "manifest.md",
@@ -201,5 +202,44 @@ describe("plugin-creator seed skill", () => {
     expect(handoff).toContain("file_not_found")
     // narrow schema reads instead of whole-file dumps
     expect(index).toContain("jq '.properties.dashboard'")
+  })
+
+  test("embedded dashboards & composable modals card and shipped example stay in sync (API 1.9.0)", () => {
+    const read = (file: string) => readFileSync(join(skillDir, file), "utf8")
+    const card = read("embedded-dashboards.md")
+    for (const needle of [
+      "API 1.9.0",
+      "dashboard.modals[].tab",
+      "apps.open.modal",
+      'target: "modal"',
+      "openbot.context.surface",
+      "openbot.context.embedSlot",
+      "<open-bot-dashboard",
+      "OpenBotDashboardTagProps",
+      "modal-embed",
+      "```plugin-dashboard",
+      "examples/embedded-dashboards/open-bot.plugin.json",
+    ]) {
+      expect(card).toContain(needle)
+    }
+    expect(read("apps-handoff.md")).toContain("embedded-dashboards.md")
+    expect(read("reference/shell-surfaces.md")).toContain("embedded-dashboards.md")
+    const dockerfile = readFileSync(join(import.meta.dir, "Dockerfile"), "utf8")
+    const shipped = [
+      "examples/embedded-dashboards/open-bot.plugin.json",
+      "examples/embedded-dashboards/main.tsx",
+      "examples/embedded-dashboards/index.html",
+      "examples/embedded-dashboards/server.ts",
+    ]
+    const copyLine = dockerfile
+      .split("\n")
+      .find((line) =>
+        line.endsWith(" /opt/open-bot/seed/skills/plugin-creator/examples/embedded-dashboards/"),
+      )
+    expect(copyLine).toBeDefined()
+    for (const rel of shipped) {
+      expect(copyLine).toContain(rel)
+      expect(existsSync(join(import.meta.dir, "../..", rel))).toBe(true)
+    }
   })
 })

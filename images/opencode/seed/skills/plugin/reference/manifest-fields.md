@@ -19,6 +19,7 @@ The `plugin` skill's full reference for `open-bot.plugin.json`. A creator fills 
 jq '.properties.<section>' ~/.config/opencode/skills/plugin/open-bot.plugin.schema.json
 ```
 
+- **Embedded dashboards & tab-backed modals (API 1.9.0+).** `dashboard.modals[].tab` (mutually exclusive with `path`, requires `permissions.modals: true` and `compatibility.minApiVersion >= "1.9.0"`) mounts any own `dashboard.tabs[].id` (`app`, `page`, or `iframe`) in a modal (`page`/`iframe` tab modals are display-only and forbid `dismissible: false`, with no `dashboard.pages.entry` required). See `../../plugin-creator/embedded-dashboards.md`.
 - **Services (API 1.4.0+).** A private page server imports a named interface and methods. A dedicated local provider exports one or more interface versions. Use `ob-plugin services` to inspect compatibility. Only the user can authorize or revoke a binding in Plugins.
 - **Plugin dependencies (API 1.3.0+).** Set `compatibility.minApiVersion` to `1.3.0`. Map plugin IDs to stable exact, caret or bounded versions in `dependencies` or `optionalDependencies`. See [updates](../update.md) for lock checks, overrides and recovery.
 - **Sections.** `skills`, `personas`, `cron`, `tools`, `configs`, `setup`, `hooks`, `permissions`, `dashboard`, `textbox`, `chat`, `opencode`. API 1.2.0 adds `chat.renderers` for inline assistant code blocks. A user chooses which plugin receives each language in the open chat. Dashboard pages, `@mentions`, chat actions and the synced database have their own reference: `dashboard-pages.md` beside this file.

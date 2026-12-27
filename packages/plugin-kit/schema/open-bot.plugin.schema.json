@@ -995,7 +995,7 @@
           }
         },
         "modals": {
-          "description": "Requires permissions.modals. Use path (with dashboard.pages.entry) or tab (API 1.8.0+, referencing any declared dashboard.tabs[].id).",
+          "description": "Requires permissions.modals. Use path (with dashboard.pages.entry) or tab (API 1.9.0+, referencing any declared dashboard.tabs[].id).",
           "type": "array", "maxItems": 8,
           "items": {
             "type": "object", "additionalProperties": false, "required": ["id", "title"],
