@@ -939,6 +939,25 @@ Require exit zero and `{"ok":true,"chat":true}` for this exercise. A mismatch or
 
 Ship the CLI and matching control sources together. No migration, image or normal startup change. On rollback withdraw the approvals and keep traffic closed until equivalent checks pass. Run the [personal desktop transfer exercise](#personal-desktop-transfer-exercise), `bun --no-env-file test apps/control/src/nodes/{handoff,history,memory}.test.ts`, `TEST_NODE_DOCKER=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" bun --no-env-file test --timeout 120000 apps/control/src/nodes/handoff-ssh.test.ts` and `bun run typecheck`. The SSH exercise changes transcript data on the replacement volume and checks for refusal. Both endpoints use service doubles on one Docker host. Repeat with the real chat service on independent hosts before acceptance.
 
+### OpenCode transfer exercise
+
+Stage 7x runs the [chat history check](#chat-history-across-a-desktop-move) against OpenCode itself. Use a disposable Linux Docker host with the [SSH handoff](#interrupted-source-stop) prerequisites, Bun 1.5.0 and the reviewed desktop agent image pinned by local `sha256:…` ID. The image must contain Python 3 and OpenCode with the OpenAI-compatible provider available offline. Run both variants separately. Confirm the second run names real OpenCode and neither run skips the test.
+
+```sh
+TEST_NODE_DOCKER=1 TEST_NODE_OPENCODE=0 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" \
+  bun --no-env-file test --timeout 120000 apps/control/src/nodes/handoff-ssh.test.ts
+TEST_NODE_DOCKER=1 TEST_NODE_OPENCODE=1 TEST_NODE_AGENT_IMAGE="$REVIEWED_AGENT_IMAGE_ID" \
+  bun --no-env-file test --timeout 240000 apps/control/src/nodes/handoff-ssh.test.ts
+```
+
+The second run starts a fresh OpenCode server as the agent on each side of the move. A temporary loopback model answers synthetic prompts within the network-disabled container. Keep real credentials, existing volumes and external providers out of this test.
+
+1. The source creates a conversation and completes one exchange. The verifier reads it through the assigned SSH route and records its fingerprint.
+2. The exercise interrupts the source stop, restarts the controller and verifies exclusive volume use before committing the move. The replacement reads the same home volume. The combined check must accept the original chat, workspace and memory evidence before another message is sent.
+3. The fixture sends a follow-up directly to the replacement daemon on the same thread. The model returns the expected unique reply only when the previous user text and assistant reply arrive in order with the new prompt. The test checks the stored history and rejects the stale fingerprint.
+
+The two SSH endpoints share one Docker host. Memory uses a service double here. Run the [separate storage exercise](#personal-desktop-transfer-exercise) for a cold copy and real OpenViking. This test grants no traffic or release authority. Repeat on independent machines with the intended workloads before acceptance. No migration, production startup change or image rebuild.
+
 ### Personal desktop transfer exercise
 
 Stage 2e adds a disposable [three-volume test](../apps/control/src/nodes/storage-copy.test.ts). Use the [storage test host](#disposable-transfer-exercise) and reviewed local image IDs in `sha256:…` form. Run as a non-root user with Docker access. The desktop image needs Python 3, Google Chrome, the plugin configuration helper and the Chromium sync script. The temporary filesystem must support executable files, rsync metadata and private directories. Check that the full personal move and OpenViking cases both run with zero skips.

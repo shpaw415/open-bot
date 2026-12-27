@@ -44,8 +44,36 @@ function checkMounts(
   ).toBe([running, running, running].join("\n"))
 }
 
+const opencode = process.env.TEST_NODE_OPENCODE === "1"
+
+function sendLocalTurn(agent: string, thread = "") {
+  const child = Bun.spawnSync(
+    [
+      "/usr/bin/docker",
+      "--host=unix:///var/run/docker.sock",
+      "exec",
+      agent,
+      "/usr/bin/python3",
+      "-IS",
+      "-c",
+      readFileSync(join(import.meta.dir, "opencode-fixture.py"), "utf8"),
+      "send",
+      thread,
+    ],
+    { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 45000 },
+  )
+  const id = child.stdout.toString().trim()
+  if (child.exitCode !== 0 || !/^ses_[\w-]{1,128}$/.test(id)) {
+    const phase = thread ? "follow-up" : "initial turn"
+    throw Error(`Local OpenCode ${phase} failed (exit ${child.exitCode})`)
+  }
+  return id
+}
+
 test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
-  "an interrupted SSH handoff survives restart without overlapping mounts or cross-account access",
+  opencode
+    ? "real OpenCode history survives an interrupted SSH handoff and accepts a follow-up"
+    : "an interrupted SSH handoff survives restart without overlapping mounts or cross-account access",
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "ob-move-"))
     const database = join(dir, "pilot.sqlite")
@@ -111,15 +139,20 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         "first",
       )
       const { placement } = store.reserve(request, ["a"])
-      host = await startNode(placement, "", storage)
+      const fixtureStorage = { ...storage, opencode }
+      host = await startNode(placement, "", fixtureStorage)
       const original = desktopEntry(placement, host)
       fleet = desktopFleet(store, [original], () => "fixture")
       await prepare(fleet.coordinator, host, placement)
-      const write = (id: string, path: string, value: string) =>
+      // The real home volume belongs to the agent. Do not grant Docker
+      // additional capabilities to write or inspect these files as root.
+      const homeOwner = opencode ? "1000:1000" : "0:0"
+      const ownerOf = (role: string) => (role === "home" ? homeOwner : "0:0")
+      const write = (id: string, path: string, value: string, owner = "0:0") =>
         docker(
           "exec",
           "--user",
-          "0:0",
+          owner,
           id,
           "/bin/sh",
           "-c",
@@ -137,45 +170,53 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       )
       const save = (value: unknown) =>
         writeFileSync(approval, JSON.stringify(value), { mode: 0o600 })
-      const thread = "ses_demo"
+      const thread = opencode ? sendLocalTurn(host.agent) : "ses_demo"
       const transcript = crypto.randomUUID()
       const seed = (agent: string, text: string) => {
         const file = "/pilot/home/conversation"
         write(agent, file, text)
         docker("exec", "--user", "0:0", agent, "chmod", "644", file)
       }
-      seed(host.agent, transcript)
+      if (!opencode) seed(host.agent, transcript)
       writeFileSync(inventory, JSON.stringify([original]), { mode: 0o600 })
-      save({
-        digest: binding(placement),
-        revision: placement.revision,
-        thread,
-        expiresAt: Date.now() + 120000,
-      })
-      const capture = Bun.spawn(
-        [process.execPath, "--no-env-file", script, "--capture-chat", ...args],
-        { stdout: "pipe", stderr: "pipe", timeout: 35000 },
-      )
-      expect(await capture.exited).toBe(0)
-      expect(await new Response(capture.stderr).text()).toBe("")
-      const output = await new Response(capture.stdout).text()
-      expect(output).toMatch(/^\{"ok":true,"chatSha256":"[0-9a-f]{64}"\}\n$/)
-      const { chatSha256 } = JSON.parse(output)
+      async function captureChat(row: typeof placement) {
+        save({
+          digest: binding(row),
+          revision: row.revision,
+          thread,
+          expiresAt: Date.now() + 120000,
+        })
+        const capture = Bun.spawn(
+          [
+            process.execPath,
+            "--no-env-file",
+            script,
+            "--capture-chat",
+            ...args,
+          ],
+          { stdout: "pipe", stderr: "pipe", timeout: 35000 },
+        )
+        expect(await capture.exited).toBe(0)
+        expect(await new Response(capture.stderr).text()).toBe("")
+        const output = await new Response(capture.stdout).text()
+        expect(output).toMatch(/^\{"ok":true,"chatSha256":"[0-9a-f]{64}"\}\n$/)
+        return JSON.parse(output).chatSha256 as string
+      }
+      const chatSha256 = await captureChat(placement)
       const workspace = crypto.randomUUID()
       const memory = `Open Bot handoff ${crypto.randomUUID()}`
-      write(host.agent, "/pilot/home/marker", workspace)
-      docker(
-        "exec",
-        "--user",
-        "0:0",
-        host.agent,
-        "chmod",
-        "644",
-        "/pilot/home/marker",
-      )
+      const marker = opencode
+        ? "/home/agent/workspace/exports/desktop-handoff.txt"
+        : "/pilot/home/marker"
+      write(host.agent, marker, workspace, homeOwner)
+      docker("exec", "--user", homeOwner, host.agent, "chmod", "644", marker)
       write(host.memory, "/pilot/memory/marker", memory)
+      const recordPath = (role: string, file: string) =>
+        opencode && role === "home"
+          ? `/home/agent/${file}`
+          : `/pilot/${role}/${file}`
       const records = [
-        [storage.home, "home", "workspace", "report"],
+        [storage.home, "home", "workspace-record", "report"],
         [storage.home, "home", "profile", "browser"],
         [storage.usrLocal, "tools", "tool", "executable"],
         [storage.personalMemory, "memory", "index", "remember"],
@@ -183,8 +224,9 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       for (const [, role, file, value] of records)
         write(
           role === "memory" ? host.memory : host.agent,
-          `/pilot/${role}/${file}`,
+          recordPath(role, file),
           value,
+          ownerOf(role),
         )
       const plan = {
         ...storage,
@@ -278,7 +320,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         "{{.Id}}",
         "python:3-alpine",
       )
-      for (const [name, , file, value] of records)
+      for (const [name, role, file, value] of records)
         expect(
           docker(
             "run",
@@ -287,6 +329,8 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
             "--network=none",
             "--read-only",
             "--cap-drop=ALL",
+            "--user",
+            ownerOf(role),
             `--volume=${name}:/data:ro`,
             image,
             "cat",
@@ -307,7 +351,7 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
         revision: 0,
         observed: "pending",
       })
-      host = await startNode(replacement, "", storage)
+      host = await startNode(replacement, "", fixtureStorage)
       fleet = desktopFleet(
         store,
         [desktopEntry(replacement, host)],
@@ -382,9 +426,11 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       save({ ...check, thread, chatSha256 })
       await cli(2)
       await cli(0, true)
-      seed(host.agent, crypto.randomUUID())
-      await cli(2, true)
-      seed(host.agent, transcript)
+      if (!opencode) {
+        seed(host.agent, crypto.randomUUID())
+        await cli(2, true)
+        seed(host.agent, transcript)
+      }
       for (const field of ["workspaceSha256", "memorySha256"]) {
         save({ ...check, thread, chatSha256, [field]: sha256("missing") })
         await cli(2, true)
@@ -397,23 +443,36 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       const running = verifyDesktopHandoff(args)
       save({ ...check, expiresAt: 1 })
       await expect(running).rejects.toThrow()
+      if (opencode) {
+        // Compare captures only within the same generation. Neither
+        // replacement capture substitutes for the source approval.
+        const initial = await captureChat(replacement)
+        expect(sendLocalTurn(host.agent, thread)).toBe(thread)
+        const fresh = { ...check, expiresAt: Date.now() + 120000 }
+        save(fresh)
+        await cli(0)
+        save({ ...fresh, thread, chatSha256 })
+        await cli(2, true)
+        expect((await captureChat(replacement)) !== initial).toBe(true)
+      }
       expect(store.active()).toEqual(before)
       for (const [, role, file, value] of records) {
         const member = role === "memory" ? host.memory : host.agent
-        const path = `/pilot/${role}/${file}`
-        expect(docker("exec", "--user", "0:0", member, "cat", path)).toBe(value)
+        const path = recordPath(role, file)
+        const owner = ownerOf(role)
+        expect(docker("exec", "--user", owner, member, "cat", path)).toBe(value)
         expect(
           docker(
             "exec",
             "--user",
-            "0:0",
+            owner,
             member,
             "stat",
             "-c",
             "%a:%u:%g",
             path,
           ),
-        ).toBe("700:0:0")
+        ).toBe(`700:${owner}`)
       }
     } finally {
       await fleet?.coordinator.shutdown()
@@ -423,5 +482,5 @@ test.skipIf(process.env.TEST_NODE_DOCKER !== "1")(
       if (volumes.length) docker("volume", "rm", ...volumes)
     }
   },
-  120000,
+  opencode ? 240000 : 120000,
 )
