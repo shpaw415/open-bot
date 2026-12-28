@@ -107,8 +107,9 @@ Usage:
   ob-plugin vault ID SLUG=value [--account ACCOUNT] [--url URL]
                                       fill or clear one of the plugin's vaultCreate slugs (write-only).
                                       For a value only the user holds, request it through
-                                      'ob-secret request --operation plugin.store' instead (the agent
-                                      never sees the value). The user can also set these (and the
+                                      'ob-secret request --operation plugin.store' instead.
+                                      For approved Chrome keys use ob-secret plugin-save only.
+                                      The user can also set these (and the
                                       plugin's vaultRead slugs) on the dashboard: Plugins tab ->
                                       Settings -> Vault keys
   ob-plugin issue ID TITLE [BODY]    file a GitHub issue on the plugin repo
@@ -1851,7 +1852,8 @@ Change non-secret settings with \`ob-plugin settings $name KEY=value\`.
 ## Vault keys
 
 Fill with \`ob-plugin vault $name SLUG=value\` (write-only; never echo the value)
-when you generated or obtained the value yourself. For a value only the user
+when you generated or obtained it outside Chrome. Never put a Chrome key in
+arguments. Follow the secret skill for browser approval. For a value only the user
 holds, request it through the secure flow instead — the user types it into a
 dashboard card and it lands in the plugin's configuration without ever passing
 through you:
@@ -1861,7 +1863,7 @@ through you:
 
 Use \`--source config/KEY\` for a secret setting, without account or URL flags.
 The user can also set vault keys on the dashboard: Plugins tab → Settings →
-Vault keys (the agent never sees the values either way).
+Vault keys. Desktop tools and other authorized plugins can access saved keys.
 
 - \`example-key\` — what it is and where the user creates/finds it.
 - Keys the plugin only reads (vaultRead) are the user's own: shared provider

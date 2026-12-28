@@ -47,11 +47,11 @@ The dashboard persona dialog renders filterable chip pickers (grouped, with lock
 
 ## Autonomy-first login and human checks
 
-The agent finishes tasks start-to-end itself and hands the screen over only when there is no other way:
+For a new account, the agent can handle routine free signup. It asks which email address or sign-up service to use if you haven’t already specified one. You handle verification, passwords, personal agreements and access grants directly with the service.
 
-- **Login** — it signs in with credentials it already knows: given in the conversation, Chrome autofill, or a live signed-in session — verifying the landing and retrying once on rejection. It never guesses, extracts, or stores passwords. Handover waits for no-known-credentials, a still-rejected retry, or a code/passkey/biometric only you hold.
-- **Human checks** — a single "I'm not a robot" checkbox is the agent's own click (one re-check, second click, then it stops). Anything escalating into a puzzle, image-select, slider, or typed-characters captcha is never solved, bypassed, or bought — it goes to you with the screen marker.
-- `ob-nav` follows the same line without credentials: login walls and unpassable checks surface as `needs_user`.
+For an existing account the agent uses an authorized session or asks you to sign in through Open-Bot. Never send passwords, verification codes or sign-in links in chat. The agent resumes the task after you confirm the account.
+
+Outside sign-in the agent may try a simple human-check checkbox. Puzzles and other challenges stay with you. A website connection does not authorize API access. [Hands-free plugin setup](/docs/plugins#hands-free-api-key-setup) has its own approval.
 
 ## Agent-side config
 

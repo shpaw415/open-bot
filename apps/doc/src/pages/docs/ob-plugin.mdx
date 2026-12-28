@@ -91,6 +91,8 @@ When asked to configure a plugin, the agent checks `ob-plugin settings ID`, `ob-
 
 For secret settings, `(saved, hidden)` means a value exists and `null` means none is saved. If control cannot report presence, the CLI displays `(unknown, hidden)`. Check whether the plugin works before requesting another credential. The vault listing covers only `vaultCreate` slots. Use the private approval card for user-held secrets and leave `vaultRead` keys to the user in Settings.
 
+For [hands-free API key setup](/docs/plugins#hands-free-api-key-setup), `ob-secret request --session SESSION --operation plugin.store --target plugin/ID --source SLUG --key-site HTTPS_ORIGIN` adds a separate Chrome approval option for an empty plugin slot. Use `config/KEY` for a secret setting. The owner can still enter the key privately. Only `browser-approved` allows the agent to continue in shared Chrome. The matching `ob-secret plugin-save SESSION REQUEST_ID` accepts the issuance result on stdin once. The site is checked against the submitted origin. The desktop remains shared. Control cannot independently verify where the key was issued.
+
 ## Worker authoring preview
 
 For a Worker-only checkout, run `ob-plugin validate DIR` and `ob-plugin doctor DIR` to check the Worker contract pinned to 1.3.0. The desktop plugin host supports API 1.6.0. Both checks are static for Workers. Desktop plugins can execute code during `doctor`, so follow the normal review process for those.

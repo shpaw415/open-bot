@@ -171,6 +171,24 @@ test("plugin setup goes straight to configuration and creation ends with an offe
   }
 })
 
+test("signup and shared Chrome setup keep separate owner decisions", () => {
+  const read = (file: string) => readFileSync(join(seedDir, "skills", file), "utf8")
+  const desktop = read("desktop/SKILL.md")
+  const secret = read("secret/SKILL.md")
+  expect(agents).toContain("Ask once only for the missing email address or sign-up service")
+  expect(desktop).toContain("Use the email or sign-up service the user already chose")
+  expect(desktop).toContain("leave authentication and consent to the owner")
+  expect(desktop).toContain("Never reset a password or repeat an uncertain submission")
+  expect(read("plugin/configure.md")).toContain("../desktop/SKILL.md#account-creation")
+  expect(read("plugin/configure.md")).toContain("../secret/SKILL.md#hands-free-plugin-api-key")
+  expect(secret).toContain("--key-site https://console.example.com")
+  expect(secret).toContain("Only a `browser-approved` receipt")
+  expect(secret).toContain("Suppress unfiltered stdout and stderr")
+  expect(secret).toContain("ob-secret plugin-save SESSION REQUEST_ID")
+  expect(secret).toContain("Do not repeat an uncertain creation or save")
+  expect(secret).toContain("temporary vault Chrome, use private entry instead")
+})
+
 test("each dialog command in the ui skill has its tested starter in the desktop", () => {
   const skill = readFileSync(join(seedDir, "skills/ui/SKILL.md"), "utf8")
   const dockerfile = readFileSync(join(import.meta.dir, "Dockerfile"), "utf8")

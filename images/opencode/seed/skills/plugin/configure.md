@@ -7,10 +7,14 @@ Treat “help me configure it” as a request to do the work. Skip the help-mode
 3. If setup failed, diagnose and correct the cause before retrying `ob-plugin setup <id>`. Finish independent work before asking for help. Group essential unresolved non-secret choices into one short question. Keep required approvals, sign-in and private input in their dedicated flows. Resume after the answer or receipt without asking again.
 4. Recheck settings and run a safe read-only functional check when available. Fix issues within scope. Report what works, what remains unverified and any specific blocker. For unexpected behavior, [check plugin status](status.md). Never claim a saved key proves a connection works.
 
+## Accounts and API keys
+
+If the requested setup requires a new website account, [handle signup](../desktop/SKILL.md#account-creation) using the user's choice of email or sign-up service. Resume setup once verified. For a missing API key when the user wants hands-free setup, follow [one-time Chrome approval](../secret/SKILL.md#hands-free-plugin-api-key) before opening any key page. Private entry remains available on the same card.
+
 ## Credentials
 
 Check presence only. For secret settings, `(saved, hidden)` means present, `null` means unset and `(unknown, hidden)` means presence is unavailable. `ob-plugin vault` lists `vaultCreate` slots only. An unreported key or an unknown status on older versions is not proof a credential is missing. Try a safe check before asking for a key.
 
 - For user-held keys or secret settings, follow the [secret skill](../secret/SKILL.md). Never request a value in chat. Use `ob-secret request --session SESSION --operation plugin.store --target plugin/ID --source SLUG` for a declared `vaultCreate` slot or `--source config/KEY` for a secret setting.
 - Only the user fills `vaultRead` slots and shared provider keys. Direct them to Config → Keys for a shared provider or Plugins → Settings → Vault keys for a plugin-specific key.
-- Only for a generated or service-issued value you obtained yourself, use `ob-plugin vault ID SLUG=value` with optional `--account` or `--url`. The write-only value survives disable, enable and reinstall. Never expose it in logs or the manifest.
+- Never pass Chrome keys to `ob-plugin vault` or `ob-plugin settings`. Only for a generated or service-issued value obtained outside Chrome, use `ob-plugin vault ID SLUG=value` with optional `--account` or `--url`. The write-only value survives disable, enable and reinstall. Never expose it in logs or the manifest.

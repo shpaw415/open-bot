@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import type { useEventStream } from "./hooks"
 import { recordSample } from "./record-sample"
 
@@ -64,6 +64,7 @@ type Card = {
     }
   }
   plugin?: {
+    keySite?: string
     target: {
       pluginId: string
       pluginName: string
@@ -161,6 +162,7 @@ export function SecretCard(props: CardProps) {
 }
 
 function RequestForm({ card, refresh, dismiss }: CardProps) {
+  const warningId = useId()
   const field = useRef<HTMLInputElement>(null)
   const account = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
@@ -176,7 +178,10 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
   const binding = card.vault?.slot.binding
   const canAutomate = !!binding && card.vault?.mode === "store" && !card.plugin
   const customSpeaker = card.provider?.speaker === "--custom"
-  async function answer(action: "submit" | "decline", form?: HTMLFormElement) {
+  async function answer(
+    action: "submit" | "decline" | "browser",
+    form?: HTMLFormElement,
+  ) {
     if (busy) return
     let automation: VaultAutomation | undefined
     if (action === "submit" && canAutomate && automatic && form) {
@@ -229,6 +234,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           sessionId: card.sessionId,
+          origin: action === "browser" ? card.plugin?.keySite : undefined,
           token: customSpeaker ? undefined : entered,
           customVoice: customSpeaker ? entered?.trim() : undefined,
           speechLanguage: action === "submit" ? card.speechLanguage : undefined,
@@ -287,6 +293,20 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
       <strong>🔒 {card.label}</strong> · {card.action}
       {card.speechTest ? (
         <SpeechTestForm card={card} refresh={refresh} dismiss={dismiss} />
+      ) : card.status === "browser-approved" ? (
+        <div>
+          Approved once for {card.plugin?.keySite} until{" "}
+          {new Date(card.expiresAt).toLocaleTimeString()}. Cancelling the save
+          cannot undo actions on the website.{" "}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void answer("decline")}
+          >
+            Cancel key save
+          </button>
+          {error && <div role="alert">{error}</div>}
+        </div>
       ) : card.status === "pending" ? (
         <>
           <div>
@@ -365,7 +385,9 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
                         ? "Saved in Voice for this service only. This does not add a desktop API key."
                         : "Desktop tools, including the agent, can read this key. Services and authorized plugins that use it will receive the change."
                       : card.plugin
-                        ? "Persistent change · Saved into the plugin's own configuration; the agent never sees the value"
+                        ? card.plugin.target.kind === "vault"
+                          ? "Private entry keeps the key out of chat and Chrome. Desktop tools and other plugins using this account-wide vault key may access it after saving."
+                          : "Private entry keeps the key out of chat and Chrome. The plugin and desktop can access the saved setting."
                         : card.git
                           ? gitLeaseEnabled
                             ? `Time-bounded lease (${leaseDurationLabel(gitLeaseDuration)}) · Revocable in Keys · Raw token stays in vault`
@@ -653,6 +675,44 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
               </button>
             )}
           </form>
+          {secure && card.plugin?.keySite && (
+            <div
+              style={{ marginTop: 12, borderTop: "1px solid", paddingTop: 8 }}
+            >
+              <div id={warningId}>
+                <strong>Hands-free setup is less secure.</strong> The agent can
+                get or create one dedicated API key on{" "}
+                <bdi>{card.plugin.keySite}</bdi> in your shared Chrome desktop
+                and save it to{" "}
+                <bdi>
+                  {card.plugin.target.pluginId} / {card.plugin.target.key}
+                </bdi>
+                . The agent and other apps on the desktop may see or use the
+                key. Anyone with it could use your account’s API access or incur
+                charges.
+                {card.plugin.target.kind === "vault" &&
+                  " Other plugins using this vault key can access it too."}{" "}
+                You still handle sign-in and verification.
+              </div>
+              <div style={{ marginTop: 8 }}>
+                <button
+                  aria-describedby={warningId}
+                  type="button"
+                  disabled={busy}
+                  onClick={(event) => {
+                    if (event.isTrusted && !field.current?.value)
+                      void answer("browser")
+                    else if (event.isTrusted)
+                      setError(
+                        "Clear the private key field before choosing hands-free setup.",
+                      )
+                  }}
+                >
+                  Let the agent get one API key
+                </button>
+              </div>
+            </div>
+          )}
           {error && <div role="alert">{error}</div>}
         </>
       ) : (

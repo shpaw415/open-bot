@@ -72,6 +72,9 @@ test("only interactive prompts invite a help preference, never answers, wakes, t
     )
     return String(body.system)
   }
+  const setupPrompt = await system("Set up an account and configure the plugin for me")
+  expect(setupPrompt).toContain("Ask only for a missing email or sign-up service")
+  expect(setupPrompt).toContain("shared Chrome is less secure and wait for browser-approved")
   expect(await system("Help me configure this plugin")).toContain(
     "skip for plugin configuration help",
   )

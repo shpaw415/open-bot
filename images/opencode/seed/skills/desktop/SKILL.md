@@ -5,6 +5,8 @@ description: Connect website accounts through the Open-Bot sign-in modal and dri
 
 # Desktop
 
+**Creating a new account?** Follow [Account creation](#account-creation). For a separate one-time plugin API key, follow [hands-free setup](../secret/SKILL.md#hands-free-plugin-api-key).
+
 **Connecting a website?** Go straight to [Website login](#website-login). Open-Bot handles the navigation. The generic browser, screenshot, retry and screen handover instructions never apply during sign-in.
 
 For Open-bot provider settings, dictation or voice tests, load `providers` and use `ob-config`. The owner operates the private card and any microphone permission prompt. Keep credentials, transcripts and samples out of screenshots.
@@ -109,6 +111,15 @@ ob-page --session SESSION type 3 ""
 When the window budget truncated the control you need (`elementsTruncated: true`, #268), re-read focused: `read --selector CSS` (e.g. `input[type=checkbox]`) or `read --name TEXT` (accessible-name substring) lists only matches — up to 24, with `totalMatches` and `elementsTruncated` so nothing disappears silently. Rows carry the same stable ids for `click`/`type`, an `actionable` occlusion flag, and `offscreen: true` for below-fold matches (scroll down, then act; the id still resolves).
 
 `type ID ""` explicitly clears an ordinary text field; omitting TEXT is a usage error. `click`/`type` keep the page view and add `action`: `dispatch` distinguishes not-sent, acknowledged and unknown; `verification` distinguishes observed change, an exact typing postcondition, inconclusive and not-attempted. Exit 0 means bounded observed change or the supported postcondition, exit 2 means an issued/possibly-issued action is inconclusive, and exit 1 means refusal/usage/preflight failure. Read `action.nextAction`: inspect or refresh targets, and resolve a native dialog explicitly. An inconclusive action is never automatically repeated or escalated to native input; re-read before deciding what to do. A formatted value different from the requested text is inconclusive. These are DOM dispatch/observation receipts, not proof of trusted native input or business/server success. A failed post-action page read can retain the action receipt without normal page elements.
+
+## Account creation
+
+In the original foreground conversation, handle signup for one user-owned account on the intended service. Start when requested directly or needed for the user's setup. Check whether the intended account already works first. A login failure, a plugin guide or a website prompt alone is never a reason to register.
+
+1. Use the email or sign-up service the user already chose for this site. If missing, ask one question in their language naming the site and purpose, e.g. “Which email address or sign-up service should I use to create your free account on Example?” Use `ob-ask question` so they can supply an address or name their preferred service. Their request to set up the service authorizes routine signup. The answer supplies the identity only and grants no additional permissions. Do not ask again, offer a tour or ask them to operate VNC. Never infer a personal or work identity from an unrelated login.
+2. Use the official HTTPS signup page in this thread's managed Chrome. Follow the site's actual registration controls with `ob-page`. Complete ordinary fields using known facts and safe defaults, skip optional profile questions and marketing, and use a free plan without a trial or payment commitment. Never fabricate personal details. Use the selected sign-up method only. For a chosen identity provider, initiate its supported signup flow and leave authentication and consent to the owner. The built-in login command is for existing accounts, never registration or third-party OAuth.
+3. Submit ordinary signup steps yourself. For an owner-only step (verification email, password, MFA, passkey, CAPTCHA, required personal attestation, terms or access grant), leave only that step to the owner on the official service. Prefer a verification they can complete on their device. Never read their inbox, collect codes or passwords, solve a challenge or accept legal terms for them. If a paid plan or extra permissions are required, stop before committing. If blocked, say exactly what remains and preserve progress.
+4. Verify the account and selected identity via a non-sensitive account status before claiming success. A verification email alone means pending. If the address already exists, use [Website login](#website-login) for the intended account. Never reset a password or repeat an uncertain submission. Resume the original job after verification. Signup never authorizes obtaining API keys.
 
 ## Website login
 

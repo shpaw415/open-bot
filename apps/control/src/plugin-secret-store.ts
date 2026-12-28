@@ -4,7 +4,7 @@
 // the same post-write treatment (config sync, page restart) the dashboard
 // routes apply. Lives apart from plugins.ts so the request flow stays
 // dependency-free in tests.
-import type { Db, PluginSetting, User } from "@open-bot/db"
+import type { Db, User } from "@open-bot/db"
 import {
   configIsSecret,
   type PluginManifest,
@@ -31,32 +31,46 @@ function secretTarget(
   const row = db.installedPlugin(user.id, pluginId)
   if (!row || !row.enabled) return null
   const manifest = row.manifest as PluginManifest
+  const installation = `${row.id}:${row.frameRevision}`
   if (kind === "vault") {
     // Agent-authored requests fill only the plugin's own vaultCreate slugs —
     // vaultRead slugs are the user's own keys, and shared provider slugs stay
     // on the Keys tab, exactly like the vault route.
     if (!(manifest.permissions?.vaultCreate ?? []).includes(key)) return null
     if (keyVaultSpecById(key)) return null
+    const saved = db.getUserKey(user.id, key)
     return {
       pluginId,
       pluginName: manifest.name,
+      installation,
       kind,
       key,
-      revision: fingerprint(db.getUserKey(user.id, key)),
+      revision: fingerprint(saved),
+      // Installation provisions empty rows. Never direct a new credential
+      // to an existing binding with account or destination overrides.
+      browserEligible:
+        !saved ||
+        !(
+          saved.apiKey ||
+          saved.accountId ||
+          saved.baseUrl ||
+          saved.gatewayId ||
+          saved.gatewayToken ||
+          saved.gatewaySlug
+        ),
     }
   }
   const config = (manifest.configs ?? []).find((entry) => entry.key === key)
   if (!config || !configIsSecret(config)) return null
+  const saved = db.pluginSettings(user.id, pluginId).find((s) => s.key === key)
   return {
     pluginId,
     pluginName: manifest.name,
+    installation,
     kind,
     key,
-    revision: fingerprint(
-      db
-        .pluginSettings(user.id, pluginId)
-        .find((setting: PluginSetting) => setting.key === key),
-    ),
+    revision: fingerprint(saved),
+    browserEligible: !saved?.value,
   }
 }
 
@@ -95,7 +109,10 @@ export function pluginSecretsFor(
           result: "refused",
           note: "the plugin or its key is no longer available — check it is installed and enabled",
         }
-      if (current.revision !== target.revision)
+      if (
+        current.installation !== target.installation ||
+        current.revision !== target.revision
+      )
         return {
           result: "refused",
           note: "the stored value changed since the request was filed — file a new request",
