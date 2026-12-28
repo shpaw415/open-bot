@@ -435,6 +435,7 @@ export function MobileScreenStage(props: MobileProps) {
             {writable && !keyboardVisible && ` · ${modes[state.mode]}`}
           </strong>
         </div>
+        {!keyboardVisible && props.chromeProfiles}
         {keyboardVisible ? (
           <button type="button" onClick={hideKeyboard}>
             {t("Hide keyboard", "Masquer le clavier")}

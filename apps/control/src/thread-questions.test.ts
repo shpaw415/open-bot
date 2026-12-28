@@ -4833,3 +4833,249 @@ test("desktop login retains its hold across failed logout cleanup and retries on
     await w.close()
   }
 }, 12000)
+
+// Keep the real question, profile journal and session guards. Replace only
+// the screen scripts, readiness probes and Chrome IPC in this fixture.
+async function profileLoginWorld() {
+  const account = {
+    phase: "account",
+    image: "owner-preview",
+    generation: "a".repeat(64),
+  } as const
+  const w = await desktopLoginWorld("https://accounts.google.com", account, {
+    ...account,
+    generation: "b".repeat(64),
+  })
+  const prior = process.env.OPEN_BOT_CHROME_PROFILES
+  process.env.OPEN_BOT_CHROME_PROFILES = "u"
+  let epoch = "absent"
+  const probes = [
+    spyOn(screens.screenRuntime, "held").mockResolvedValue(false),
+    spyOn(screens.screenRuntime, "ready").mockResolvedValue(undefined),
+    spyOn(screens.screenRuntime, "run").mockImplementation(
+      async (_owner, _role, script, args) => {
+        if (script.endsWith("screen-list.sh"))
+          return epoch === "absent" ? "" : SESSION + " 2 1"
+        if (script.endsWith("screen-up.sh")) epoch = args[4]!
+        if (script.endsWith("screen-down.sh")) epoch = "absent"
+        if (script.endsWith("vnc-down.sh")) return "stopped"
+        if (script.endsWith("chrome-profile.sh")) {
+          if (args[0] === "switch") epoch = args[5]!
+          if (args[0] === "status") return epoch
+        }
+        return "ok"
+      },
+    ),
+  ]
+  return {
+    ...w,
+    idle() {
+      w.daemon.busy = false
+      w.daemon.tail[1] = step("request", Date.now() - 1000, "stop")
+    },
+    async close() {
+      try {
+        await w.close()
+      } finally {
+        for (const probe of probes) probe.mockRestore()
+        if (prior === undefined) delete process.env.OPEN_BOT_CHROME_PROFILES
+        else process.env.OPEN_BOT_CHROME_PROFILES = prior
+      }
+    },
+  }
+}
+
+for (const cancel of [false, true]) {
+  test(
+    "desktop login Google management " +
+      (cancel
+        ? "quarantines on cancel before open"
+        : "confirms without a message or handback"),
+    async () => {
+      const { changeProfile } = await import("./chrome-profiles")
+      const w = await profileLoginWorld()
+      const browser = sha256("phone")
+      const id = crypto.randomUUID()
+      const action = async (
+        action: string,
+        fields = {},
+        device = "phone",
+        origin = w.base,
+      ) => {
+        const response = await fetch(
+          w.base + "/api/desktop/chrome-profiles/" + id + "/website",
+          {
+            method: "POST",
+            headers: {
+              ...w.cookie(device),
+              origin,
+              "sec-fetch-site": "same-origin",
+              "content-type": "application/json",
+              "x-open-bot-sign-in": "1",
+              "x-open-bot-desktop-login": "1",
+            },
+            body: JSON.stringify({ action, ...fields }),
+          },
+        )
+        expect(response.headers.get("cache-control")).toBe("no-store")
+        return response.json()
+      }
+      try {
+        w.idle()
+        await changeProfile(w.db, w.hub, "u", SESSION, browser, {
+          action: "create",
+          generation: 0,
+          label: "Work",
+          operationId: id,
+        })
+        expect((await action("status")).state).toBe("ready")
+        expect((await action("open", {}, "second")).state).toBe("otherDevice")
+        expect((await action("open", {}, "other-phone")).state).toBe(
+          "interrupted",
+        )
+        expect(
+          (await action("open", {}, "phone", "https://other.example")).state,
+        ).toBe("forbidden")
+        expect((await action("open", { profileId: "default" })).state).toBe(
+          "invalid",
+        )
+        if (cancel) {
+          expect((await action("cancel")).state).toBe("cancelled")
+          expect(w.actions).toEqual([])
+        } else {
+          const review = await action("open")
+          expect(review.state).toBe("review")
+          expect(w.guide.start).toHaveBeenCalledWith(
+            "u",
+            SESSION,
+            id,
+            "https://accounts.google.com",
+            w.db.chrome.binding("u", SESSION)!.epoch,
+          )
+          const next = await action("finish", { revision: review.revision })
+          expect(next.state).toBe("review")
+          expect(
+            (await action("finish", { revision: next.revision })).state,
+          ).toBe("completed")
+          expect(
+            (await action("finish", { revision: next.revision })).state,
+          ).toBe("completed")
+          expect(w.actions).toEqual(["open", "finish", "finish"])
+        }
+        expect(w.db.chrome.list("u")[0]!.state).toBe(
+          cancel ? "review" : "ready",
+        )
+        expect(w.db.getSetting("desktop-login-holds-v1")).toBe("[]")
+        expect(w.db.userQuestion(id, "u")).toBeFalsy()
+        expect(w.send).not.toHaveBeenCalled()
+      } finally {
+        await w.close()
+      }
+    },
+  )
+}
+
+for (const stale of [false, true]) {
+  test(
+    "desktop login Google question " +
+      (stale
+        ? "rejects delayed dispatch on a replacement browser"
+        : "only resumes its selected profile"),
+    async () => {
+      const w = await profileLoginWorld()
+      try {
+        const { owner, id } = await w.request()
+        const choice = {
+          profileId: "create",
+          profileLabel: "Work",
+          profileGeneration: 0,
+        }
+        expect((await owner("open", choice)).state).toBe("unavailable")
+        expect(w.db.chrome.list("u")).toEqual([])
+        expect(w.actions).toEqual([])
+        w.idle()
+        expect(
+          (await owner("open", { ...choice, profileExpectedEpoch: "" })).state,
+        ).toBe("forbidden")
+        const review = await owner("open", choice)
+        expect(review.state).toBe("review")
+        expect(
+          (await owner("open", { profileId: "default", profileGeneration: 0 }))
+            .state,
+        ).toBe("interrupted")
+        expect(
+          (
+            await owner("finish", {
+              revision: review.revision,
+              profileId: "default",
+            })
+          ).state,
+        ).toBe("forbidden")
+        const next = await owner("finish", { revision: review.revision })
+        if (stale) w.daemon.busy = true
+        expect((await owner("finish", { revision: next.revision })).state).toBe(
+          "completed",
+        )
+        const b = w.db.chrome.binding("u", SESSION)!
+        expect(w.db.chrome.profile("u", b.selected)).toMatchObject({
+          label: "Work",
+          state: "ready",
+        })
+        expect(w.db.chrome.operation("u", id)?.state).toBe("complete")
+        if (stale) {
+          w.db.chrome.bind({
+            ...b,
+            epoch: crypto.randomUUID(),
+            generation: b.generation + 1,
+          })
+          w.idle()
+          await until(() => {
+            resumeThreadAnswers(w.db, w.hub)
+            return w.db.userQuestion(id, "u")?.state === "failed"
+          })
+          expect(w.send).not.toHaveBeenCalled()
+        } else {
+          await until(() => w.db.userQuestion(id, "u")?.state === "resumed")
+          expect(w.send).toHaveBeenCalledTimes(1)
+          expect(JSON.stringify(w.send.mock.calls[0]?.[5])).not.toContain(
+            b.selected,
+          )
+        }
+      } finally {
+        await w.close()
+      }
+    },
+  )
+}
+
+for (const cause of ["thread deletion", "rollout disabled"]) {
+  test("desktop login Google question quarantines on " + cause, async () => {
+    const { cancelDesktopLogin } = await import("./desktop-login")
+    const w = await profileLoginWorld()
+    try {
+      const { owner, id } = await w.request()
+      w.idle()
+      const review = await owner("open", {
+        profileId: "create",
+        profileLabel: "Work",
+        profileGeneration: 0,
+      })
+      expect(review.state).toBe("review")
+      if (cause === "thread deletion") {
+        expect(await cancelDesktopLogin(w.db, "u", SESSION)).toBe(true)
+      } else {
+        process.env.OPEN_BOT_CHROME_PROFILES = "0"
+        expect(
+          (await owner("finish", { revision: review.revision })).state,
+        ).toBe("interrupted")
+      }
+      expect(w.actions).toEqual(["open", "cancel"])
+      expect(w.db.chrome.list("u")[0]!.state).toBe("review")
+      expect(w.db.chrome.operation("u", id)?.state).toBe("failed")
+      expect(w.db.userQuestion(id, "u")?.state).toBe("rejected")
+      expect(w.send).not.toHaveBeenCalled()
+    } finally {
+      await w.close()
+    }
+  })
+}

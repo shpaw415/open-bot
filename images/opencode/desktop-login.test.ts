@@ -74,6 +74,7 @@ test("teardown drops the sign-in hold, and boot leaves a replaced manual hold in
       const fixture = script
         .replaceAll("/home/agent", home)
         .replaceAll("/run/open-bot", home)
+        .replaceAll("/opt/open-bot/chrome-profile.sh down", "echo default")
         .replaceAll("/opt/open-bot", home)
       const result = Bun.spawnSync([
         "sh",

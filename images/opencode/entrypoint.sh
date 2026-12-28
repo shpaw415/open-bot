@@ -7,6 +7,7 @@ mkdir -p /home/agent/workspace /home/agent/plugins-create /home/agent/.config/op
 # by the previous boot refused the display's next real owner on every ensure
 # (#289); no Xvfb survives the restart, so every one of them is stale.
 rm -rf /run/open-bot/screens /tmp/ob-oauth-login-*
+mkdir -p /run/open-bot/screens/.commands /home/agent/.config/open-bot-chrome
 rm -f /tmp/.X11-unix/X[0-9]* /tmp/.X11-unix/.X[0-9]*-lock
 if [ -d /opt/image-usr-local ]; then
   mkdir -p /usr/local
@@ -123,6 +124,7 @@ find \
   /home/agent/.config/opencode \
   /home/agent/.config/chromium \
   /home/agent/.config/chromium-threads \
+  /home/agent/.config/open-bot-chrome \
   /home/agent/.openviking \
   /home/agent/.local/share/opencode \
   /home/agent/plugins-create \

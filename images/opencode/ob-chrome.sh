@@ -66,6 +66,7 @@ if [ "${1:-}" = sign-in ]; then
   [ "$#" = 2 ] || exit 1
   exec ob-ask sign-in --session "$session" --origin "$2"
 fi
+[ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
 file=/home/agent/.open-bot/vnc/$session
 portfile=/home/agent/.open-bot/cdp/$session
 check_screen_access() {

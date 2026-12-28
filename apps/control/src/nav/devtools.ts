@@ -1112,8 +1112,13 @@ function writeEvent(file: string, event: DevEvent) {
 // Control touches .login-ended before removing .login. The cutoff also
 // protects a recorder started after sign-in or stalled across the whole
 // handover. A normal user takeover (.hold alone) keeps existing behavior.
-function loginCutoff(marker: string): number | null {
+function loginCutoff(marker: string, session: string): number | null {
   try {
+    const gates = "/run/open-bot/screens/.commands"
+    if (statSync(gates, { throwIfNoEntry: false })) {
+      const ticket = readFileSync(join(gates, session + ".ticket"), "utf8")
+      if (ticket.split(" ")[1] !== "ready") return null
+    }
     if (statSync(marker, { throwIfNoEntry: false })) return null
     const end = statSync(`${marker}-ended`, { throwIfNoEntry: false })
     return end ? Math.ceil(end.mtimeMs) : 0
@@ -1475,7 +1480,7 @@ export async function record(session: string): Promise<void> {
   let deadSince = 0
   let lastSweep = 0
   let poll = 0
-  let lastCutoff = loginCutoff(login)
+  let lastCutoff = loginCutoff(login, session)
   const detach = () => {
     invalidateDialog()
     try {
@@ -1496,7 +1501,7 @@ export async function record(session: string): Promise<void> {
   }
   for (;;) {
     const now = Date.now()
-    const cutoff = loginCutoff(login)
+    const cutoff = loginCutoff(login, session)
     if (cutoff !== lastCutoff) {
       detach()
       open.clear()
@@ -1513,7 +1518,7 @@ export async function record(session: string): Promise<void> {
     }
     // The closure belongs to this attach. Even queued events on a closing
     // socket must be discarded when sign-in starts or ends between polls.
-    const canRecord = () => loginCutoff(login) === cutoff
+    const canRecord = () => loginCutoff(login, session) === cutoff
     try {
       const targets = await listPageTargets(cdpPort(session))
       if (!canRecord()) continue

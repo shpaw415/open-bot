@@ -14,6 +14,7 @@ export function startDesktopGuide(
   thread: string,
   id: string,
   origin: string,
+  epoch?: string,
 ) {
   const child = spawn(
     "docker",
@@ -24,6 +25,7 @@ export function startDesktopGuide(
       "agent",
       "-e",
       "HOME=/home/agent",
+      ...(epoch ? ["-e", "OPEN_BOT_LOGIN_EPOCH=" + epoch] : []),
       names(owner).opencode,
       "bun",
       "/opt/open-bot/nav/desktop-guided.ts",

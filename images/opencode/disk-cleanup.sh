@@ -3,7 +3,7 @@
 # per-thread chromium profiles and package caches, and the Antigravity
 # CLI's saved conversations past their retention. Never touches chat
 # history (~/.local/share/opencode), the canonical browser profile
-# (~/.config/chromium), or the media vault. Print one JSON summary line;
+# (~/.config/chromium), named profiles (~/.config/open-bot-chrome), or the media vault. Print one JSON summary line;
 # appends it to ~/.open-bot/cleanup.log unless --dry-run.
 # Usage: disk-cleanup.sh [--age-days N] [--dry-run]
 # Env: OB_CHROME_HOME, OB_ROOT_HOME, OB_TMP_DIR, OB_SCREEN_LIST (tests),
@@ -69,8 +69,9 @@ stale() {
   path=$1
   name=$2
   [ -d "$path" ] || return 1
+  [ ! -L "$path" ] || return 1
   is_running "$name" && return 1
-  pgrep -f -- "user-data-dir=$path" >/dev/null 2>&1 && return 1
+  pgrep -f -- "user-data-dir=$path( |$)" >/dev/null 2>&1 && return 1
   find "$path" -maxdepth 0 -mmin +"$cutoff_min" 2>/dev/null | grep -q . || return 1
   return 0
 }

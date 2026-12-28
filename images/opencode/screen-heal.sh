@@ -8,6 +8,14 @@ session=${1:-}
 case "$session" in
   *[!A-Za-z0-9_-]* | "") exit 1 ;;
 esac
+if [ -n "${OB_COMMAND_TICKET:-}" ]; then
+  # Nested command: the caller still holds the execution lock.
+  exit 1
+fi
+if [ -d /run/open-bot/screens/.commands ]; then
+  . /opt/open-bot/screen-guard.sh
+  exit 0
+fi
 if [ -f "/home/agent/.open-bot/vnc/$session.login" ]; then
   echo "The user has this screen. Wait for sign-in to finish." >&2
   exit 1
@@ -24,7 +32,7 @@ audit() {
 }
 list=/opt/open-bot/screen-list.sh
 chromium() {
-  pgrep -f "user-data-dir=/home/agent/.config/chromium-threads/$session" >/dev/null 2>&1
+  pgrep -f "user-data-dir=/home/agent/.config/chromium-threads/$session( |$)" >/dev/null 2>&1
 }
 # Fast path: one pid check, one socket test, one pgrep — the common healthy
 # case skips the whole-desktop screen-list sweep on every CLI call. The touch
@@ -73,35 +81,6 @@ if "$list" 2>/dev/null | grep -v "^$session " | awk '{print $2}' | grep -qx "$di
   audit refused "display:$display"
   exec /opt/open-bot/screen-ensure.sh "$session"
 fi
-sudo -n /opt/open-bot/screen-up.sh "$session" "$display" >/dev/null 2>&1 || true
-# screen-up serializes on a flock with the prompt-path ensure; on a cold or
-# busy desktop the first sync can take most of a minute. Wait for it before
-# declaring the screen lost.
-i=0
-while [ "$i" -lt 45 ]; do
-  if "$list" 2>/dev/null | grep -q "^$session "; then
-    # Xvfb is listed before Chromium's CDP port is listening; the caller's
-    # retry right after a heal would otherwise still hit ECONNREFUSED.
-    cdp=$(cat "$portfile")
-    j=0
-    while [ "$j" -lt 15 ]; do
-      curl -s -m 1 -o /dev/null "http://127.0.0.1:$cdp/json/version" && {
-        audit ok "display:$display"
-        exit 0
-      }
-      j=$((j + 1))
-      sleep 1
-    done
-    audit ok "display:$display"
-    exit 0
-  fi
-  i=$((i + 1))
-  sleep 1
-done
-if pgrep -f "^Xvfb :$display " >/dev/null 2>&1; then
-  echo "the screen for $session is still starting (display $display). Run the command again in a moment." >&2
-  exit 1
-fi
-echo "the screen for $session did not come back up (display $display). Last Xvfb log lines:" >&2
-tail -3 "/tmp/open-bot-xvfb-$display.log" 2>/dev/null >&2 || true
-exit 1
+# All new launches, even on a known display, require the owner binding
+# from control. Never start a browser from just a leftover port file.
+exec /opt/open-bot/screen-ensure.sh "$session"

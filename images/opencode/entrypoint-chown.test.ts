@@ -35,6 +35,7 @@ const NARROWED = [
   "/home/agent/.config/opencode",
   "/home/agent/.config/chromium",
   "/home/agent/.config/chromium-threads",
+  "/home/agent/.config/open-bot-chrome",
   "/home/agent/.openviking",
   "/home/agent/.local/share/opencode",
   "/home/agent/plugins-create",

@@ -315,6 +315,8 @@ import {
   ScreenStage,
 } from "./ScreenView"
 import { useMobileControl } from "./mobile-vnc/control"
+import { ChromeProfilePicker } from "./ChromeProfilePicker"
+import { viewerPathMatches } from "./chrome-profiles"
 import { useViewerChoice } from "./mobile-vnc/choice"
 import { Viewer } from "./mobile-vnc/Viewer"
 import { SecretDock } from "./SecretDock"
@@ -5499,14 +5501,57 @@ export function Workspace({
   const held = touch ? control.held : classicHeld
   const controlBusy = touch ? control.busy : classicBusy
   const holdOrigin = touch ? control.origin : classicOrigin
-  const screenLive = !!sessionId && !!screen && (touch
+  const screenLive = !!sessionId && !!screen?.path && (touch
     ? screen.requested === sessionId && !!control.root && screen.sessionId === control.root &&
-      screen.path === `desktop/view/websockify?token=${control.root}`
+      viewerPathMatches(screen.path, control.root)
     : screen.sessionId === sessionId)
   // The agent still waits on a postponed share of this thread.
   const screenWaiting = lastHandoffOutcome === "later"
   const screenTitle =
     sessions.find((item) => item.id === sessionId)?.title || THREAD.untitled
+  const screenRoot =
+    (touch && control.root) ||
+    (screen?.requested === sessionId ? screen.sessionId : sessionId)
+  const chromeProfiles =
+    running && sessionId && screenRoot ? (
+      <ChromeProfilePicker
+        key={screenRoot}
+        root={screenRoot}
+        title={screenTitle}
+        fr={fr}
+        held={held}
+        onReturn={() => releaseControl(false)}
+        onBinding={(data) => {
+          if (
+            activeSessionRef.current !== sessionId ||
+            data.sessionId !== screenRoot
+          )
+            return
+          const paused =
+            data.selected === "paused" ||
+            !!data.login ||
+            data.profiles.some(
+              (p) => p.id === data.selected && p.state !== "ready",
+            )
+          if (!data.path && !paused) return
+          const message = data.login
+            ? fr
+              ? "Reprenez la connexion dans Chrome."
+              : "Resume sign-in in Chrome."
+            : fr
+              ? "Choisissez un profil Chrome."
+              : "Choose a Chrome profile."
+          if (touch && !held)
+            control.profileChanged(screenRoot, data.path ?? "", message)
+          setScreen({
+            sessionId: screenRoot,
+            requested: sessionId,
+            path: paused ? "" : (data.path ?? ""),
+          })
+          setScreenError(paused ? message : "")
+        }}
+      />
+    ) : undefined
   const screenApps = sessionId ? (
     <AppLauncher
       sessionId={sessionId}
@@ -6937,7 +6982,7 @@ export function Workspace({
           },
         )
         if (cancelled) return
-        setScreen(next)
+        setScreen({ ...next, requested: sessionId })
         setScreenError("")
       } catch (caught) {
         if (cancelled || quiet) return
@@ -10374,7 +10419,7 @@ export function Workspace({
                     {...teaching}
                     onTouch={offerTouch ? showTouch : undefined}
                     title={screenTitle}
-                    path={screen?.sessionId === sessionId ? screen.path : ""}
+                    path={screen?.sessionId === screenRoot ? screen.path : ""}
                     error={screenError}
                     held={held}
                     reloadKey={desktopKey}
@@ -10383,6 +10428,7 @@ export function Workspace({
                     }
                     onToggleControl={toggleStageControl}
                     onReload={() => setDesktopKey((key) => key + 1)}
+                    chromeProfiles={chromeProfiles}
                     apps={screenApps}
                     width={panes.widths.screen}
                     paneRef={screenPaneRef}
@@ -10409,6 +10455,7 @@ export function Workspace({
               control={control}
               title={screenTitle}
               disabled={!running || sending || stopping}
+              chromeProfiles={chromeProfiles}
               apps={screenApps}
               notify={control.origin === "chat"}
               classic={() => viewer.select(false)}
@@ -10419,13 +10466,14 @@ export function Workspace({
               {...teaching}
               onTouch={offerTouch ? showTouch : undefined}
               title={screenTitle}
-              path={screen?.sessionId === sessionId ? screen.path : ""}
+              path={screen?.sessionId === screenRoot ? screen.path : ""}
               error={screenError}
               held={held}
               reloadKey={desktopKey}
               controlDisabled={!running || sending || stopping || controlBusy}
               onToggleControl={toggleStageControl}
               onReload={() => setDesktopKey((key) => key + 1)}
+              chromeProfiles={chromeProfiles}
               apps={screenApps}
               onClose={closeScreenStage}
             />
@@ -10496,6 +10544,7 @@ export function Workspace({
                   title={screenTitle}
                   control={control}
                   disabled={stopping}
+                  chromeProfiles={chromeProfiles}
                   apps={screenApps}
                   notify={control.origin === "chat"}
                   classic={() => viewer.select(false)}
@@ -10506,7 +10555,7 @@ export function Workspace({
                 {...teaching}
                 onTouch={offerTouch ? showTouch : undefined}
                 title={screenTitle}
-                path={screen?.sessionId === sessionId ? screen.path : ""}
+                path={screen?.sessionId === screenRoot ? screen.path : ""}
                 error={screenError}
                 held={held}
                 reloadKey={desktopKey}
@@ -10515,6 +10564,7 @@ export function Workspace({
                   void (held ? releaseControl(false) : takeControl())
                 }
                 onReload={() => setDesktopKey((key) => key + 1)}
+                chromeProfiles={tab === "desktop" ? chromeProfiles : undefined}
                 apps={screenApps}
               />
             )}

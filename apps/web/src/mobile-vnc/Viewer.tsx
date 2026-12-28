@@ -11,7 +11,7 @@ import { MobileScreenStage } from "./MobileScreenStage"
 
 type ViewerProps = Pick<
   ScreenStageProps,
-  "title" | "apps" | "fr" | "onTeach" | "onClose"
+  "title" | "apps" | "chromeProfiles" | "fr" | "onTeach" | "onClose"
 > & {
   control: ReturnType<typeof useMobileControl>
   classic?: () => void

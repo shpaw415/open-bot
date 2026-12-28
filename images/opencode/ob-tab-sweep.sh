@@ -26,6 +26,8 @@ if [ "${1:-}" = "--session" ] || [ "${1:-}" = "-s" ]; then
     echo '{"swept":0,"closed":[],"kept":0,"note":"screen is user-held"}'
     exit 0
   fi
+  guard_no_wake=1
+  [ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
   port=$(cat "/home/agent/.open-bot/cdp/$session" 2>/dev/null || echo 0)
   if ! port_ok "$port"; then
     echo "no screen for $session" >&2
@@ -42,7 +44,6 @@ for portfile in /home/agent/.open-bot/cdp/*; do
   session=${portfile##*/}
   [ -f "/home/agent/.open-bot/vnc/$session.hold" ] && continue
   [ -f "/home/agent/.open-bot/vnc/$session.login" ] && continue
-  port=$(cat "$portfile" 2>/dev/null || echo 0)
-  port_ok "$port" || continue
-  sweep_port "$port"
+  case "$session" in *[!A-Za-z0-9_-]*) continue ;; esac
+  "$0" --session "$session" || true
 done

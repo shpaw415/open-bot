@@ -14,6 +14,7 @@ import { desktopSite } from "./nav/desktop-login-sites"
 import {
   canResumeDesktop,
   desktopOwner,
+  validDesktopAction,
   hasDesktopLogin,
   logoutDesktopLogins,
 } from "./desktop-login"
@@ -362,28 +363,12 @@ export async function websiteOwner(
   }
   const q = db.userQuestion(id, owner)
   if (q?.spec.signIn?.desktop) {
-    const fields = new Map([
-      ["status", []],
-      ["open", []],
-      ["cancel", []],
-      ["finish", ["revision"]],
-      ["retry", ["revision"]],
-      ["enterEmail", ["revision"]],
-      ["openLogin", ["revision"]],
-      ["chooseEmail", ["revision"]],
-      ["sendCode", ["revision"]],
-      ["stay", ["revision"]],
-      ["once", ["revision"]],
-      ["refresh", ["revision"]],
-      ["attach", ["revision", "en"]],
-      ["commit", ["revision", "epoch", "sequence"]],
-    ]).get(action)
     if (
       req.headers.get("x-open-bot-desktop-login") !== "1" ||
       q.spec.signIn.origin === dashboard ||
-      !fields ||
-      Object.keys(input).some(
-        (key) => key !== "action" && !fields.includes(key),
+      !validDesktopAction(
+        input,
+        q.spec.signIn.origin === "https://accounts.google.com",
       )
     )
       return reply("forbidden", 403)

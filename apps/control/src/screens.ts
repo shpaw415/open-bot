@@ -1,3 +1,11 @@
+import {
+  assertLocal,
+  dormant,
+  helper,
+  launchArgs,
+  profileEpoch,
+  refuse,
+} from "./chrome-binding"
 import type { Db } from "@open-bot/db"
 import { desktopExec, endpoint, opencodeExec } from "./docker"
 import { maxThreadScreens } from "./env"
@@ -88,7 +96,11 @@ export function screenProvisionState(
     state: "unallocated" as const,
     updatedAt: 0,
   }
-  const settled = settleProvisionState(state, inflight.has(key), Date.now())
+  const settled = settleProvisionState(
+    state,
+    Array.from(inflight.keys()).some((k) => k.startsWith(key + "\0")),
+    Date.now(),
+  )
   if (settled.state === "capacity") {
     const snap = capacitySnapshots.get(key)
     if (snap) return { ...settled, capacity: snap.snapshot }
@@ -448,7 +460,7 @@ async function busySessions(userId: string, db: Db): Promise<string[] | null> {
 // it on that queue (#305).
 const lockDepth = new Map<string, number>()
 
-function lockUser<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+export function lockUser<T>(userId: string, fn: () => Promise<T>): Promise<T> {
   const prev = chains.get(userId) ?? Promise.resolve()
   const run = prev.then(fn, fn)
   lockDepth.set(userId, (lockDepth.get(userId) ?? 0) + 1)
@@ -509,7 +521,7 @@ type EnsuredScreen = ThreadScreenView & {
   replaced?: "desktop_restart" | "evicted" | "released"
 }
 
-async function ensureInner(
+export async function ensureInner(
   db: Db,
   userId: string,
   sessionId: string,
@@ -517,7 +529,11 @@ async function ensureInner(
   // The receipt as it was before this ensure touched it: the eviction and
   // release codes are the evidence of WHY a screen has to be replaced.
   prior: ScreenProvisionState | undefined,
-  hooks: { onReplacing?: () => Promise<void> } = {},
+  hooks: {
+    onReplacing?: () => Promise<void>
+    args?: string[]
+    switchLive?: boolean
+  } = {},
 ): Promise<EnsuredScreen> {
   const key = `${userId}\0${sessionId}`
   const owed = pendingReplacement.get(key)
@@ -540,6 +556,7 @@ async function ensureInner(
   const row = db.threadScreen(userId, sessionId)
   const current = listed.find((item) => item.sessionId === sessionId)
   if (await runtime.held(userId, sessionId)) {
+    if (hooks.switchLive) refuse("screen_held")
     if (current) {
       if (owed) pendingReplacement.delete(key)
       return {
@@ -557,9 +574,9 @@ async function ensureInner(
   }
   if (current) {
     const port = rfbPortFor(current.display)
-    await runtime.run(userId, "opencode", "/opt/open-bot/screen-up.sh", [
-      sessionId,
-      String(current.display),
+    await runtime.run(userId, "opencode", hooks.switchLive ? helper : "/opt/open-bot/screen-up.sh", [
+      ...(hooks.switchLive ? ["switch"] : []), sessionId,
+      String(current.display), ...(hooks.args ?? []),
     ])
     await runtime.run(userId, "computer", "/opt/open-bot/vnc-up.sh", [
       sessionId,
@@ -630,6 +647,9 @@ async function ensureInner(
       ? null
       : [
           ...busy,
+          ...(db.chrome?.bindings(userId) ?? [])
+            .filter((b) => ["login", "switching", "blocked"].includes(b.phase))
+            .map((b) => b.sessionId),
           ...listed.filter((row) => row.held).map((row) => row.sessionId),
         ],
   )
@@ -647,6 +667,7 @@ async function ensureInner(
       await runtime.run(userId, "computer", "/opt/open-bot/vnc-down.sh", [
         victim,
       ])
+      dormant(db, userId, victim)
       db.clearThreadScreen(userId, victim)
       await downgradeScreen(runtime, userId, victim, "screen_evicted")
       evicted.push(victim)
@@ -707,6 +728,7 @@ async function ensureInner(
   await runtime.run(userId, "opencode", "/opt/open-bot/screen-up.sh", [
     sessionId,
     String(display),
+    ...(hooks.args ?? []),
   ])
   await runtime.run(userId, "computer", "/opt/open-bot/vnc-up.sh", [
     sessionId,
@@ -941,7 +963,7 @@ export type ScreenRuntime = {
   stop: typeof stopProcesses
   lost?: typeof lostDesktopProcesses
 }
-const screenRuntime: ScreenRuntime = {
+export const screenRuntime: ScreenRuntime = {
   run: runScript,
   busy: busySessions,
   held: screenHeld,
@@ -957,11 +979,14 @@ export function ensureThreadScreen(
   sessionId: string,
   runtime = screenRuntime,
   _hub?: EventHub,
+  loginId?: string,
 ) {
   const id = screenSessionId(sessionId)
   if (!id) throw new HttpError(400, "invalid thread id", "bad_session")
   const key = `${userId}\0${id}`
-  const existing = inflight.get(key)
+  const requestedEpoch = profileEpoch(db, userId, id)
+  const pendingKey = key + "\0" + requestedEpoch + "\0" + (loginId ?? "")
+  const existing = inflight.get(pendingKey)
   if (existing) return existing
   // A healthy screen stays `ready` while it is re-ensured (every prompt
   // re-ensures): publishing `allocating` here made a working screen read
@@ -1039,9 +1064,72 @@ export function ensureThreadScreen(
     )
     await publish(current)
     try {
+      if (requestedEpoch !== profileEpoch(db, userId, id)) refuse()
+      let binding = db.chrome?.binding(userId, id)
+      let args: string[] | undefined
+      if (binding) {
+        assertLocal(db, userId)
+        const login =
+          binding.phase === "login" &&
+          !!loginId &&
+          binding.operationId === loginId
+        if (!login && binding.phase !== "live" && binding.phase !== "idle")
+          refuse(
+            binding.phase === "login" ? "login_in_progress" : "needs_review",
+          )
+        const status = (
+          await runtime.run(userId, "opencode", helper, ["status", id])
+        ).trim()
+        if (status !== binding.epoch) {
+          if (login || !["absent", "crashed"].includes(status)) refuse()
+          if (binding.selected !== "default") {
+            const other = db.chrome
+              .bindings(userId)
+              .find(
+                (b) =>
+                  b.selected === binding!.selected &&
+                  b.sessionId !== id &&
+                  !["idle", "paused"].includes(b.phase),
+              )
+            if (other) {
+              if (
+                other.phase !== "live" ||
+                (
+                  await runtime.run(userId, "opencode", helper, [
+                    "status",
+                    other.sessionId,
+                  ])
+                ).trim() !== "absent"
+              )
+                refuse("profile_busy")
+              dormant(db, userId, other.sessionId)
+            }
+          }
+          binding = {
+            ...binding,
+            phase: "idle",
+            epoch: crypto.randomUUID(),
+            generation: binding.generation + 1,
+          }
+          db.chrome.bind(binding)
+        }
+        args = launchArgs(db, binding, login ? loginId : undefined)
+      }
       const view = await ensureInner(db, userId, id, stepped, prior, {
+        args,
         onReplacing: () => publish(allocatingNow("replacing")),
       })
+      if (binding) {
+        if (
+          (
+            await runtime.run(userId, "opencode", helper, ["status", id])
+          ).trim() !== binding.epoch
+        )
+          refuse()
+        if (binding.phase === "idle")
+          db.chrome.bind({ ...binding, phase: "live" })
+        view.path += "&epoch=" + binding.epoch
+      }
       await publish({
         sessionId: id,
         state: view.held ? "held" : "ready",
@@ -1077,9 +1165,9 @@ export function ensureThreadScreen(
       throw error
     }
   }).finally(() => {
-    inflight.delete(key)
+    inflight.delete(pendingKey)
   })
-  inflight.set(key, job)
+  inflight.set(pendingKey, job)
   return job
 }
 
@@ -1387,7 +1475,10 @@ export async function releaseThreadScreen(
         "screen_held",
       )
     }
+    const binding = db.chrome?.binding(userId, id)
+    if (binding && binding.phase !== "live") refuse()
     await runtime.stop(userId, id, false, "released")
+    dormant(db, userId, id)
     db.clearThreadScreen(userId, id)
     await downgradeScreen(runtime, userId, id, "screen_released")
   })
@@ -1395,7 +1486,7 @@ export async function releaseThreadScreen(
   return { released: true, keptData: true }
 }
 
-export function stopThreadScreen(
+export async function stopThreadScreen(
   db: Db,
   userId: string,
   sessionId: string,
@@ -1404,9 +1495,16 @@ export function stopThreadScreen(
   const id = screenSessionId(sessionId)
   if (!id) return Promise.resolve()
   cancelScreenWait(userId, id)
+  if (purge) {
+    const { cancelDesktopLogin } = await import("./desktop-login")
+    if (!(await cancelDesktopLogin(db, userId, id))) return
+  }
   return lockUser(userId, async () => {
+    if (db.chrome?.binding(userId, id)?.phase === "login") return
     try {
       await stopProcesses(userId, id, purge)
+      if (purge) db.chrome?.forget(userId, id)
+      else dormant(db, userId, id)
     } catch {
       // desktop may be asleep, or the image has not been rebuilt yet
     }

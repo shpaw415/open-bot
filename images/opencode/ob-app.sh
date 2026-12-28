@@ -112,6 +112,7 @@ cmd=${1:-}
 [ -n "$cmd" ] || usage
 shift
 
+[ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
 file=/home/agent/.open-bot/vnc/$session
 if [ -f "${file}.login" ]; then
   echo "The user has this screen. Wait for sign-in to finish." >&2

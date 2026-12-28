@@ -669,6 +669,7 @@ export type ScreenStageProps = {
   onClose?: () => void
   /** App launcher node, shown in the dock's Applications popover. */
   apps?: ReactNode
+  chromeProfiles?: ReactNode
 }
 
 const FIT_KEY = "ob-screen-fit"
@@ -768,7 +769,7 @@ export function ScreenStage(props: ScreenStageProps) {
     >
       {props.path ? (
         <VncFrame
-          key={`${props.reloadKey}-${props.held ? "held" : "view"}-${fit}`}
+          key={`${props.path}-${props.reloadKey}-${props.held ? "held" : "view"}-${fit}`}
           title="desktop"
           path={props.path}
           interactive={props.held}
@@ -796,6 +797,7 @@ export function ScreenStage(props: ScreenStageProps) {
         </div>
       )}
       <div className="ob-screen-stage-pill">
+        {props.chromeProfiles}
         {props.held ? (
           <ScreenPill tone="held">{THREADS_UI.screenYouDrive}</ScreenPill>
         ) : props.path ? (

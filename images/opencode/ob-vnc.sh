@@ -17,6 +17,7 @@ case "$session" in
     exit 1
     ;;
 esac
+[ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
 file=/home/agent/.open-bot/vnc/$session
 check_screen_access() {
   if [ -f "${file}.login" ]; then
@@ -29,7 +30,7 @@ check_screen_access() {
   fi
 }
 check_screen_access
-/opt/open-bot/screen-heal.sh "$session" >&2 || exit $?
+if [ -z "${OB_COMMAND_TICKET:-}" ]; then /opt/open-bot/screen-heal.sh "$session" >&2 || exit $?; fi
 if [ ! -s "$file" ]; then
   echo "no screen for $session. Do not try port 5900 or another host." >&2
   exit 1
@@ -376,7 +377,7 @@ if [ "${1:-}" = "paste" ]; then
     # Serve UTF8_STRING explicitly: xclip's default STRING target cannot
     # carry code points outside latin-1 (U+2019 was silently dropped, #132).
     # Default silent mode forks its own server after taking the selection.
-    if ! printf '%s' "$text" | DISPLAY=:$display timeout -k 1 3 xclip -selection clipboard -t UTF8_STRING >/dev/null 2>&1; then
+    if ! printf '%s' "$text" | DISPLAY=:$display timeout -k 1 3 xclip -selection clipboard -t UTF8_STRING 7>&- >/dev/null 2>&1; then
       echo 'ob-vnc: clipboard setup failed; paste not sent' >&2
       exit 1
     fi

@@ -17,6 +17,7 @@ case "$session" in
     exit 1
     ;;
 esac
+[ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
 file=/home/agent/.open-bot/vnc/$session
 portfile=/home/agent/.open-bot/cdp/$session
 # The vnc file disappears when a screen is stopped, but the cdp port file

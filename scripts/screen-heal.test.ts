@@ -45,6 +45,10 @@ function rewrite(source: string, s: Sandbox): string {
     .replaceAll("/home/agent/.config/chromium-threads", s.profiles)
     .replaceAll("/tmp/.X11-unix", s.x11)
     .replaceAll("/tmp/open-bot-", `${s.state}/open-bot-`)
+    .replaceAll(
+      "/opt/open-bot/chrome-profile.sh",
+      join(s.bin, "chrome-profile.sh"),
+    )
     .replaceAll("/opt/open-bot/screen-list.sh", join(s.bin, "screen-list.sh"))
     .replaceAll("/opt/open-bot/screen-up.sh", join(s.bin, "screen-up.sh"))
     .replaceAll(
@@ -135,6 +139,12 @@ printf '%s\\n' "$*" >> "$SUDO_LOG"
 exec "$@"`,
   )
   shim(s, "curl", "exit 0")
+  // The process-level helper has its own real Chrome integration tests.
+  shim(
+    s,
+    "chrome-profile.sh",
+    'if [ "$1" = prepare ]; then echo start; else echo ok; fi',
+  )
   shim(
     s,
     "screen-ensure.sh",
@@ -297,17 +307,17 @@ test("closing the last tab heals on the next CLI call instead of refusing", asyn
     writeFileSync(join(s.home, "cdp", "ses_a"), "9225")
     writeFileSync(s.listFile, `ses_a 3 4711\n`)
     writeFileSync(s.pgrepExtra, "")
+    // The allocator, not local sudo, knows which profile belongs here.
+    shim(
+      s,
+      "screen-ensure.sh",
+      'printf "ensure %s\\n" "$1" >> "$SUDO_LOG"; exec "$SANDBOX/bin/screen-up.sh" "$1" 3',
+    )
     const result = await run(s, "screen-heal.sh", "ses_a")
-    expect(result.stderr).not.toContain("taken by another session")
     expect(result.code).toBe(0)
-    // The heal drove screen-up (via sudo), which relaunched Chromium on the
-    // still-live Xvfb, and the heal confirmed the CDP port came back.
-    expect(await Bun.file(s.sudoLog).text()).toContain(`screen-up.sh ses_a 3`)
+    expect(await Bun.file(s.sudoLog).text()).toBe("ensure ses_a\n")
     expect(await Bun.file(s.fakeLog).text()).toContain("chromium")
     expect(await Bun.file(s.logFile).text()).toContain(" up ses_a relaunch")
-    expect(await Bun.file(s.logFile).text()).toContain(
-      "heal ses_a ok display:3",
-    )
   } finally {
     cleanup(s)
   }

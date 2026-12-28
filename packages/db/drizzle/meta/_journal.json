@@ -477,6 +477,13 @@
       "when": 1798214638565,
       "tag": "0067_provider_oauth_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "6",
+      "when": 1798462919054,
+      "tag": "0068_chrome_profiles",
+      "breakpoints": true
     }
   ]
 }

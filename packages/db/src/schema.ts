@@ -1542,3 +1542,68 @@ export const providerOauthAccounts = sqliteTable(
     ),
   ],
 )
+
+// Chrome cookies stay in the desktop home. Only a random directory key,
+// owner-provided label and the last human review are known to control.
+export const chromeProfiles = sqliteTable(
+  "chrome_profiles",
+  {
+    userId: text("user_id").notNull(),
+    id: text("id").notNull(),
+    nonce: text("nonce").notNull(),
+    label: text("label").notNull(),
+    normalized: text("normalized").notNull(),
+    revision: integer("revision").notNull(),
+    state: text("state", {
+      enum: ["pending", "ready", "review", "unavailable", "deleting"],
+    }).notNull(),
+    checkedAt: integer("checked_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.id] }),
+    uniqueIndex("chrome_profile_label").on(t.userId, t.normalized),
+  ],
+)
+
+// Stopping a screen clears thread_screens, but retains the selection.
+export const chromeBindings = sqliteTable(
+  "chrome_bindings",
+  {
+    userId: text("user_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    selected: text("selected").notNull(),
+    generation: integer("generation").notNull(),
+    epoch: text("epoch").notNull(),
+    phase: text("phase", {
+      enum: ["switching", "login", "live", "idle", "blocked", "paused"],
+    }).notNull(),
+    operationId: text("operation_id"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.sessionId] }),
+    uniqueIndex("chrome_profile_writer")
+      .on(t.userId, t.selected)
+      .where(
+        sql`selected NOT IN ('default','paused') AND phase NOT IN ('idle','paused')`,
+      ),
+  ],
+)
+
+export const chromeOperations = sqliteTable(
+  "chrome_operations",
+  {
+    userId: text("user_id").notNull(),
+    id: text("id").notNull(),
+    sessionId: text("session_id").notNull(),
+    source: text("source").notNull(),
+    target: text("target").notNull(),
+    generation: integer("generation").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    purpose: text("purpose").notNull(),
+    state: text("state", {
+      enum: ["reserved", "login", "complete", "failed"],
+    }).notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.id] })],
+)

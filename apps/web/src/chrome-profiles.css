@@ -1,0 +1,120 @@
+.ob-chrome-trigger {
+  cursor: pointer;
+  background: #171b23;
+  color: white;
+  border: 1px solid #80879b;
+  border-radius: 18px;
+  padding-inline: 12px;
+  max-width: min(240px, 44vw);
+  min-height: 36px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ob-chrome-sheet {
+  width: min(440px, 94vw);
+  box-sizing: border-box;
+  max-height: 88dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--ob-border);
+  border-radius: 16px;
+  background: var(--ob-elevated);
+  color: var(--ob-text);
+  padding: 16px;
+  font: inherit;
+  line-height: 1.45;
+}
+.ob-chrome-sheet::backdrop {
+  background: #050810a0;
+}
+.ob-chrome-sheet :is(h2, fieldset, ul) {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.ob-chrome-sheet h2 {
+  font-size: 1.15rem;
+}
+.ob-chrome-sheet li {
+  list-style: none;
+  padding-block: 12px;
+  border-top: 1px solid var(--ob-border);
+}
+.ob-chrome-sheet > header,
+.ob-chrome-row,
+.ob-chrome-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ob-chrome-actions {
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.ob-chrome-sheet :is(summary, a, button):not(.ob-connect *) {
+  color: var(--ob-text);
+  cursor: pointer;
+  font: inherit;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding-block: 10px;
+}
+.ob-chrome-sheet button:not(.ob-connect *) {
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+  background: var(--ob-nav-bg);
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+.ob-chrome-sheet button.primary {
+  background: var(--ob-accent);
+  color: #fff;
+}
+.ob-chrome-sheet button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.ob-chrome-sheet small {
+  display: block;
+  color: var(--ob-text-2);
+}
+.ob-chrome-sheet [role="alert"] {
+  color: var(--ob-danger);
+}
+.ob-chrome-sheet fieldset input,
+.ob-chrome-choice :is(input, select) {
+  display: block;
+  margin: 6px 0;
+  border-radius: 8px;
+  border: 1px solid var(--ob-border);
+  background: var(--ob-nav-bg);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  font-size: 16px;
+  color: var(--ob-text);
+  padding: 8px;
+}
+@media (pointer: coarse) {
+  .ob-chrome-trigger {
+    min-height: 44px;
+  }
+  .ob-chrome-sheet {
+    margin: auto auto 0;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+}
+.ob-screen-stage-pill:has(.ob-chrome-trigger) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ob-mvnc .ob-mvnc-head button.ob-chrome-trigger {
+  max-width: 45%;
+  display: block;
+}

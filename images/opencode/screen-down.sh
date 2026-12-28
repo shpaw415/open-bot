@@ -3,9 +3,13 @@ set -u
 session=${1:-}
 shift 2>/dev/null || true
 purge=0
+release=""
+expected=""
 note=""
 while [ "${1:-}" != "" ]; do
   case "$1" in
+    --expect) shift; release=${1:?}; expected=1 ;;
+    --release) shift; release=${1:?} ;;
     --purge) purge=1 ;;
     --note)
       shift
@@ -26,10 +30,30 @@ case "$session" in
 esac
 
 run_dir=/run/open-bot/screens/$session
+gates=/run/open-bot/screens/.commands
+mkdir -p "$gates" || exit 1
+exec 6>"$gates/$session.lock"
+flock -w 8 6 || { echo screen_busy >&2; exit 1; }
 display=""
 if [ -f "$run_dir/display" ]; then
   display=$(cat "$run_dir/display")
 fi
+case "$display" in
+  [2-9])
+    exec 8>"/run/open-bot/screens/.display-$display.lock"
+    flock -w 8 8 || exit 1 ;;
+  "") ;;
+  *) exit 1 ;;
+esac
+exec 9>"$run_dir.lock"
+flock -w 8 9 || exit 1
+if [ -n "$release" ]; then
+  control=/home/agent/.open-bot/vnc/$session.control-lock
+  runuser -u agent -- touch "$control" || exit 1
+  exec 4<"$control"
+  flock -w 3 4 || { echo screen_held >&2; exit 1; }
+fi
+kind=$(/opt/open-bot/chrome-profile.sh down "$session" ${release:+"$release"} ${expected:+"$expected"}) || exit 1
 # Stop a live screen recording first so ffmpeg finalizes its file instead
 # of dying with the display; the recording file itself is kept.
 rec_state=/home/agent/.open-bot/recordings/$session/current.json
@@ -50,7 +74,7 @@ if [ -f "$rec_state" ] && command -v jq >/dev/null 2>&1; then
   rm -f "$rec_state"
 fi
 if [ -d "$run_dir" ]; then
-    for name in xvfb openbox chromium devtools; do
+  for name in xvfb openbox; do
     if [ -f "$run_dir/$name.pid" ]; then
       pid=$(cat "$run_dir/$name.pid")
       kill -- -"$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
@@ -68,12 +92,16 @@ if [ -d "$apps_dir" ]; then
   rm -rf "$apps_dir"
 fi
 profile=/home/agent/.config/chromium-threads/$session
-pkill -f "user-data-dir=$profile" 2>/dev/null || true
-if [ -x /opt/open-bot/sync-chromium.sh ]; then
+if [ "$kind" = default ] && [ -x /opt/open-bot/sync-chromium.sh ]; then
   /opt/open-bot/sync-chromium.sh push "$session" || true
 fi
 if [ -n "$display" ]; then
-  pkill -f "Xvfb :$display " 2>/dev/null || true
+  i=0
+  while pgrep -f "^Xvfb :$display " >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -lt 40 ] || { echo screen_busy >&2; exit 1; }
+    sleep 0.1
+  done
   rm -f "/tmp/.X11-unix/X$display"
 fi
 # Teardown may interrupt the sign-in owner. Keep the marker through the
