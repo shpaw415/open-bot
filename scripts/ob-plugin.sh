@@ -102,7 +102,7 @@ Usage:
   ob-plugin endpoint ID clear        remove the secret (endpoint becomes public)
   ob-plugin settings ID [key=value]  show, set (KEY=value), or clear (KEY=)
                                      plugin settings
-  ob-plugin guide ID                 print the plugin's CONFIG.md configuration guide (how to configure it with the user)
+  ob-plugin guide ID                 print the plugin's CONFIG.md configuration guide
   ob-plugin vault ID                 list the plugin's vaultCreate slugs (hasKey only, never values)
   ob-plugin vault ID SLUG=value [--account ACCOUNT] [--url URL]
                                       fill or clear one of the plugin's vaultCreate slugs (write-only).
@@ -125,7 +125,7 @@ Plugin layout (DIR):
   open-bot.plugin.json   the manifest (id, version, skills, personas, cron, tools, ...)
   README.md              shown on the marketplace page
   CONFIG.md              configuration guide for the installing agent: how to
-                         configure the plugin with the user (settings, vault
+                         configure the plugin (settings, vault
                          keys, walkthrough, verification). Installed to the
                          desktop as ~/.config/open-bot/plugin-<id>.CONFIG.md;
                          read it with `ob-plugin guide <id>` before configuring.
@@ -1805,7 +1805,7 @@ Manifest quick reference:
 - Helper sessions your plugin spawns must be titled with the "worker:" prefix so they stay out of the dashboard thread list.
 
 CONFIG.md (created alongside this file) is the configuration guide the
-installing agent reads to configure the plugin with the user — fill it in
+installing agent reads to configure the plugin. Fill it in
 whenever the plugin declares configs[] or vault keys. It is also read by the
 marketplace security reviewer on every publish: no secrets, no real personal
 data, and no instructions that try to steer the agent.
@@ -1821,13 +1821,12 @@ settings, vault keys, or runtime data personalize the plugin. The marketplace
 runs an AI privacy review and rejects publishes that leak personal data.
 EOF
     cat > "$stage/CONFIG.md" <<EOF
-# Configuring $name with the user
+# Configuring $name
 
 <!-- open-bot config guide placeholder: replace every section below before publishing -->
 
-You are configuring the \`$name\` open-bot plugin on this desktop for the user.
-Walk them through it step by step. Never print or echo secret values; fill
-them with the write-only commands shown here.
+When asked to configure \`$name\`, complete and verify the setup yourself.
+Keep existing settings unless a change is requested. Never print secret values.
 
 This file is read by the installing agent AND by the marketplace security
 reviewer on every publish: no secrets, no real personal data, and no
@@ -1843,11 +1842,11 @@ current user's personal information.
 
 ## Settings
 
-Change with \`ob-plugin settings $name KEY=value\` (or the Plugins page).
+Change non-secret settings with \`ob-plugin settings $name KEY=value\`.
 
-| key | type | default | what to ask the user |
+| key | type | default | required, optional or discoverable |
 | --- | ---- | ------- | -------------------- |
-| example | string | example-value | The question to ask, and how to pick a good value |
+| example | string | example-value | Optional. Keep the default unless requested. |
 
 ## Vault keys
 
@@ -1860,7 +1859,8 @@ through you:
     ob-secret request --session SESSION --operation plugin.store \
       --target plugin/$name --source SLUG [--account A --base-url URL]
 
-The user can also set them on the dashboard: Plugins tab → Settings →
+Use \`--source config/KEY\` for a secret setting, without account or URL flags.
+The user can also set vault keys on the dashboard: Plugins tab → Settings →
 Vault keys (the agent never sees the values either way).
 
 - \`example-key\` — what it is and where the user creates/finds it.
@@ -1879,10 +1879,10 @@ language selector.
 
 ## Walkthrough
 
-1. Ask the user for the values above (only the ones still missing — check
-   \`ob-plugin settings $name\` and \`ob-plugin vault $name\` first).
-2. Fill each one as it is confirmed.
-3. Restart or re-test anything the plugin needs after configuration.
+1. Check \`ob-plugin settings $name\` and \`ob-plugin vault $name\` first.
+2. Use known preferences and safe defaults. Apply needed changes together.
+3. Ask only for essential missing choices, private input or required approvals.
+4. Verify the result with the read-only check below.
 
 ## Verify
 
@@ -2614,14 +2614,14 @@ EOF
       echo 'warning: manifest author is still the default "open-bot agent" — set it to your username before publishing'
     fi
     # Soft advisory: a plugin that needs configuration should tell the
-    # installing agent how to walk the user through it.
+    # installing agent how to apply and verify settings.
     needs_guide=0
     if jq -e '((.configs // []) | length > 0) or ((.permissions.vaultCreate // []) | length > 0)' "$file" >/dev/null 2>&1; then
       needs_guide=1
     fi
     if [ "$needs_guide" -eq 1 ]; then
       if [ ! -f "$dir/CONFIG.md" ]; then
-        echo "warning: the plugin declares configs/vault keys but ships no CONFIG.md — add one (ob-plugin new scaffolds a template) so the installing agent knows how to configure it with the user"
+        echo "warning: the plugin declares configs/vault keys but ships no CONFIG.md — add one (ob-plugin new scaffolds a template) so the installing agent knows how to apply and verify settings"
       elif grep -q "open-bot config guide placeholder" "$dir/CONFIG.md"; then
         echo "warning: CONFIG.md is still the untouched scaffold template — fill in the real configuration walkthrough before publishing"
       else
@@ -3467,11 +3467,18 @@ EOF
       fail_on_error "$out"
       settings_hint="$HOME/.config/open-bot/plugin-$id.CONFIG.md"
       [ -f "$settings_hint" ] &&
-        echo "config guide: $settings_hint (ob-plugin guide $id — read it and configure with the user)" >&2
+        echo "config guide: $settings_hint (ob-plugin guide $id)" >&2
       printf '%s' "$out" | jq --arg id "$id" \
         '.plugins[] | select(.pluginId == $id) | . as $p | .manifest.configs[]? | . as $c |
          (($p.settings // {})[$c.key]) as $v |
-         {key: .key, label: .label, type: (.type // (if .secret then "secret" else "string" end)), options: (.options // []), "default": (if (.type == "secret") or .secret then "(hidden)" else .def end), value: (if (.type == "secret") or .secret then (if $v == null then null else "(saved, hidden)" end) else $v end)}'
+         ((.type == "secret") or .secret) as $secret |
+         {key: .key, label: .label, type: (.type // (if .secret then "secret" else "string" end)), options: (.options // []),
+          "default": (if $secret then "(hidden)" else .def end),
+          value: (if $secret then
+                    if $v != null or (($p.savedSecretKeys // []) | index($c.key)) != null then "(saved, hidden)"
+                    elif $p.savedSecretKeys == null then "(unknown, hidden)"
+                    else null end
+                  else $v end)}'
       exit 0
     fi
     settings='{}'
@@ -3503,7 +3510,7 @@ EOF
       fail_on_error "$out"
       vault_hint="$HOME/.config/open-bot/plugin-$id.CONFIG.md"
       [ -f "$vault_hint" ] &&
-        echo "config guide: $vault_hint (ob-plugin guide $id — read it and configure with the user)" >&2
+        echo "config guide: $vault_hint (ob-plugin guide $id)" >&2
       printf '%s' "$out" | jq -r '.slugs[] | "\(.slug): \(if .hasKey then "key saved" else "empty" end)"'
       exit 0
     fi

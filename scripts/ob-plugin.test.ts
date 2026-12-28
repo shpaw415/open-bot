@@ -78,6 +78,40 @@ async function run(
   return { code, stdout, stderr }
 }
 
+test("settings distinguishes saved, missing and unknown secrets without printing values", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-settings-"))
+  try {
+    const inspect = async (savedSecretKeys?: string[]) => {
+      const bin = fakeCurl(home, JSON.stringify({
+        plugins: [{
+          pluginId: "weather-pro",
+          manifest: { configs: [
+            { key: "token", type: "secret", def: "hidden-default" },
+            { key: "legacy", secret: true },
+            { key: "units", type: "string" },
+          ] },
+          settings: { units: "metric" },
+          savedSecretKeys,
+        }],
+      }))
+      const result = await run(home, ["settings", "weather-pro"], bin)
+      expect(result.code, result.stderr).toBe(0)
+      expect(result.stdout).not.toContain("hidden-default")
+      const records = Bun.spawnSync(["jq", "-s", "."], { stdin: Buffer.from(result.stdout) })
+      expect(records.exitCode).toBe(0)
+      return JSON.parse(records.stdout.toString())
+    }
+    expect(await inspect(["token"])).toMatchObject([
+      { key: "token", value: "(saved, hidden)" },
+      { key: "legacy", value: null },
+      { key: "units", value: "metric" },
+    ])
+    expect((await inspect())[0].value).toBe("(unknown, hidden)")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("services lists bindings without an approval or mutation command", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-services-"))
   try {
@@ -1062,6 +1096,10 @@ test("ob-plugin new ships smoke.test.ts, the config-guide reviewer note, and the
     // DOC5: CONFIG.md is a review input — the template says so.
     const config = readFileSync(join(dir, "CONFIG.md"), "utf8")
     expect(config).toContain("marketplace security")
+    expect(config).toContain("complete and verify the setup yourself")
+    expect(config).toContain("safe defaults")
+    expect(config).toContain("--source config/KEY")
+    expect(config).not.toContain("Walk them through it step by step")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

@@ -87,7 +87,9 @@ Check `verified` and keep the returned `undoId` for `ob-plugin overrides undo UN
 
 ## Config guide
 
-Every plugin ships a repo-root `CONFIG.md` (`ob-plugin new` scaffolds the template). It is the instructions the **installing** agent follows when configuring the plugin with the user: settings, vault slugs, ask → fill → verify order, and verification. At install it lands on the desktop as `~/.config/open-bot/plugin-<id>.CONFIG.md`; `ob-plugin guide ID` prints it, and `settings`/`vault` listings point at it when present. Removed on disable/uninstall, restored on enable and boot. See [Plugin system](/docs/plugins#config-guide-configmd) for authoring guidance.
+When asked to configure a plugin, the agent checks `ob-plugin settings ID`, `ob-plugin vault ID` and the installed guide before applying changes. `ob-plugin guide ID` prints the plugin’s `CONFIG.md` when available. See [Plugin system](/docs/plugins#config-guide-configmd) for authoring guidance.
+
+For secret settings, `(saved, hidden)` means a value exists and `null` means none is saved. If control cannot report presence, the CLI displays `(unknown, hidden)`. Check whether the plugin works before requesting another credential. The vault listing covers only `vaultCreate` slots. Use the private approval card for user-held secrets and leave `vaultRead` keys to the user in Settings.
 
 ## Worker authoring preview
 

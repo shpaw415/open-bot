@@ -72,6 +72,9 @@ test("only interactive prompts invite a help preference, never answers, wakes, t
     )
     return String(body.system)
   }
+  expect(await system("Help me configure this plugin")).toContain(
+    "skip for plugin configuration help",
+  )
   expect(await system("How do I set a reminder?")).toContain(
     "ob-ask help-mode --session branch",
   )
@@ -131,6 +134,8 @@ test("plugin-creator threads prioritize building plugins, suppress help-mode, an
     )
     expect(system).toContain("Your active persona ID is plugin-creator.")
     expect(system).toContain("never delegate plugin creation away")
+    expect(system).toContain("follow plugin/configure.md directly")
+    expect(system).toContain("offer to configure the plugin on request")
     expect(system).toContain(
       "a qualified council member with a different roster ID",
     )

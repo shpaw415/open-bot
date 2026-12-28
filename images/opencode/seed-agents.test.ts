@@ -153,6 +153,24 @@ test("related skills keep sign-in out of app automation, generated dialogs and b
   }
 })
 
+test("plugin setup goes straight to configuration and creation ends with an offer", () => {
+  const read = (path: string) => readFileSync(join(seedDir, "skills", path), "utf8")
+  const configure = read("plugin/configure.md")
+  for (const text of [agents, configure, read("tour/SKILL.md")]) {
+    expect(text).toMatch(/skip the help-mode choice/i)
+    expect(text).toMatch(/without (making changes|changing anything)/)
+  }
+  expect(configure).toContain("safe, reversible defaults")
+  expect(configure).toContain("one short question")
+  expect(configure).toContain("read-only functional check")
+  expect(configure).toContain("plugin.store")
+  expect(configure).toContain("Only the user fills `vaultRead`")
+  for (const text of [agents, read("plugin-creator/SKILL.md")]) {
+    expect(text).toContain("I can help configure it too. Just ask.")
+    expect(text).toContain("plugin/configure.md")
+  }
+})
+
 test("each dialog command in the ui skill has its tested starter in the desktop", () => {
   const skill = readFileSync(join(seedDir, "skills/ui/SKILL.md"), "utf8")
   const dockerfile = readFileSync(join(import.meta.dir, "Dockerfile"), "utf8")

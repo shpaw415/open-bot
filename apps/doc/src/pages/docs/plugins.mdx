@@ -83,9 +83,11 @@ Use `window.openbot.ai` in an active app frame. To add a provider run `ob-plugin
 
 ## Config guide (CONFIG.md)
 
-Every plugin project ships a repo-root `CONFIG.md` — the configuration guide the **installing** agent reads when it configures the plugin with the user. `ob-plugin new` scaffolds a template; fill it in whenever the manifest declares `configs[]` or vault slugs (`ob-plugin doctor` warns when it is missing or still the placeholder).
+After creating a plugin, the agent offers to help configure it. Ask “Help me set it up” to have the agent check existing settings, apply safe defaults and verify the result. It asks only for decisions it cannot infer, private input and required approvals. Ask for a walkthrough if you want to make the changes yourself.
 
-What goes in it: what the plugin needs configured, each setting and what to ask the user, each `vaultCreate` slug and where the user gets the key, the ask → fill → verify order (using `ob-plugin settings` / `ob-plugin vault` — never echo secret values), and how to verify the plugin works. It ships with the release tarball, is extracted by the control plane at install, and lands on the desktop as `~/.config/open-bot/plugin-<id>.CONFIG.md`; the agent prints it with `ob-plugin guide <id>`. Lifecycle follows the plugin: overwritten on upgrade, restored on enable and boot re-sync, removed on disable/uninstall. Because it is agent-facing instructions, the marketplace security review reads CONFIG.md on every publish as a prompt-injection surface.
+When authoring a plugin with `configs[]` or vault keys, write a repo-root `CONFIG.md`. Replace any starter placeholder. Document required and optional settings, safe defaults, how to discover values, where to obtain each key and a read-only check that proves setup worked. Keep credentials and personal data out of this public file. The marketplace checks it for prompt injection on every publish.
+
+At install, control extracts the guide from the release archive. The agent reads it with `ob-plugin guide <id>` at `~/.config/open-bot/plugin-<id>.CONFIG.md`. Upgrades replace it, enable and boot restore it, and disable or uninstall removes it.
 
 <h2 id="dashboard-pages" className="scroll-mt-24">Dashboard pages</h2>
 
