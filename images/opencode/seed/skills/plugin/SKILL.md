@@ -13,7 +13,7 @@ Open one guide under `~/.config/opencode/skills/plugin/`. Follow its next link o
 | Check for missing tools, apps or skills | `status.md` |
 | Install a release or local build, consent & receipts | `install.md` |
 | `human_only` or `unreviewed`? Inspect permissions & trust vote | `audit.md` |
-| Fix setup, defaults or missing vault keys | `configure.md` |
+| Configure a plugin, fix setup or supply missing keys | `configure.md` |
 | Upgrade or pin a version, including Team Pack plugins | `update.md` |
 | Disable, re-enable, uninstall & retained data | `remove.md` |
 | Inline chat renderers (Mermaid, OpenUI, custom fences) | `chat-renderers.md` |

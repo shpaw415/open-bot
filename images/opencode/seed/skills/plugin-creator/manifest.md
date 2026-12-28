@@ -29,7 +29,7 @@ For AI providers or `permissions.ai` load `ai-connectors.md` first. Supplying an
 
 ## CONFIG.md
 
-Whenever you declare `configs[]` or vault keys, create CONFIG.md or replace the scaffold's placeholder with the real walkthrough: what the plugin needs, each setting and what to ask the user, each vault slug and where the user gets the key, the ask → fill → verify order, and how to prove it works. `ob-plugin doctor` warns while the placeholder text is still there. Never write a real secret value or real personal data into it — it ships publicly and the security reviewer reads it.
+Whenever you declare `configs[]` or vault keys, write a concrete CONFIG.md for the installing agent. Distinguish required and optional fields, document safe defaults and how to discover values, identify each key's source and protected input flow, and give a read-only verification step. Reserve questions for decisions only the user can make. `ob-plugin doctor` warns while the placeholder text is still there. Never write a real secret value or real personal data into it — it ships publicly and the security reviewer reads it.
 
 ## Validate early, once
 

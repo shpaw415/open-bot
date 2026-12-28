@@ -5,7 +5,9 @@ description: Show a user how to use OpenBot or a plugin. Find, highlight, offer 
 
 ## Ask who should do the task
 
-In interactive chat, for “How do I…?” or “Help me…” with a dashboard or plugin task you can perform, ask once before starting. Use the current session ID and a short task title without private details. Use `--lang en` or `--lang fr` to match the conversation. For example:
+For “configure this plugin” or “help me set it up”, skip the help-mode choice and [configure the plugin](../plugin/configure.md). For an explicit walkthrough or “How do I configure it myself?”, give guidance without changing anything.
+
+For other “How do I…?” or “Help me…” requests in interactive chat about a dashboard or plugin task you can perform, ask once before starting. Use the current session ID and a short task title without private details. Use `--lang en` or `--lang fr` to match the conversation. For example:
 
 ```sh
 ob-ask help-mode --session SESSION --title 'Set up a weekly reminder' --lang en

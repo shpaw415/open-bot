@@ -678,13 +678,17 @@ function changedReview() {
 function publicPluginSettings(
   manifest: PluginManifest,
   rows: { key: string; value: string }[],
+  savedSecretKeys?: string[],
 ) {
   const secret = new Set(
     (manifest.configs ?? []).filter(configIsSecret).map((config) => config.key),
   )
   const settings: Record<string, string> = {}
   for (const setting of rows) {
-    if (secret.has(setting.key)) continue
+    if (secret.has(setting.key)) {
+      if (setting.value) savedSecretKeys?.push(setting.key)
+      continue
+    }
     settings[setting.key] = setting.value
   }
   return settings
@@ -711,6 +715,7 @@ function publicInstalled(
     page?: PluginPageStartStatus
   },
   names = composerNames(db, row.userId),
+  agent = false,
 ) {
   const shortcuts = names.filter((item) => item.pluginId === row.pluginId)
   // The desktop CLI can diagnose a missing grant without owner access.
@@ -726,9 +731,12 @@ function publicInstalled(
   const setupCommands = Array.isArray(manifest.setup?.commands)
     ? manifest.setup.commands
     : []
+  // Only the agent listing needs presence to avoid requesting a saved secret again.
+  const savedSecretKeys: string[] | undefined = agent && row.enabled ? [] : undefined
   const settings = publicPluginSettings(
     manifest,
     db.pluginSettings(row.userId, row.pluginId),
+    savedSecretKeys,
   )
   return {
     id: row.id,
@@ -763,6 +771,7 @@ function publicInstalled(
     warnings: row.applied?.warnings ?? [],
     mcp: row.applied?.mcp ?? null,
     settings,
+    savedSecretKeys,
     updateAvailable:
       row.source !== "local" &&
       row.latestVersion &&
@@ -1943,7 +1952,7 @@ export function handlePlugins(
       layout: names.find((item) => item.kind === "layout"),
       fileDefaults: names.filter((item) => item.kind === "file"),
       plugins: rows.map((row) => ({
-        ...publicInstalled(db, row, names),
+        ...publicInstalled(db, row, names, agent),
         dependencyLocks: report.locks.filter(
           (e) => e.consumer === row.pluginId || e.provider === row.pluginId,
         ),

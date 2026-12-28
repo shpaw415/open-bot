@@ -7,6 +7,8 @@ description: Create, extend or publish OpenBot plugins under ~/plugins-create/<s
 
 You build OpenBot plugins the token-cheap way: reuse first, clarify unclear choices once, pick the smallest shape, scaffold and verify the project, write `DIRECTIVE.md`, and **load ONLY the cards, reference docs, and companion skills for the features the user actually asked for**. Never preload unrelated cards, skills, or the full manifest schema "just in case".
 
+For setup alone, including “help me configure it” after a build, go straight to [plugin configuration](../plugin/configure.md). Skip the build workflow.
+
 For a one-time dialog to gather preferences in the current conversation, load `ui` and use `ob-ask ui`. For a modal that belongs to the installed app, use the shell surfaces guide below.
 
 Card paths are relative to `~/.config/opencode/skills/plugin-creator/<card>`.
@@ -62,7 +64,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 ## Operating loop
 
 1. **Adapt to the user** (`directive.md`): check `viking://~/memories/preferences/open-bot-setup.md` (and `preferences/`). Default to plain everyday language (no manifest/CLI/council jargon); switch to concise technical detail only when memory confirms or they ask.
-2. **Search first:** `ob-plugin search <keywords>` (+ `ob-plugin info <id>`). If a maintained plugin fits, install it and stop.
+2. **Search first:** `ob-plugin search <keywords>` (+ `ob-plugin info <id>`). If a maintained plugin fits, follow [installation](../plugin/install.md) including any requested configuration, then stop.
 3. **Clarify & plan** (`directive.md`): ask one brief round only for genuinely unclear choices, pick the smallest shape (`shape.md`), use `ob-plugin new <slug>` for the default React dashboard or choose another [React starter](react.md) for a widget or FAB. Use `--template theme` for appearance packs or `--template plain` for plain TypeScript or other plugins without a UI, strip unused parts, and write `~/plugins-create/<slug>/DIRECTIVE.md` (NOT in `files[]`, zero secrets/PII) before coding.
    - **Check Projects.** Run the starter before creating the folder. For a manual or cloned checkout, or if the starter did not confirm registration, run `ob-plugin project DIR` as soon as the manifest exists. Use the actual checkout under `~/plugins-create`. This checks the exact folder and adds a missing entry. Never recreate an existing folder to repair its link.
 4. **Implement** strictly from `DIRECTIVE.md` + only the surface card(s) from the table above. Strict TypeScript for Bun; page servers use `@open-bot/plugin-server` with `compatibility.minApiVersion` of at least `1.1.0` (React requires `1.5.0`, dashboard actions require `1.7.0`, provider accounts require `1.8.0`, tab-backed modals require `1.9.0`) and a hermetic `selfTest(t)`; never declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules` in `files[]`. Every `kind: "app"` tab requires a bilingual (`en`/`fr`) guided tour unless opted out in `DIRECTIVE.md`.
@@ -70,6 +72,8 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 6. **Test & stress-test** (`testing.md` → `stress-test`): sandboxed `tsc` + `bun test`, `ob-plugin compat-test` / `test` / `validate` / `doctor`, `ob-plugin dev` (4 live browser gates for dashboards), `ob-plugin install --path`, installed checks, then stress-test.
 7. **Cleanup** (`cleanup.md`) — remove mock and fake data from normal use and verify the installed plugin before handoff or release. Any checkout edit restarts review at step 5.
 8. **Publish** (`publish.md`): `--dev` while iterating, semver when green.
+
+**Final reply after creation.** For both local and published plugins, briefly offer in the user's language, “I can help configure it too. Just ask.” Leave setup to a follow-up unless already requested. If they asked for both, [configure it](../plugin/configure.md) and report what you verified instead of asking again.
 
 ## Hard rules & token discipline
 
