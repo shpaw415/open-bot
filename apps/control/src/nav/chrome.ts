@@ -2143,7 +2143,9 @@ export async function withHeal<T>(
   } catch (error) {
     checkScreen()
     const message = error instanceof Error ? error.message : String(error)
-    if (!UNREACHABLE.test(message)) throw error
+    // The shell owns a shared execution lock. A repair needs it exclusively.
+    // Let the next call revalidate before dispatch instead of replaying.
+    if (process.env.OB_COMMAND_TICKET || !UNREACHABLE.test(message)) throw error
     heal(session)
     checkScreen()
     result = await run()

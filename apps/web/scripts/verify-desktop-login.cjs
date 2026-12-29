@@ -9,9 +9,10 @@ const fixture = require("../../../scripts/mobile-vnc-fixture.cjs")
 const executablePath =
   process.env.CHROMIUM_EXECUTABLE_PATH || "/usr/bin/google-chrome"
 const base = "https://viewer.test"
-const wire = "desktop/view/websockify?token=ses_test&login=q1"
+const legacyWire = "desktop/view/websockify?token=ses_test&login=q1"
 
 async function check(dir, browser, desktop, phone, flow) {
+  const wire = phone ? `${legacyWire}&epoch=${crypto.randomUUID()}` : legacyWire
   const ai = flow === "chatgpt"
   const aiLogin = ai ? { origins: ["https://auth.openai.com"] } : undefined
   const steam = flow === "steam"
@@ -147,6 +148,7 @@ async function check(dir, browser, desktop, phone, flow) {
         return route.fulfill({ status: 404 })
       return route.fulfill({ path: location })
     }
+    if (key === "/api/desktop/chrome-profiles") return route.fulfill({ json: { enabled: false } })
     if (key === "/api/questions/q1/website") {
       const body = request.postDataJSON()
       const { action, revision } = body

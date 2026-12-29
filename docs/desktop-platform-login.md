@@ -10,6 +10,10 @@ Ask Open-Bot to connect a website by name. Examples include “Connect my work O
 
 If you close or minimize the window, choose **Resume sign-in** on the request card to see the current step. Use the same dashboard session before the 15-minute request expires. **Cancel** ends the request without signing you out or undoing anything you submitted. The account stays available until you sign out of the site or its session expires.
 
+### Google
+
+When [Google profiles in VNC Chrome](vnc-google-profiles.md) are enabled, choose the profile on the connection card or add one there. Only you can decide which account to use. Save open work before changing profiles.
+
 ### Outlook
 
 Use **Outlook.com** for personal accounts, including Hotmail. Use **Outlook (work or school)** for an organization’s mailbox. If Microsoft shows saved accounts and offers another sign-in, choose **Continue with email** to enter your address. Open-Bot never selects a saved account for you.

@@ -3,7 +3,8 @@ set -u
 dir=/run/open-bot/screens
 [ -d "$dir" ] || exit 0
 environ_marker() {
-  tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null | grep '^OB_SCREEN_SESSION=' || true
+  (cat "/proc/$1/environ" 2>/dev/null || runuser -u agent -- cat "/proc/$1/environ" 2>/dev/null) |
+    tr '\0' '\n' | grep '^OB_SCREEN_SESSION=' || true
 }
 for path in "$dir"/*; do
   [ -d "$path" ] || continue
@@ -32,7 +33,7 @@ for path in "$dir"/*; do
       && tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q "Xvfb :$display "; then
       owner=1
     elif pgrep -f "^Xvfb :$display " >/dev/null 2>&1 \
-      && pgrep -f "user-data-dir=/home/agent/.config/chromium-threads/$session" >/dev/null 2>&1; then
+      && pgrep -f "user-data-dir=/home/agent/.config/chromium-threads/$session( |$)" >/dev/null 2>&1; then
       owner=1
     fi
   fi

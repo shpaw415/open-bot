@@ -22,7 +22,6 @@ if [ -f "$run_dir/pid" ]; then
   pid=$(cat "$run_dir/pid")
   kill -- -"$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
 fi
-rm -rf "$run_dir"
 if [ -n "$display" ]; then
   pkill -f "x11vnc -display :$display " 2>/dev/null || true
 fi
@@ -33,4 +32,39 @@ if [ -f "$token_file" ]; then
   grep -v "^${session}: " "$token_file" >"$token_file.tmp" || true
   mv "$token_file.tmp" "$token_file"
 fi
-echo ok
+if [ "${2:-}" = --verify ]; then
+  if [ -n "$display" ]; then
+    case "$display:$port" in [2-9]:590[2-9]) ;; *) exit 1 ;; esac
+    python3 - "$display" "$port" <<'PYTHON' || exit 1
+import pathlib, sys, time
+
+display, port = sys.argv[1:]
+def running():
+    for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            args = path.read_bytes().split(b"\0")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if b"/opt/open-bot/vnc-loop.sh" in args and display.encode() in args and port.encode() in args:
+            return True
+    for path in pathlib.Path("/proc/net").glob("tcp*"):
+        for line in path.read_text().splitlines()[1:]:
+            row = line.split()
+            if row[3] == "0A" and int(row[1].split(":")[1], 16) == int(port):
+                return True
+    return False
+
+for _ in range(50):
+    if not running():
+        break
+    time.sleep(.1)
+else:
+    sys.exit(1)
+PYTHON
+  fi
+  rm -rf "$run_dir"
+  echo stopped
+else
+  rm -rf "$run_dir"
+  echo ok
+fi

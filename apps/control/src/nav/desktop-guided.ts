@@ -5,7 +5,6 @@ import { join } from "node:path"
 import { createInterface } from "node:readline"
 import type { WebsiteView } from "../website-browser"
 import {
-  boundCdpPort,
   type CdpSocket,
   listPageTargets,
   openSocket,
@@ -19,6 +18,7 @@ import {
   reviewStamp,
 } from "./desktop-login-sites"
 
+import { loginPort } from "./login-epoch"
 import { loginElements } from "./login-elements"
 import type { LoginFields } from "./login-profile"
 
@@ -1541,10 +1541,11 @@ async function serve() {
     return (
       read(".hold") === id &&
       marker.id === id &&
+      marker.epoch === process.env.OPEN_BOT_LOGIN_EPOCH &&
       marker.origin === origin &&
       marker.target === target &&
       marker.port === port &&
-      boundCdpPort(session, 0) === port
+      loginPort(session) === port
     )
   }
   const guide = new DesktopGuide(site, port, target, current)

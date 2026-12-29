@@ -40,7 +40,9 @@ import {
 } from "./backup-plugin-db"
 import { readBoundedBytes } from "./body-limit"
 import { nextCronTime, parseCron } from "./cron"
-import { listSharedProjectVolumes } from "./docker"
+import { runningVerdict, listSharedProjectVolumes } from "./docker"
+import { enabled as chromeProfilesEnabled } from "./chrome-binding"
+import { lockUser } from "./screens"
 import { dataDir, names, opencodeImage, teamVikingNames } from "./env"
 import {
   pluginDbDir,
@@ -2105,11 +2107,30 @@ export async function createBackup(
           volumes: [],
         }
         for (const { volume, file } of VOLUME_FILES) {
-          const archived = await archiveVolume(
-            n[volume],
-            join(userDir, file),
-            passphrase,
-          )
+          const archive = () =>
+            archiveVolume(n[volume], join(userDir, file), passphrase)
+          // A live browser can write SQLite and IndexedDB while tar walks
+          // the home. Include first-time creation in the screen lock too.
+          const guarded =
+            volume === "home" &&
+            (chromeProfilesEnabled(userId) || options.db.chrome?.list(userId).length)
+          const archived = guarded
+            ? await lockUser(userId, async () => {
+                const writers = options.db.chrome.bindings(userId).some(
+                  (b) => b.selected !== "default" && !["idle", "paused"].includes(b.phase),
+                )
+                if (writers) {
+                  const probe = await sh(
+                    ["docker", "inspect", "-f", "{{.State.Running}}", n.opencode],
+                    undefined,
+                    30_000,
+                  )
+                  if (runningVerdict(probe) !== false)
+                    throw Error("Release named Chrome profiles or sleep the desktop before taking a home backup.")
+                }
+                return archive()
+              })
+            : await archive()
           if (archived.warning) {
             warnings.push(`${n[volume]}: ${archived.warning}`)
           }

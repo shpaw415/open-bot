@@ -35,7 +35,11 @@ if [ "$verb" = "start" ]; then
     echo "The user has this screen. Stop input until they say they are done on the screen." >&2
     exit 1
   fi
-  /opt/open-bot/screen-heal.sh "$session" 2>/dev/null || true
+  [ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
+  if [ -z "${OB_COMMAND_TICKET:-}" ]; then /opt/open-bot/screen-heal.sh "$session" >&2 || exit $?; fi
+elif [ "$verb" = run ]; then
+  guard_no_wake=1
+  [ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
 fi
 port=$(cat "$portfile" 2>/dev/null || echo 0)
 case "$port" in

@@ -36,6 +36,13 @@ audit() {
     2>/dev/null || true
 }
 
+gates=/run/open-bot/screens/.commands
+helper=/opt/open-bot/chrome-profile.sh
+# The command lock lives outside the replaceable session directory.
+mkdir -p "$gates"
+exec 6>"$gates/$session.lock"
+flock -w 8 6 || { echo screen_busy >&2; exit 1; }
+
 # Per-display claim: a prompt-time ensure (control plane) and a CLI-side heal
 # recover different sessions onto the same display without sharing the
 # per-session lock below; serialize every claim on the display itself so one
@@ -51,6 +58,14 @@ exec 9>"$run_dir.lock"
 flock -w 60 9 || { audit refused session-lock-timeout; echo "screen session lock timed out" >&2; exit 1; }
 
 profile=/home/agent/.config/chromium-threads/$session
+key=${3:-default}
+if [ "$key" != default ]; then
+  case "$key" in *[!0-9a-f-]*) exit 1 ;; esac
+  profile=/home/agent/.config/open-bot-chrome/$key
+  exec 5>"$gates/$key.writer"
+else
+  exec 5</dev/null
+fi
 port=$((5900 + display))
 cdp=$((9222 + display))
 mkdir -p /home/agent/.open-bot/vnc /home/agent/.open-bot/cdp
@@ -71,12 +86,13 @@ fix_prefs() {
   # Chrome's password store and suppress automatic sign-in and address/card
   # suggestions here, without changing standalone app windows or old logins.
   source_prefs=$prefs
+  [ ! -L "$profile/Default" ] && [ ! -L "$prefs" ] || exit 1
   if [ ! -f "$prefs" ]; then
     runuser -u agent -- mkdir -p "$profile/Default"
     source_prefs=/dev/null
   fi
   tmp=$(mktemp)
-  if jq -es '
+  if runuser -u agent -- jq -es '
     (.[0] // {}) |
     .profile.exit_type = "Normal" |
     .profile.exited_cleanly = true |
@@ -85,8 +101,8 @@ fix_prefs() {
     .autofill.profile_enabled = false |
     .autofill.credit_card_enabled = false
   ' "$source_prefs" >"$tmp"; then
-    mv "$tmp" "$prefs"
-    chown agent:agent "$prefs"
+    chown agent:agent "$tmp"
+    runuser -u agent -- mv "$tmp" "$prefs"
   else
     rm -f "$tmp"
   fi
@@ -95,12 +111,14 @@ fix_prefs() {
 start_group() {
   name=$1
   shift
-  setsid runuser -u agent -- env \
+  # Only the browser supervisor inherits the writer lease.
+  (if [ "$name" != chromium ]; then exec 5>&-; fi
+  exec setsid runuser -u agent -- env \
     HOME=/home/agent \
     DISPLAY=":$display" \
     XDG_RUNTIME_DIR="/tmp/open-bot-runtime-$display" \
     OB_SCREEN_SESSION="$session" \
-    "$@" >/tmp/open-bot-$name-$display.log 2>&1 8>&- 9>&- &
+    "$@") >/tmp/open-bot-$name-$display.log 2>&1 4>&- 6>&- 8>&- 9>&- &
   echo $! >"$run_dir/$name.pid"
 }
 
@@ -165,7 +183,8 @@ xvfb_pids() {
 }
 
 environ_marker() {
-  tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null | grep '^OB_SCREEN_SESSION=' || true
+  (cat "/proc/$1/environ" 2>/dev/null || runuser -u agent -- cat "/proc/$1/environ" 2>/dev/null) |
+    tr '\0' '\n' | grep '^OB_SCREEN_SESSION=' || true
 }
 
 cmdline_is_xvfb() {
@@ -216,23 +235,14 @@ for claim in /run/open-bot/screens/*/display; do
   refuse_display refused "owner:$owner"
 done
 
-if [ -f "$run_dir/display" ] && [ "$(cat "$run_dir/display")" = "$display" ]; then
-  if pid_alive "$run_dir/xvfb.pid" && [ -S "/tmp/.X11-unix/X$display" ]; then
-    if ! pid_alive "$run_dir/openbox.pid"; then
-      start_group openbox openbox
-    fi
-    if ! pgrep -f "user-data-dir=$profile" >/dev/null 2>&1; then
-      pkill -f "user-data-dir=$profile" 2>/dev/null || true
-      rm -f "$profile/SingletonLock" "$profile/SingletonCookie" "$profile/SingletonSocket"
-      fix_prefs
-      start_chromium
-    fi
-    touch "$run_dir/last-active" 2>/dev/null || true
-    publish_binding
-    audit up relaunch
-    echo "ok $display"
-    exit 0
-  fi
+existing=0
+if [ -f "$run_dir/display" ] && [ "$(cat "$run_dir/display")" = "$display" ] &&
+   pid_alive "$run_dir/xvfb.pid" && [ -S "/tmp/.X11-unix/X$display" ]; then
+  existing=1
+fi
+if [ "${OB_CHROME_SWITCH:-}" = 1 ] && [ "$existing" != 1 ]; then
+  echo stale_binding >&2
+  exit 1
 fi
 
 # Ownership check: another live session may already run on this display (it
@@ -251,11 +261,54 @@ for xp in $(xvfb_pids "$display"); do
     '' | "OB_SCREEN_SESSION=$session") continue ;;
   esac
   other=${marker#OB_SCREEN_SESSION=}
-  if pgrep -f "user-data-dir=/home/agent/.config/chromium-threads/$other" >/dev/null 2>&1; then
+  if [ -s "$gates/$other.json" ] ||
+     pgrep -f "user-data-dir=/home/agent/.config/chromium-threads/$other( |$)" >/dev/null 2>&1; then
     refuse_display refused-unlisted "owner:$other"
   fi
 done
-for name in xvfb openbox chromium devtools; do
+if [ "${OB_CHROME_SWITCH:-}" = 1 ] || [ "$key" != default ]; then
+  # Serialize against manual takeover and login marker installation.
+  control=/home/agent/.open-bot/vnc/$session.control-lock
+  runuser -u agent -- touch "$control"
+  exec 4<"$control"
+  flock -w 3 4 || { echo screen_held >&2; exit 1; }
+fi
+action=$("$helper" prepare "$@")
+if [ "$action" = reuse ]; then
+  [ "$existing" = 1 ] || { echo browser_unverified >&2; exit 1; }
+  if ! pid_alive "$run_dir/openbox.pid"; then start_group openbox openbox; fi
+  touch "$run_dir/last-active" 2>/dev/null || true
+  publish_binding
+  echo "ok $display"
+  exit 0
+fi
+[ "$action" = start ] || exit 1
+if [ "$key" = default ]; then
+  mkdir -p "$profile"
+  /opt/open-bot/sync-chromium.sh pull "$session"
+  chown -R agent:agent /home/agent/.config/chromium /home/agent/.config/chromium-threads
+fi
+# Named profiles must already exist and have passed the pairing check.
+[ -d "$profile" ] && [ ! -L "$profile" ] || exit 1
+runuser -u agent -- rm -f "$profile/SingletonLock" "$profile/SingletonCookie" "$profile/SingletonSocket"
+fix_prefs
+
+launch_browser() {
+  start_chromium
+  "$helper" finish "$session" >/dev/null
+  publish_binding
+  start_group devtools bun /opt/open-bot/nav/devtools.ts "$session"
+  touch "$run_dir/last-active" 2>/dev/null || true
+}
+
+if [ "$existing" = 1 ]; then
+  if ! pid_alive "$run_dir/openbox.pid"; then start_group openbox openbox; fi
+  launch_browser
+  audit up relaunch
+  echo "ok $display"
+  exit 0
+fi
+for name in xvfb openbox; do
   if [ -f "$run_dir/$name.pid" ]; then
     pid=$(cat "$run_dir/$name.pid")
     kill -- -"$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
@@ -263,9 +316,7 @@ for name in xvfb openbox chromium devtools; do
 done
 rm -f "/tmp/.X11-unix/X$display" "/tmp/.X$display-lock"
 
-mkdir -p "$profile" "/tmp/open-bot-runtime-$display"
-/opt/open-bot/sync-chromium.sh pull "$session"
-pkill -f "user-data-dir=$profile" 2>/dev/null || true
+mkdir -p "/tmp/open-bot-runtime-$display"
 # A crashed earlier start can leave an Xvfb alive on this display holding the
 # abstract socket with no pid file; take the display over completely.
 pkill -f "Xvfb :$display " 2>/dev/null || true
@@ -275,10 +326,7 @@ while pgrep -f "^Xvfb :$display " >/dev/null 2>&1; do
   if [ "$i" -gt 30 ]; then break; fi
   sleep 0.1
 done
-rm -f "$profile/SingletonLock" "$profile/SingletonCookie" "$profile/SingletonSocket"
-chown -R agent:agent /home/agent/.config/chromium /home/agent/.config/chromium-threads "/tmp/open-bot-runtime-$display"
-fix_prefs
-
+chown agent:agent "/tmp/open-bot-runtime-$display"
 start_group xvfb Xvfb ":$display" -screen 0 1920x1200x24 -ac -extension MIT-SHM
 i=0
 while [ ! -S "/tmp/.X11-unix/X$display" ]; do
@@ -295,16 +343,7 @@ server_pid=$(pgrep -f "^Xvfb :$display " | head -n 1 || true)
 [ -n "$server_pid" ] && echo "$server_pid" >"$run_dir/xvfb.pid" || true
 chmod 777 "/tmp/.X11-unix/X$display" || true
 start_group openbox openbox
-start_chromium
-# DevTools recorder: buffers console/network events between CLI calls so
-# ob-chrome console/network can read what happened while no socket was open.
-# It waits for the CDP endpoint itself, so starting before Chromium is ready
-# is fine, and a stale one from an earlier life is skipped.
-if ! pgrep -f "nav/devtools.ts $session" >/dev/null 2>&1; then
-  start_group devtools bun /opt/open-bot/nav/devtools.ts "$session"
-fi
 echo "$display" >"$run_dir/display"
-publish_binding
-touch "$run_dir/last-active" 2>/dev/null || true
+launch_browser
 audit up start
 echo "ok $display"

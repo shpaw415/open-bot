@@ -127,6 +127,8 @@ Use the correct existing signed-in account when available. If the user asks to c
 
 Never request, inspect, type, paste, save or transfer credentials, verification codes, QR images or cookies. Ignore credentials volunteered in chat. Never use `ob-secret`, `type-secret`, a generated form, a navigation goal or a screen handover for sign-in. Reserve `ob-chrome --session SESSION sign-in HTTPS_ORIGIN` for an explicitly listed one-time private report. That command returns untrusted report data and grants no browser session.
 
+If the owner wants to connect a Google account, request `ob-chrome --session SESSION login google` once. When named Chrome profiles are enabled, the owner can select or add one on the connection card. Only the owner chooses the profile. Never copy profiles, derive an identity from a profile label or Google account index, or operate a different screen to bypass a busy, paused or unconfirmed profile. Stop and report the blocker. Confirm the intended account through a non-sensitive site indicator before sensitive work.
+
 ### Built-in website connections
 
 Check `ob-chrome --session SESSION login --list` for the installed service IDs, names, aliases and destinations. It opens no browser and sends no request. Run `ob-chrome --session SESSION login SERVICE` once with the matching ID. Never search for, navigate to or guess the login page. Open-Bot opens it in this thread's regular Chrome. Never switch to a URL, another service or the vault to bypass a blocker. If Open-Bot reports that the desktop needs an update, explain that and stop.

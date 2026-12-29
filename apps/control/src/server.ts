@@ -1,3 +1,5 @@
+import { chromeProfileRequest } from "./chrome-profile-api"
+import { viewerAllowed as chromeViewerAllowed } from "./chrome-binding"
 import { syncInference } from "./plugin-providers"
 import { createReadStream } from "node:fs"
 import { stat } from "node:fs/promises"
@@ -4646,6 +4648,44 @@ async function api(
       isolated: minted.isolated,
     })
   }
+  if (
+    /^\/api\/desktop\/chrome-profiles(?:\/[0-9a-f-]{36}\/website)?$/.test(
+      url.pathname,
+    )
+  ) {
+    return chromeProfileRequest(
+      req,
+      url,
+      db,
+      hub,
+      user.id,
+      sha256(readCookie(req)),
+      rpInfoFor(req, url, db).origin,
+      async (id, wake) => {
+        if (scalingPilot || assignedPhase?.(user.id))
+          throw new HttpError(409, "Local desktop required", "update_required")
+        if (!wake && (await desktopPhase(user.id)) !== "running")
+          throw new HttpError(409, "Open the screen first", "desktop_sleeping")
+        const desktop = wake ? await ensure(user, db) : requireDesktop(user, db)
+        const base = await opencodeBase(user.id)
+        const res = await fetch(base + "/session/" + encodeURIComponent(id), {
+          headers: basic(desktop.opencodePassword),
+          signal: AbortSignal.timeout(10000),
+          redirect: "error",
+        })
+        const root = res.ok
+          ? ((await res.json().catch(() => null)) as {
+              id?: unknown
+              parentID?: unknown
+            } | null)
+          : null
+        if (!root || root.id !== id || root.parentID != null)
+          throw new HttpError(404, "Desktop chat unavailable", "thread_missing")
+        return id
+      },
+      () => readJson(req, 8192),
+    )
+  }
   if (url.pathname === "/api/desktop/screen" && req.method === "POST") {
     const body = await readJson(req)
     const desktop = await ensure(user, db)
@@ -8678,7 +8718,20 @@ async function desktopProxy(
       // The upstream only needs the regular screen token. Keep the
       // dashboard request binding on this side of the proxy.
       search = "?token=" + thread
-      onActivity = () => desktopViewerAllowed(user.id, thread, login, browser)
+      const epoch = url.searchParams.get("epoch")
+      if (
+        url.searchParams.getAll("epoch").length > 1 ||
+        url.searchParams.getAll("login").length > 1 ||
+        (epoch !== null &&
+          (req.headers.has("authorization") ||
+            req.headers.get("origin") !== rpInfoFor(req, url, db).origin))
+      )
+        return json({ error: "invalid_screen" }, 403)
+      onActivity = () =>
+        (epoch === null ||
+          db.dashboardSessionActive(user.id, browser, Date.now())) &&
+        chromeViewerAllowed(db, user.id, thread, epoch, login) &&
+        desktopViewerAllowed(user.id, thread, login, browser)
       if (!onActivity()) return json({ error: "login_in_progress" }, 403)
     }
     const wsBase = (await resolve()).replace(/^http/, "ws")

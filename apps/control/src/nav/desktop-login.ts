@@ -10,7 +10,6 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import {
-  boundCdpPort,
   evaluate,
   listPageTargets,
   openSocket,
@@ -25,12 +24,20 @@ import {
   taskLanding,
 } from "./desktop-login-sites"
 
+import { loginPort } from "./login-epoch"
 import { loginElements } from "./login-elements"
 
-type Marker = { id: string; port: number; target?: string; origin: string }
+type Marker = {
+  epoch?: string
+  id: string
+  port: number
+  target?: string
+  origin: string
+}
 type Runtime = {
   port: () => number
   recording: () => boolean
+  epoch?: string
   reviewed?: string
   gone?: (port: number) => boolean
 }
@@ -167,7 +174,12 @@ export async function desktopTab(
   if (action === "open") {
     const port = runtime.port()
     if (existsSync(hold) || existsSync(marker)) return "busy"
-    const lease: Marker = { id, port, origin: site.origin }
+    const lease: Marker = {
+      id,
+      port,
+      origin: site.origin,
+      epoch: runtime.epoch,
+    }
     saveClaim(hold, id)
     try {
       saveClaim(marker, JSON.stringify(lease))
@@ -223,15 +235,23 @@ export async function desktopTab(
   const lease: Marker = JSON.parse(read(marker))
   if (
     lease.id !== id ||
+    lease.epoch !== runtime.epoch ||
     read(hold) !== id ||
     lease.origin !== site.origin ||
-    lease.port !== runtime.port()
+    !Number.isSafeInteger(lease.port)
   )
     return "interrupted"
   const { target, port } = lease
   if (target && !/^[A-F0-9]{32}$/i.test(target)) throw Error()
+  // A dead browser cannot validate a live port ticket. Only after the
+  // exact marker and hold match may we clear it without touching CDP.
+  if (action === "cancel" && runtime.gone?.(port)) {
+    release()
+    return "cancelled"
+  }
+  if (port !== runtime.port()) return "interrupted"
   if (action === "cancel") {
-    if (target && !runtime.gone?.(port)) await closeTab(port, target)
+    if (target) await closeTab(port, target)
     release()
     return "cancelled"
   }
@@ -257,7 +277,8 @@ if (import.meta.main) {
       throw Error()
     console.log(
       await desktopTab(action, session, id, site, {
-        port: () => boundCdpPort(session, 0),
+        port: () => loginPort(session),
+        epoch: process.env.OPEN_BOT_LOGIN_EPOCH,
         reviewed: process.env.OPEN_BOT_LOGIN_REVIEW,
         gone: (port) =>
           Bun.spawnSync(

@@ -9,6 +9,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { evaluate, listPageTargets, openSocket, readActiveTabId } from "./cdp"
+import { loginTicketMatches } from "./login-epoch"
 import { desktopTab } from "./desktop-login"
 import {
   desktopSite,
@@ -66,6 +67,26 @@ test("desktop sign-in only selects the pinned service and returns to its own ori
       "https://www.facebook.com/checkpoint/",
     ),
   ).toBe("stillSigningIn")
+})
+
+test("desktop login rejects replaced profile, processes, displays and blocked tickets", () => {
+  const epoch = crypto.randomUUID()
+  const record = (pid: string) =>
+    pid + " (chrome ) app) S " + "0 ".repeat(18) + "456 1"
+  const ticket = epoch + " pending 123 456 2"
+  expect(loginTicketMatches(ticket, epoch, 9224, record)).toBe(true)
+  expect(loginTicketMatches(ticket, crypto.randomUUID(), 9224, record)).toBe(
+    false,
+  )
+  expect(loginTicketMatches(ticket, "", 9224, record)).toBe(false)
+  expect(loginTicketMatches(ticket, epoch, 9225, record)).toBe(false)
+  expect(
+    loginTicketMatches(ticket.replace("456", "457"), epoch, 9224, record),
+  ).toBe(false)
+  expect(loginTicketMatches("blocked", epoch, 9224, record)).toBe(false)
+  expect(loginTicketMatches("legacy ready 123 456 2", "", 9224, record)).toBe(
+    true,
+  )
 })
 
 test("recovery only removes a matching orphaned sign-in hold", async () => {
@@ -195,6 +216,12 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
             site,
             runtime,
           ),
+        ).toBe("interrupted")
+        expect(
+          await desktopTab("finish", session, id, site, {
+            ...runtime,
+            epoch: crypto.randomUUID(),
+          }),
         ).toBe("interrupted")
         const target = JSON.parse(readFileSync(file + ".login", "utf8")).target
         const login = async () => (await pages()).find((t) => t.id === target)
@@ -336,3 +363,39 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
   },
   60000,
 )
+
+test("only the matching login can clear a crashed browser's marker without a CDP ticket", async () => {
+  const home = mkdtempSync("/tmp/ob-dead-login-")
+  const before = process.env.HOME
+  const id = crypto.randomUUID()
+  const epoch = crypto.randomUUID()
+  const site = desktopSite("https://accounts.google.com")!
+  const path = join(home, ".open-bot/vnc/ses_dead")
+  mkdirSync(join(home, ".open-bot/vnc"), { recursive: true })
+  process.env.HOME = home
+  try {
+    writeFileSync(path + ".hold", id)
+    writeFileSync(
+      path + ".login",
+      JSON.stringify({ epoch, id, origin: site.origin, port: 9224 }),
+    )
+    const cancel = (expected: string) =>
+      desktopTab("cancel", "ses_dead", id, site, {
+        epoch: expected,
+        port() {
+          throw Error("dead PID")
+        },
+        recording: () => false,
+        gone: (p) => p === 9224,
+      })
+    expect(await cancel(crypto.randomUUID())).toBe("interrupted")
+    expect(existsSync(path + ".login")).toBe(true)
+    expect(await cancel(epoch)).toBe("cancelled")
+    expect(existsSync(path + ".hold")).toBe(false)
+    expect(existsSync(path + ".login")).toBe(false)
+  } finally {
+    if (before) process.env.HOME = before
+    else delete process.env.HOME
+    rmSync(home, { recursive: true, force: true })
+  }
+})

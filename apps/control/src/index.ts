@@ -1,3 +1,5 @@
+import { pauseRestoredProfiles } from "./chrome-binding"
+import { recoverChromeProfiles } from "./chrome-profiles"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { type AiConfigInput, defineAi } from "@open-bot/ai"
@@ -114,7 +116,7 @@ import { resolveWatchdogConfig, watchdogContainerPayload } from "./watchdog"
 import { onUpstreamEvent } from "./workspace-snapshots"
 
 const workers = workerSupervisor(dataDir)
-applyPendingRestore()
+const restoredControl = applyPendingRestore()
 
 const loaded = await import(pathToFileURL(aiConfigPath).href)
 if (!loaded.default) {
@@ -123,6 +125,11 @@ if (!loaded.default) {
 const ai = defineAi(loaded.default as AiConfigInput)
 
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
+if (restoredControl)
+  db.atomic(() => {
+    for (const owner of db.listUsers()) pauseRestoredProfiles(db, owner.id)
+    db.setSetting("desktop-login-holds-v1", "[]")
+  })
 // Eagerly migrate any legacy plaintext `app_settings.team_openai_oauth` into
 // ProtectedVault before serving HTTP requests or creating control DB backups.
 migrateLegacyTeamOpenAiOauth(db)
@@ -357,6 +364,7 @@ sites = await configuredSites(db)
 if (exiting) await exiting
 // Restore the viewer fences before accepting any desktop connections.
 recoverDesktopLogins(db, hub)
+recoverChromeProfiles(db)
 servers = bindHosts.flatMap((host) => {
   try {
     const server = createServer(db, ai, host, hub, { sites })
