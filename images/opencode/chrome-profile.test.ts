@@ -62,6 +62,56 @@ echo delivered`,
 
 // Opt in with TEST_CHROME_PROFILE_IMAGE=<reviewed local desktop image>.
 // Uses only synthetic storage and the same runtime flags as docker.ts.
+test.skipIf(!process.env.TEST_CHROME_PROFILE_IMAGE)(
+  "only launch defers ambiguous PIDs and only a stopped writer can wait for its lease",
+  async () => {
+    const result = Bun.spawn(
+      [
+        "docker",
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network",
+        "none",
+        "--entrypoint",
+        "python3",
+        "-v",
+        `${import.meta.dir}:/fixture:ro`,
+        process.env.TEST_CHROME_PROFILE_IMAGE ?? "",
+        "-B",
+        "-c",
+        `
+import sys, unittest
+from unittest.mock import patch
+sys.path.insert(0, "/fixture")
+import importlib
+profile = importlib.import_module("chrome-profile")
+case = unittest.TestCase()
+state = {"session": "ses_test", "key": "default"}
+with patch.object(profile, "browsers", return_value=[123, 456]):
+    case.assertIsNone(profile.browser(state, launching=True))
+    with case.assertRaisesRegex(SystemExit, "browser_unverified"):
+        profile.browser(state)
+with patch.object(profile.time, "sleep") as sleep:
+    with patch.object(profile.fcntl, "flock", side_effect=BlockingIOError):
+        with case.assertRaisesRegex(SystemExit, "profile_busy"):
+            profile.writer_lock()
+        sleep.assert_not_called()
+        with patch.object(profile.time, "monotonic", side_effect=[0, 2]):
+            with case.assertRaisesRegex(SystemExit, "profile_busy"):
+                profile.writer_lock(after_stop=True)
+    with patch.object(profile.fcntl, "flock", side_effect=[BlockingIOError, None]) as lock:
+        profile.writer_lock(after_stop=True)
+        case.assertEqual(lock.call_count, 2)
+        sleep.assert_called_once()
+`,
+      ],
+      { stderr: "inherit" },
+    )
+    expect(await result.exited).toBe(0)
+  },
+)
+
 for (const browser of ["chrome", "chromium"]) {
   test.skipIf(!process.env.TEST_CHROME_PROFILE_IMAGE)(
     `real ${browser} keeps profiles separate across switch, purge and release`,
