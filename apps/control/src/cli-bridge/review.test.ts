@@ -222,8 +222,26 @@ printf '%s\\n' "$REPLY"
     expect(
       await ask({ ...notes, verdict: "changes-requested" }, [], paged),
     ).toContain("changes-requested")
+    // #643: rewording or omitting an earlier blocker must not lose it, or
+    // discard a later finding. The reviewer must still explicitly reject.
+    const later = "high: labels: missing accessible name"
+    const rejected = await ask(
+      { ...notes, verdict: "changes-requested", blockers: [later] },
+      [],
+      paged,
+    )
+    const chunks = rejected
+      .split("\n")
+      .filter((line) => line.startsWith("data: {"))
+      .map((line) => JSON.parse(line.slice(6)).choices[0])
+    expect(chunks.at(-1).finish_reason).toBe("stop")
+    expect(JSON.parse(chunks[1].delta.content)).toEqual({
+      ...notes,
+      verdict: "changes-requested",
+      blockers: [later, blocker],
+    })
     const starts = readFileSync(join(home, "starts"), "utf8").trim().split("\n")
-    expect(starts).toHaveLength(invalid.length + 4)
+    expect(starts).toHaveLength(invalid.length + 5)
     for (const args of starts) {
       expect(args).toContain(
         "--safe-mode --restricted --tools  --strict-mcp-config",

@@ -6,6 +6,7 @@ import {
   REVIEW_BATCH_LIMIT,
   REVIEW_HISTORY_BYTES,
   ReviewReplayError,
+  retainBlockers,
   reviewPages,
 } from "./review-pages"
 
@@ -159,9 +160,20 @@ export async function reviewStep(
   const { replay, added, blockers } = await reviewPages(
     history,
     target,
-    (page) => ask(page, checkpointProtocol),
+    (page, retry) =>
+      ask(
+        page,
+        retry
+          ? `${checkpointProtocol} The previous checkpoint was invalid. Recheck this same page. Return one bare JSON object with exactly those four arrays of nonblank strings, at least one checked item and no verdict, reads, prose or fences.`
+          : checkpointProtocol,
+      ),
   )
-  const content = await ask(replay, protocol)
+  const content = await ask(
+    replay,
+    blockers.length
+      ? `${protocol} Earlier pages have confirmed blockers. Continue any needed reads. Your final verdict must be changes-requested. The bridge retains confirmed blockers verbatim, so report all new blockers too.`
+      : protocol,
+  )
   let reply: unknown
   try {
     reply = JSON.parse(content)
@@ -181,15 +193,20 @@ export async function reviewStep(
     }
   }
   if (blockers.length) {
-    const reported =
-      reply && typeof reply === "object" && "blockers" in reply
-        ? reply.blockers
-        : null
+    // A reviewer may summarize an earlier finding or report only new ones.
+    // Preserve the exact originals in the final stop, never infer a verdict.
     if (
-      !Array.isArray(reported) ||
-      !blockers.every((item) => reported.includes(item))
+      !reply ||
+      typeof reply !== "object" ||
+      !("verdict" in reply) ||
+      reply.verdict !== "changes-requested" ||
+      !("blockers" in reply) ||
+      !Array.isArray(reply.blockers)
     )
       throw new ReviewReplayError("review_checkpoint_failed")
+    const retained = retainBlockers(reply.blockers, blockers)
+    if (retained !== reply.blockers)
+      return { content: JSON.stringify({ ...reply, blockers: retained }) }
   }
   // Control verifies the original report and the OpenCode transcript.
   return { content }
