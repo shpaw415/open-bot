@@ -15,7 +15,14 @@ guard_current() {
     [ "$(cat "/home/agent/.open-bot/vnc/$session" 2>/dev/null)" = "computer::$((5900 + $5))" ]
 }
 case "$session" in *[!A-Za-z0-9_-]*|"") guard_refuse ;; esac
-[ ! -f "/home/agent/.open-bot/vnc/$session.login" ] || guard_refuse
+guard_free() {
+  if [ -f "/home/agent/.open-bot/vnc/$session.hold" ]; then
+    echo "The user holds this screen. Stop input." >&2
+    exit 1
+  fi
+  [ ! -f "/home/agent/.open-bot/vnc/$session.login" ] || guard_refuse
+}
+guard_free
 guard_path=/run/open-bot/screens/.commands/$session
 guard_ticket=$(cat "$guard_path.ticket" 2>/dev/null || true)
 if [ -n "${OB_COMMAND_TICKET:-}" ]; then
@@ -32,5 +39,6 @@ exec 7<"$guard_path.lock"
 flock -s -w 3 7 || guard_refuse
 [ "$(cat "$guard_path.ticket")" = "$guard_ticket" ] || guard_refuse
 guard_current $guard_ticket || guard_refuse
+guard_free
 export OB_COMMAND_TICKET="$session $guard_ticket"
 touch "/run/open-bot/screens/$session/last-active" 2>/dev/null || true

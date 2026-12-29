@@ -57,7 +57,7 @@ async function fixture(body: string, args = ["ses_fixture"]) {
 
 test("screen recovery makes one authoritative POST and polls GET until ready", async () => {
   const result = await fixture(`printf '%s\\n' "$*" >> "$HOME/calls"
-if [ ! -f "$HOME/posted" ]; then touch "$HOME/posted"; printf '{"state":"allocating"}'; else printf '{"state":"ready"}'; fi`)
+if [ ! -f "$HOME/posted" ]; then touch "$HOME/posted"; printf '{"state":"allocating"}'; else printf '{"state":"ready","sessionId":"ses_fixture"}'; fi`)
   expect(result.code).toBe(0)
   expect(result.calls.match(/-X POST/g)).toHaveLength(1)
   expect(result.calls.match(/-X GET/g)).toHaveLength(1)
@@ -88,7 +88,7 @@ test("a transport timeout on the first call keeps polling and succeeds when the 
   // desktop (curl 28), then GET polls see allocating, then ready.
   const result = await fixture(`printf '%s\\n' "$*" >> "$HOME/calls"
 n=$(cat "$HOME/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$HOME/n"
-case "$n" in 1) exit 28 ;; 2) printf '{"state":"allocating"}' ;; *) printf '{"state":"ready"}' ;; esac`)
+case "$n" in 1) exit 28 ;; 2) printf '{"state":"allocating"}' ;; *) printf '{"state":"ready","sessionId":"ses_fixture"}' ;; esac`)
   expect(result.code).toBe(0)
   expect(result.stdout).toBe("")
   expect(result.stderr).toBe("")
@@ -99,7 +99,7 @@ case "$n" in 1) exit 28 ;; 2) printf '{"state":"allocating"}' ;; *) printf '{"st
 test("the first call is one bounded long-poll and the screen stays waitable, not failed", async () => {
   const result = await fixture(`printf '%s\\n' "$*" >> "$HOME/calls"
 if [ "$1" = "-sS" ] && printf '%s' "$*" | grep -q -- '-X POST'; then printf '%s' "$*" > "$HOME/post-args"; fi
-printf '{"state":"ready"}'`)
+printf '{"state":"ready","sessionId":"ses_fixture"}'`)
   expect(result.code).toBe(0)
   expect(result.calls).toContain('"waitSeconds":60')
   expect(result.calls).toMatch(/--max-time 70/)
@@ -113,4 +113,21 @@ test("a held screen is a definite refusal, never polled", async () => {
   expect(held.stderr).toContain("The user holds this screen.")
   expect(held.calls.match(/-X POST/g)).toHaveLength(1)
   expect(held.calls.match(/-X GET/g)).toBeNull()
+})
+
+test("ready requires the exact root and an absent or explicitly free hold", async () => {
+  for (const receipt of [
+    {},
+    { sessionId: false },
+    { sessionId: "other" },
+    ...["unverified", true, null, 0].map((held) => ({
+      sessionId: "ses_fixture",
+      held,
+    })),
+  ]) {
+    const response = JSON.stringify({ state: "ready", ...receipt })
+    const result = await fixture("printf '%s' '" + response + "'")
+    expect(result.code, response).toBe(1)
+    expect(result.stderr).toContain("unverified")
+  }
 })

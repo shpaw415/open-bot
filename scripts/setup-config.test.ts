@@ -42,6 +42,8 @@ const fullAnswers = {
   pluginRuntimes: "",
   signInSites: "",
   desktopMode: true,
+  lazyScreens: true,
+  blood: true,
   workers: true,
   durableObjects: true,
   webSockets: true,
@@ -163,6 +165,8 @@ describe("setup config", () => {
     expect(fresh.publishHost).toBe("127.0.0.1")
     expect(fresh.publishPort).toBe(8787)
     expect(fresh.desktopMode).toBe(false)
+    expect(fresh.lazyScreens).toBe(false)
+    expect(fresh.blood).toBe(false)
     expect(fresh.workers).toBe(false)
     expect(fresh.durableObjects).toBe(false)
     expect(fresh.webSockets).toBe(false)
@@ -457,6 +461,8 @@ describe("setup config", () => {
       "OPEN_BOT_PRIVATE_LOGIN_SITES=reviewed-version",
       "OPEN_BOT_MODEL_REFRESH=0",
       "OPEN_BOT_MODEL_AUTO=0",
+      "OPEN_BOT_CHROME_PROFILES=pilot-owner",
+      `OPEN_BOT_BLOOD_IMAGE=sha256:${"b".repeat(64)}`,
       `OPEN_BOT_WORKER_IMAGE=sha256:${"a".repeat(64)}`,
       `OPEN_BOT_SERVICE_WORKERS=accounting@3.0.0/quote.ts=${"b".repeat(64)},accounting@3.0.0/tax.ts=${"c".repeat(64)}`,
     )
@@ -465,6 +471,8 @@ describe("setup config", () => {
     for (const entry of registries) expect(env.split("\n")).toContain(entry)
     for (const slot of slots) expect(env).toMatch(new RegExp(`^${slot}=`, "m"))
     for (const slot of [
+      "OPEN_BOT_LAZY_SCREENS",
+      "OPEN_BOT_BLOOD",
       "OPEN_BOT_WORKERS",
       "OPEN_BOT_HOSTING",
       "OPEN_BOT_DURABLE_OBJECTS",

@@ -3,6 +3,8 @@ name: preview
 description: Serve a quick one-off page or mock from this desktop and embed it in the thread (not for OpenBot plugins — use plugin-creator for those). Hot-reloads between edits.
 ---
 
+If offline Blood is advertised, iterate on self-contained HTML with ob-blood as described in the desktop skill. Always perform the Chrome frame checks below for delivery.
+
 # Preview
 
 For a persistent website or API that stays available while the desktop sleeps, open [worker](../worker/SKILL.md).

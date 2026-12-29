@@ -1,3 +1,4 @@
+import { bloodAvailability } from "./blood"
 import {
   assertLocal,
   dormant,
@@ -233,6 +234,33 @@ export function screenProvisionLine(userId: string, sessionId: string): string {
   return `${prefix} ${detail} Inspect with ob-thread screen ${sessionId}; request authoritative recovery with ob-thread screen ${sessionId} --ensure. Do not guess a display, port, or another thread's screen.`
 }
 
+// Probe the running image, including the persistent CLI volume. Never cache
+// across sleep/replacement or start a container to discover a capability.
+export async function browserModes(userId: string) {
+  const lazy = process.env.OPEN_BOT_LAZY_SCREENS === "1"
+  const blood = bloodAvailability()
+  let compatible = false
+  if (lazy || blood === "ready") {
+    try {
+      const result = await opencodeExec(userId, ["/opt/open-bot/browser-v1"], 2000)
+      compatible = result.code === 0 && result.stdout.trim() === "v1"
+    } catch { /* Old, stopped or busy desktop. Keep eager behavior. */ }
+  }
+  return {
+    screens: !lazy ? "eager" : compatible ? "lazy" : "incompatible",
+    blood: blood === "ready" && !compatible ? "incompatible" : blood,
+  }
+}
+
+export function lazyScreenLine(sessionId: string, hold: "held" | "free" | "unverified") {
+  return [
+    vncSystemLine(sessionId),
+    "The screen starts on first use. Never assume it is ready. Exit 3 means wait and retry the same request. Do not replay uncertain input.",
+    hold === "held" ? holdSystemLine() : hold === "unverified" ?
+      "Hold status unknown. Verify release before any input." : "",
+  ].filter(Boolean).join(" ")
+}
+
 export async function provisionScreenPrompt(
   db: Db,
   userId: string,
@@ -240,7 +268,25 @@ export async function provisionScreenPrompt(
   budgetMs = 4000,
   runtime = screenRuntime,
   hub?: EventHub,
+  options: {
+    cron?: boolean
+    modes?: typeof browserModes
+    checkHold?: typeof screenHeldBounded
+  } = {},
 ): Promise<string> {
+  const { modes = browserModes, checkHold = screenHeldBounded, cron } = options
+  const choice = await modes(userId)
+  const hint = choice.blood === "ready"
+    ? ` For plain reads use authorized HTTP first. For self-contained HTML drafts and extraction pipe HTML to ob-blood --session ${sessionId} screenshot|text|links|markdown. No secrets or network. Use Chrome for live sites, interaction and final frame QA. Follow the desktop skill for fallback.`
+    : ""
+  if (choice.screens === "lazy") {
+    const hold = await checkHold(userId, sessionId)
+    return screenPromptContext(db, userId, sessionId, lazyScreenLine(sessionId, hold) + hint)
+  }
+  if (cron) {
+    const screen = await ensureThreadScreen(db, userId, sessionId, runtime, hub)
+    return screenPromptContext(db, userId, sessionId, screen.system + hint)
+  }
   // A fresh prompt cancels any superseded wait before re-evaluating capacity.
   cancelScreenWait(userId, sessionId)
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -265,7 +311,7 @@ export async function provisionScreenPrompt(
       db,
       userId,
       sessionId,
-      screen?.system ?? screenProvisionLine(userId, sessionId),
+      (screen?.system ?? screenProvisionLine(userId, sessionId)) + hint,
     )
   } finally {
     clearTimeout(timer)
@@ -311,17 +357,17 @@ export function holdSystemLine() {
   return "The user holds this screen. Do not click, type, or run ob-chrome, ob-nav, ob-page, or ob-vnc. During sign-in, wait for Open-Bot to resume the task automatically. Otherwise wait until the user says they are done on the screen."
 }
 
-export function vncSystemLine(sessionId: string, port: number) {
+export function vncSystemLine(sessionId: string, port?: number) {
   return [
     `This thread's screen id (also your session id, for ob-thread --from) is ${sessionId}.`,
     `Drive it only with ob-chrome, ob-page, ob-nav, ob-vnc, or ob-record --session ${sessionId}.`,
     "Do not call vncdo. Do not run xclip or xsel. Paste with ob-vnc paste. Do not pass a host or port.",
     "Do not use 5900, computer:5900, computer::5900, or $OPEN_BOT_VNC.",
-    `A single colon is a display number. The vncdo address is ${vncHost(port)}, and ob-vnc already uses it.`,
+    port ? `A single colon is a display number. The vncdo address is ${vncHost(port)}, and ob-vnc already uses it.` : "Use only the managed session commands.",
     `Go to a page with ob-chrome --session ${sessionId} navigate URL — it prints verified arrival with the observed url, title, heading and text, or an explicit loading/dialog/failed/unknown receipt. Follow navigation.nextAction; preserve the current tab/draft and do not replay an uncertain action. A fresh tab is automatic only when no page target remains; tab new explicitly opens another. Manage tabs with ob-chrome --session ${sessionId} tab list | tab new [URL] | tab switch N | tab close [N] (bare tab lists; the flat tabs/newtab/switch/closetab verbs still work; tab close refuses the last tab until you add --last). A native dialog (beforeunload, confirm, prompt) is answered only by you: ob-chrome --session ${sessionId} dialog stay|leave [--text TEXT] — exit 0 means the dialog is confirmed closed, any other code means read its receipt. Check where you are with ob-chrome --session ${sessionId} url.`,
     `Read and act on the page with ob-page --session ${sessionId} (read, scroll, click, type). Reserve ob-nav --session ${sessionId} --goal for a real multi-step page goal; never for a single quote or heading (navigate already returns those), and it costs a decision-model run per step.`,
     `When a page misbehaves, debug with ob-chrome --session ${sessionId}: console (recent console messages and errors), network (request log; network N --body adds one response body), metrics (heap, DOM nodes, layout counts), dom (read the page HTML, --selector for matches), eval "JS" (run JavaScript in the page to inspect or change the DOM), and cache clear --reload to bust the cache while developing. For design/responsive work, ob-chrome --session ${sessionId} viewport mobile [PRESET] | WxH [--dpr N] [--landscape] puts the page in a phone viewport (device emulation with touch + mobile user agent; viewport list names the presets, viewport rotate flips it, bare viewport reports the live size) until viewport off.`,
-    `Capture with ob-vnc --session ${sessionId} capture ${capturePath(port)}. Add 2 when text is hard to read. That restores the screen. Clicks stay in live-screen pixels. Record the screen to video for debugging with ob-record --session ${sessionId} start [--fps N] [--duration SEC] [--output FILE], then ob-record --session ${sessionId} stop (status/list inspect recordings; files land in ~/.open-bot/recordings/${sessionId}/, 15fps and a 600s auto-stop by default).`,
+    `Capture with ob-vnc --session ${sessionId} capture ${port ? capturePath(port) : "/tmp/open-bot-" + sessionId + ".png"}. Add 2 when text is hard to read. That restores the screen. Clicks stay in live-screen pixels. Record the screen to video for debugging with ob-record --session ${sessionId} start [--fps N] [--duration SEC] [--output FILE], then ob-record --session ${sessionId} stop (status/list inspect recordings; files land in ~/.open-bot/recordings/${sessionId}/, 15fps and a 600s auto-stop by default).`,
     "A relaunch opens a blank page: Chromium was restarted — navigate back with ob-chrome. Do not call the screen dark.",
     `Native apps: install with sudo apt-get and launch with ob-app --session ${sessionId}; a standalone Chrome window is ob-app launch chrome.`,
     "ob-vnc pixels are the last resort.",
@@ -883,9 +929,18 @@ export async function screenHeldBounded(
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
-      screenHeld(userId, sessionId).then((held) =>
-        held ? ("held" as const) : ("free" as const),
-      ),
+      (async (): Promise<"held" | "free" | "unverified"> => {
+        try {
+          const result = await opencodeExec(userId, [
+            "sh", "-c", 'if [ -f "$1.hold" ] || [ -f "$1.login" ]; then echo held; else echo free; fi',
+            "hold", holdFile(sessionId).slice(0, -5),
+          ], budgetMs)
+          const status = result.stdout.trim()
+          if (result.code === 0 && (status === "free" || status === "held"))
+            return status
+        } catch { /* A failed exec conveys no authority to drive. */ }
+        return "unverified" as const
+      })(),
       new Promise<"unverified">((resolve) => {
         timer = setTimeout(() => resolve("unverified"), budgetMs)
       }),

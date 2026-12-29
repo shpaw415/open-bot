@@ -3,6 +3,8 @@ name: research
 description: Research products, prices, or facts across the web when plain search or a fetch fails. Load before multi-source research, price checks, or when a fetch returns 403, 429, 404, a captcha, or a transport error.
 ---
 
+Use authorized HTTP first. If advertised, ob-blood can extract text or links from self-contained public HTML on stdin. It cannot fetch a URL. Follow the desktop skill for limits and fallback.
+
 # Web research
 
 Use the source ladder for public pages only. A failed fetch is never evidence of an incorrect password.

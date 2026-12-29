@@ -1,3 +1,4 @@
+import { bloodJob, bloodMetrics } from "./blood"
 import { chromeProfileRequest } from "./chrome-profile-api"
 import { viewerAllowed as chromeViewerAllowed } from "./chrome-binding"
 import { syncInference } from "./plugin-providers"
@@ -322,6 +323,9 @@ import {
   touchSandbox,
 } from "./sandbox"
 import {
+  browserModes,
+  parseScreenList,
+  vncViewPath,
   ensureThreadScreen,
   resolveRootSession,
   screenHeld,
@@ -3314,6 +3318,31 @@ async function api(
       )
     }
   }
+  // Agent-only. Never fall through to the cookie-authenticated dashboard.
+  if (url.pathname === "/api/blood" && req.method === "POST") {
+    const agent = userFromLlmToken(req, db)
+    if (!agent || agent.mustChangePassword) return json({ error: "unauthorized" }, 401)
+    holdOpen?.()
+    const body = await readJson(req, 160_000)
+    if (!body || typeof body.sessionId !== "string") return json({error:"invalid_request"},400)
+    const sid = body.sessionId
+    const authorized = async () => {
+      const current = userFromLlmToken(req, db)
+      if (!current || current.id !== agent.id || current.mustChangePassword ||
+          db.sandboxBySession(sid) || (await desktopPhase(agent.id)) !== "running") return false
+      const desktop = db.desktop(agent.id)
+      if (!desktop) return false
+      const base = await opencodeBase(agent.id)
+      const root = await resolveRootSession(base, basic(desktop.opencodePassword), sid)
+      if (root !== sid || desktopLoginHeld(agent.id, root) ||
+          db.placement.active().some(p => p.owner === agent.id && p.kind === "desktop") ||
+          await screenHeldBounded(agent.id, root) !== "free") return false
+      const latest = userFromLlmToken(req, db)
+      return latest?.id === agent.id && !latest.mustChangePassword && !db.sandboxBySession(sid)
+    }
+    const reply = await bloodJob(agent.id, body, req.signal, () => authorized().catch(() => false))
+    return Response.json(reply, { headers: { "cache-control": "no-store" } })
+  }
   const isBackupPath =
     url.pathname.startsWith("/api/backup") ||
     url.pathname.startsWith("/api/reset-requests") ||
@@ -4686,8 +4715,26 @@ async function api(
       () => readJson(req, 8192),
     )
   }
+  if (url.pathname === "/api/desktop/browser-modes" && req.method === "GET") {
+    return json({ ...await browserModes(user.id), ...(user.role === "admin" ? { jobs: bloodMetrics() } : {}) })
+  }
   if (url.pathname === "/api/desktop/screen" && req.method === "POST") {
     const body = await readJson(req)
+    // Historical handoff cards and view-only refreshes may attach, never provision.
+    if (body.observe === true) {
+      const desktop = db.desktop(user.id)
+      if (!desktop || (await desktopPhase(user.id)) !== "running")
+        return json({ sessionId: "", path: "", held: false })
+      const root = await resolveRootSession(await opencodeBase(user.id),
+        basic(desktop.opencodePassword), String(body.sessionId ?? ""))
+      const epoch = db.chrome.binding(user.id, root)?.epoch ?? null
+      const listing = await opencodeExec(user.id, ["/opt/open-bot/screen-list.sh"], 3000)
+      const rows = listing.code === 0 ? parseScreenList(listing.stdout) : []
+      const live = rows.find(row => row.sessionId === root)
+      if (!live || !chromeViewerAllowed(db, user.id, root, epoch, null) || rows.some(row => row !== live && row.display === live.display))
+        return json({ sessionId: "", path: "", held: false })
+      return json({ sessionId: root, path: vncViewPath(root) + (epoch ? "&epoch=" + epoch : ""), held: !!live.held })
+    }
     const desktop = await ensure(user, db)
     const base = await opencodeBase(user.id)
     const root = await resolveRootSession(

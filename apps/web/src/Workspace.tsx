@@ -6969,7 +6969,7 @@ export function Workspace({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: desktopKey reloads the screen
   useEffect(() => {
-    if (touch || tab !== "desktop" || !running || !sessionId) return
+    if (!paneNav.active || touch || tab !== "desktop" || !running || !sessionId) return
     let cancelled = false
     const load = async (quiet: boolean) => {
       if (!quiet) setScreenError("")
@@ -6978,11 +6978,11 @@ export function Workspace({
           "/api/desktop/screen",
           {
             method: "POST",
-            body: JSON.stringify({ sessionId }),
+            body: JSON.stringify({ sessionId, observe: quiet }),
           },
         )
         if (cancelled) return
-        setScreen({ ...next, requested: sessionId })
+        if (!quiet || next.path) setScreen({ ...next, requested: sessionId })
         setScreenError("")
       } catch (caught) {
         if (cancelled || quiet) return
@@ -7000,7 +7000,7 @@ export function Workspace({
       cancelled = true
       clearInterval(timer)
     }
-  }, [tab, running, sessionId, desktopKey, touch])
+  }, [tab, running, sessionId, desktopKey, touch, paneNav.active])
 
   const needsScreen =
     held || (lastHandoff >= 0 && lastHandoffOutcome === "none")
@@ -7169,6 +7169,7 @@ export function Workspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: desktopKey is the manual screen reload
   useEffect(() => {
     if (
+      !paneNav.active ||
       tab === "desktop" ||
       !running ||
       !sessionId ||
@@ -7183,7 +7184,7 @@ export function Workspace({
           "/api/desktop/screen",
           {
             method: "POST",
-            body: JSON.stringify({ sessionId }),
+            body: JSON.stringify({ sessionId, observe: screenMode === "closed" }),
           },
         )
         if (cancelled) return
@@ -7203,7 +7204,7 @@ export function Workspace({
     return () => {
       cancelled = true
     }
-  }, [tab, running, sessionId, needsScreen, screenMode, desktopKey, touch])
+  }, [tab, running, sessionId, needsScreen, screenMode, desktopKey, touch, paneNav.active])
 
   useEffect(() => {
     setHeld(false)
@@ -7220,7 +7221,7 @@ export function Workspace({
           "/api/desktop/screen",
           {
             method: "POST",
-            body: JSON.stringify({ sessionId }),
+            body: JSON.stringify({ sessionId, observe: true }),
           },
         )
         if (!cancelled) setScreen(next)

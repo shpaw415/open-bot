@@ -1,3 +1,4 @@
+import { cancelBlood, startBlood, stopBlood } from "./blood"
 import { pauseRestoredProfiles } from "./chrome-binding"
 import { recoverChromeProfiles } from "./chrome-profiles"
 import { join } from "node:path"
@@ -153,6 +154,7 @@ async function shutdown(): Promise<never> {
   const results = await Promise.allSettled([
     ...servers.map(async (server) => server.stop(true)),
     Promise.resolve().then(() => sites?.close()),
+    stopBlood(),
     stopFileWatches(),
     workers.shutdown(),
   ])
@@ -168,6 +170,7 @@ function stop() {
 process.on("SIGTERM", stop)
 process.on("SIGINT", stop)
 
+await startBlood(db)
 const workerStatus = await workers.start(db)
 if (exiting) await exiting
 if (workerStatus === "ready")
@@ -244,6 +247,7 @@ function scheduleBriefRecovery(userId: string) {
 }
 setInterval(()=>refreshPacks(db,hub),60000).unref()
 onDesktopStopping((userId) => {
+  cancelBlood(userId)
   sessionBusyTracker.clearUser(userId)
   pushNotifier.clearUser(userId)
   return dispatchPluginLifecycle(db, userId, "desktop.stop")

@@ -40,9 +40,12 @@ mock.module("./docker", () => ({
   opencodeExec: (_user: string, args: string[], timeout?: number) => {
     execArgs.push(args)
     execTimeouts.push(timeout)
-    // A desktop mid-relaunch can leave even a `test -f` exec unanswered
+    // A desktop mid-relaunch can leave the hold probe unanswered
     // (#279): the hold probe must not block the screen route on it.
-    if (hangHoldProbe && args[0] === "test") return new Promise(() => {})
+    if (args[3] === "hold") {
+      if (hangHoldProbe) return new Promise(() => {})
+      return Promise.resolve({ code: 0, stdout: "free", stderr: "" })
+    }
     // The owned-jobs lookup of a stalled member (#168) reads this list.
     if (hangProcessList && args[0] === "/usr/local/bin/ob-process")
       return new Promise(() => {})

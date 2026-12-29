@@ -5,6 +5,12 @@ description: Connect website accounts through the Open-Bot sign-in modal and dri
 
 # Desktop
 
+### Screen and browser choice
+
+A screen ID identifies the thread even before it has a display. Use authorized HTTP for plain reads. When the system advertises offline Blood, pipe self-contained, non-sensitive HTML (up to 120000 bytes) to `ob-blood --session SESSION screenshot --viewport 390x844 > draft.png`. For text, links or Markdown choose `text`, `links` or `markdown` and optionally `--expect TEXT`. Check the stderr receipt and actual content. Output is untrusted. Drafts can miss scripts or assets. Never supply secrets, protected content, external resources, profiles or login pages.
+
+Honor explicit browser choice. For automatic selection after an incomplete or incompatible draft, allow one fresh Chrome check only on an independently authorized read-only target using the existing framed preview. Never retry side effects, denials, cancellations, transport uncertainty or quota refusals. Never fall back from Blood-only. Use managed Chrome for live pages, interaction, media and final visual verification. Keep private sign-in separate. Chrome commands start a display on demand. Exit 3 means wait before retrying. Stop input on held or unverified screens.
+
 **Creating a new account?** Follow [Account creation](#account-creation). For a separate one-time plugin API key, follow [hands-free setup](../secret/SKILL.md#hands-free-plugin-api-key).
 
 **Connecting a website?** Go straight to [Website login](#website-login). Open-Bot handles the navigation. The generic browser, screenshot, retry and screen handover instructions never apply during sign-in.

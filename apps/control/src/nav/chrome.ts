@@ -2114,7 +2114,7 @@ export function verbFrom(argv: string[]): {
 
 // One failure is often just a dead screen or browser; healing and retrying
 // once inside the same call saves the agent a whole step. Healthy calls pay
-// no heal cost at all — the wrappers no longer run it up front.
+// only a local ownership check in the wrapper.
 const UNREACHABLE =
   /unable to connect|not reachable|econnrefused|fetch failed|no page on this screen|screen binding|cdp connection (timed out|failed)/i
 
@@ -2131,6 +2131,7 @@ function heal(session: string | undefined) {
 export async function withHeal<T>(
   session: string | undefined,
   run: () => Promise<T>,
+  allowHeal = true,
 ): Promise<T> {
   // The shell check can predate a handover, especially after a slow heal.
   const checkScreen = () => {
@@ -2145,7 +2146,7 @@ export async function withHeal<T>(
     const message = error instanceof Error ? error.message : String(error)
     // The shell owns a shared execution lock. A repair needs it exclusively.
     // Let the next call revalidate before dispatch instead of replaying.
-    if (process.env.OB_COMMAND_TICKET || !UNREACHABLE.test(message)) throw error
+    if (!allowHeal || process.env.OB_COMMAND_TICKET || !UNREACHABLE.test(message)) throw error
     heal(session)
     checkScreen()
     result = await run()
@@ -2164,11 +2165,16 @@ async function main() {
   // The verb itself arrives as the first positional; every verb that reads
   // positionals wants the rest.
   const args = positional[0] === verb ? positional.slice(1) : positional
-  const onScreen = <T>(run: () => Promise<T>) =>
-    withHeal(session, () => {
+  const existingOnly = verb === "tabs" || verb === "closetab" ||
+    (verb === "viewport" && (!argv[1] || argv[1] === "status" || argv[1] === "off"))
+  const onScreen = <T>(run: () => Promise<T>) => {
+    const bound = () => {
       port = boundCdpPort(session, port)
       return run()
-    })
+    }
+    // Inspection and cleanup must not recreate a screen between checks.
+    return withHeal(session, bound, !existingOnly)
+  }
   let state: PageState | TabLine | Record<string, unknown>
   // Nonzero exits that are typed receipts rather than thrown errors.
   let receiptExit = 0
@@ -2245,7 +2251,9 @@ async function main() {
       return requestMedia(eventsDir(session), target.id, epoch, scheme)
     })
   } else if (verb === "viewport")
-    state = await onScreen(() => viewportCmd(port, session, argv.slice(1)))
+    state = argv.length === 2 && argv[1] === "list"
+      ? await viewportCmd(port, session, ["list"])
+      : await onScreen(() => viewportCmd(port, session, argv.slice(1)))
   else throw new Error(USAGE)
   // eval --raw: the JSON value alone on the line, no {url, value} envelope.
   if (typeof state === "object" && state !== null && "__raw" in state) {

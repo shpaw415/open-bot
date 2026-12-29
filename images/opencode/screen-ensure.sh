@@ -65,7 +65,12 @@ while :; do
   fi
   state=$(printf '%s' "$result" | jq -r '.state // empty' 2>/dev/null) || state=""
   case "$state" in
-    ready) exit 0 ;;
+    ready)
+      if ! printf '%s' "$result" | jq -e --arg id "$session" '.sessionId == $id and (has("held") == false or .held == false)' >/dev/null; then
+        echo "screen root or hold status unverified" >&2
+        exit 1
+      fi
+      exit 0 ;;
     allocating) ;;
     *)
       detail=$(printf '%s' "$result" | jq -r '.message // .error // .code // "screen state unavailable"' 2>/dev/null) || detail="screen state unavailable"
