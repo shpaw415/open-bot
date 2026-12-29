@@ -145,10 +145,12 @@ def started(pid):
     return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
 
 
-def browser(state):
+def browser(state, *, launching=False):
     path = profile_path(state["session"], state["key"])
     matches = browsers(path)
-    if not matches:
+    # A fork can still carry the browser command line before exec. Only the
+    # bounded launch probe can defer this check. Never pick one of several PIDs.
+    if not matches or (launching and len(matches) > 1):
         return None
     require(len(matches) == 1)
     pid = matches[0]
@@ -379,7 +381,7 @@ def main(op, session, *args):
                     ["/opt/open-bot/sync-chromium.sh", "push", session], check=True
                 )
         if key != "default" and old and old["key"] == key:
-            writer_lock()
+            writer_lock(after_stop=True)
         require(not browsers(profile_path(session, key), children=True), "profile_busy")
         require(cdp(display) is None)
         reset_artifacts(session, display)
@@ -415,7 +417,7 @@ def main(op, session, *args):
         return "absent"
     if op == "finish":
         for _ in range(100):
-            found = browser(old)
+            found = browser(old, launching=True)
             address = identity(old) if found else None
             if address:
                 old["pid"], old["start"] = found
@@ -447,28 +449,34 @@ def main(op, session, *args):
     sys.exit("stale_binding")
 
 
-def writer_lock():
-    # File descriptor 5 is held through runuser exit, even though Chrome
-    # closes inherited file descriptors during sandbox initialization.
+def writer_lock(*, after_stop=False):
+    # runuser holds the writer lease until it reaps Chrome. Only wait after
+    # stop() proved this same profile's browser and its children have exited.
+    deadline = time.monotonic() + (1 if after_stop else 0)
+    while True:
+        try:
+            fcntl.flock(5, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                sys.exit("profile_busy")
+            time.sleep(0.05)
+
+
+if __name__ == "__main__":
     try:
-        fcntl.flock(5, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        sys.exit("profile_busy")
-
-
-try:
-    print(main(*sys.argv[1:]))
-except (
-    OSError,
-    ValueError,
-    TypeError,
-    KeyError,
-    IndexError,
-    subprocess.SubprocessError,
-    http.client.HTTPException,
-):
-    sys.exit(
-        "profile_unavailable"
-        if sys.argv[1:2] in (["check"], ["create"], ["delete"])
-        else "browser_unverified"
-    )
+        print(main(*sys.argv[1:]))
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        subprocess.SubprocessError,
+        http.client.HTTPException,
+    ):
+        sys.exit(
+            "profile_unavailable"
+            if sys.argv[1:2] in (["check"], ["create"], ["delete"])
+            else "browser_unverified"
+        )
