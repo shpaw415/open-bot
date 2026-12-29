@@ -61,6 +61,57 @@ describe("plugin-creator seed skill", () => {
     expect(cleanup).toContain("ob-plugin council check DIR")
   })
 
+  test("creators check Open-bot AI for task fit before proposing a third party", () => {
+    expect(index).toMatch(/ai-connectors\.md.*Open-bot AI first.*third-party model/)
+    const guide = readFileSync(join(skillDir, "ai-connectors.md"), "utf8")
+    expect(guide).toContain("ob-thread models")
+    expect(guide).toContain("Only if none fits or the provider is unavailable")
+    expect(guide).toContain("Manage access")
+    expect(guide).toContain("Never retry on a different model")
+  })
+
+  test("the AI example prefers compatible grants and only calls the saved model", async () => {
+    const guide = readFileSync(join(skillDir, "ai-connectors.md"), "utf8")
+    const example = guide.match(/```ts\r?\n([\s\S]*?)\r?\n```/)?.[1]
+    if (!example) throw Error("Missing AI owner route example")
+    const route = new Function("ctx", `return (async () => {\n${example}\n})()`)
+    const calls: string[] = []
+    const run = (models: object[] | Error, model = "", failChat = false): Promise<Response> => route({
+      config: { read: () => ({ settings: { model } }) },
+      ai: {
+        models: async () => {
+          if (models instanceof Error) throw models
+          return models
+        },
+        chat: async (input: { model: string }) => {
+          calls.push(input.model)
+          if (failChat) throw Error("Provider unavailable")
+          return { choices: [{ message: { content: "summary" } }] }
+        },
+      },
+    })
+    const other = { id: "vendor/team/model", kind: "chat", execution: "inference" }
+    const managed = { ...other, id: "open-bot-ai/obai-example" }
+    const grants = [other, managed]
+    expect(await (await run(grants)).json()).toEqual({ choices: [managed.id] })
+    const fallback = [
+      other,
+      { ...managed, execution: "desktop" },
+      { ...managed, kind: "embedding" },
+    ]
+    expect(await (await run(fallback)).json()).toEqual({ choices: [other.id] })
+    expect(await (await run([])).json()).toEqual({ choices: [] })
+    const denied = await run(Error("No active grant"))
+    expect(denied.ok).toBe(false)
+    expect((await denied.json()).error).toContain("Manage access")
+    expect((await run([other], managed.id)).status).toBe(403)
+    expect(calls).toEqual([])
+    await run(grants, managed.id)
+    await run(grants, other.id)
+    expect((await run(grants, managed.id, true)).ok).toBe(false)
+    expect(calls).toEqual([managed.id, other.id, managed.id])
+  })
+
   test("agents find media capture from the app and testing guides", () => {
     for (const file of ["pages-theme.md", "testing.md"]) {
       expect(readFileSync(join(skillDir, file), "utf8")).toContain("media-capture.md")

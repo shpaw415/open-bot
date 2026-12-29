@@ -27,7 +27,7 @@ The plugin you ship is paid for on every future use. Design for that:
 - **Loops live in scripts, not in agent steps.** If using the plugin means repeating the same move — paging an API to the end, scraping N pages, click-next-until-done navigation, extracting a table row by row, polling until ready — that loop runs *inside* one tool or script call that returns the finished result. The agent issues one call and reads one JSON line. A skill body that instructs the agent to repeat a step per item is a design bug: each repetition costs a model step and can hit the turn's step cap mid-job. Browser loops belong in the tool (it drives `ob-chrome`/`ob-page`/CDP primitives in one invocation); keep cron scripts to HTTP/API/CLI/file work — a cron script is plain bash in `~/workspace` with no thread screen of its own.
 - **`opencode.agentsMd` is paid on every prompt** of every thread while installed. Use it only for one or two durable rules (max 4000 chars — stay far under), never procedures.
 - **Mention `hint` fields and persona instructions** are prompt text too: one line each, telling the agent how to use the entry — not documentation.
-- **Let built-in CLIs do work instead of prompts:** `ob-system1` for quick picks/vision/scoring, `ob-api-key <slug>` for a connected provider key (never print it), `ob-media`, `ob-report`. A plugin wrapping these is smaller than one re-implementing them.
+- **Reuse built-in CLIs** such as `ob-media`, `ob-report` and, for quick picks, vision or scoring, `ob-system1`. When choosing a model, [check Open-bot AI first](ai-connectors.md). The AI gateway needs no `ob-api-key` lookup.
 
 ## Dependencies
 
