@@ -55,8 +55,7 @@ import {
   type ScopeRule,
 } from "./personas"
 import {
-  ensureThreadScreen,
-  screenPromptContext,
+  provisionScreenPrompt,
   stopThreadScreen,
 } from "./screens"
 import { parseSessionStatusMap } from "./session-state"
@@ -1041,13 +1040,7 @@ async function resumeCronRun(
   }
   if (persona)
     await applyPersonaScope(db, userId, base, headers, runSessionId, persona)
-  const screen = await ensureThreadScreen(
-    db,
-    userId,
-    q.threadId,
-    undefined,
-    hub,
-  )
+  const screen = await provisionScreenPrompt(db, userId, q.threadId, undefined, undefined, hub, { cron: true })
   const personaLine = persona
     ? await personaSystemLine(db, userId, persona)
     : null
@@ -1055,7 +1048,7 @@ async function resumeCronRun(
   const body = {
     parts: [{ type: "text", text: continuation(q) }],
     system: [
-      screenPromptContext(db, userId, q.threadId, screen.system),
+      screen,
       ASK_GUIDE,
       personaLine,
     ]
@@ -2021,24 +2014,13 @@ async function dispatchCronJob(
           expiresAt: now + 86400000,
         })
       } else {
-        const screen = await ensureThreadScreen(
-          db,
-          job.userId,
-          rootSessionId,
-          undefined,
-          hub,
-        )
+        const screen = await provisionScreenPrompt(db, job.userId, rootSessionId, undefined, undefined, hub, { cron: true })
         const runBody = cronRunBody({
           name: job.name,
           message: job.message,
           providerId: job.providerId,
           modelId: job.modelId,
-          screenSystem: screenPromptContext(
-            db,
-            job.userId,
-            rootSessionId,
-            screen.system,
-          ),
+          screenSystem: screen,
           personaLine,
           scriptOutput,
           scriptExit,

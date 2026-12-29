@@ -112,25 +112,7 @@ cmd=${1:-}
 [ -n "$cmd" ] || usage
 shift
 
-[ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
 file=/home/agent/.open-bot/vnc/$session
-if [ -f "${file}.login" ]; then
-  echo "The user has this screen. Wait for sign-in to finish." >&2
-  exit 1
-fi
-host=""
-if [ -s "$file" ]; then
-  host=$(cat "$file")
-fi
-display=""
-case "$host" in
-  computer::590[2-9]) display=$(( ${host##*::} - 5900 )) ;;
-esac
-if [ -z "$display" ] || [ ! -S "/tmp/.X11-unix/X$display" ]; then
-  echo "no screen for $session. Do not try port 5900 or another host." >&2
-  exit 1
-fi
-
 apps_dir=/home/agent/.open-bot/apps/$session
 
 if [ "$cmd" = "launch" ]; then
@@ -222,6 +204,27 @@ if [ "$cmd" = "launch" ]; then
     set -- "$binary" "$@"
   fi
 
+fi
+case "$cmd" in
+  launch) ;;
+  focus|close|list) guard_no_wake=1 ;;
+  *) usage ;;
+esac
+. /opt/open-bot/screen-guard.sh
+host=""
+if [ -s "$file" ]; then
+  host=$(cat "$file")
+fi
+display=""
+case "$host" in
+  computer::590[2-9]) display=$(( ${host##*::} - 5900 )) ;;
+esac
+if [ -z "$display" ] || [ ! -S "/tmp/.X11-unix/X$display" ]; then
+  echo "no screen for $session. Do not try port 5900 or another host." >&2
+  exit 1
+fi
+
+if [ "$cmd" = "launch" ]; then
   runtime=/tmp/open-bot-runtime-$display
   if [ ! -d "$runtime" ]; then
     mkdir -p "$runtime"

@@ -6,6 +6,12 @@ const root = join(import.meta.dir, "..")
 // Provision the trusted adapter separately. Keep stdout usable as
 // TEST_WORKER_IMAGE and never select a mutable tag for dispatch.
 const args = process.argv.slice(2)
+if (args.length === 1 && args[0] === "--blood") {
+  const result = Bun.spawnSync(["sh", join(root, "images/blood/build.sh")], {
+    stdout: "inherit", stderr: "inherit",
+  })
+  process.exit(result.exitCode ?? 1)
+}
 if (args.length === 1 && args[0] === "--worker") {
   const result = Bun.spawnSync(
     [
@@ -30,7 +36,7 @@ if (args.length === 1 && args[0] === "--worker") {
   process.exit(0)
 }
 if (args.length) {
-  console.error("usage: bun scripts/build-images.ts [--worker]")
+  console.error("usage: bun scripts/build-images.ts [--worker|--blood]")
   process.exit(2)
 }
 

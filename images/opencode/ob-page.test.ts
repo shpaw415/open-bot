@@ -29,7 +29,7 @@ test("real ob-page shell preserves empty, spaced, Unicode and dash-prefixed argv
     const wrapper = readFileSync(
       join(import.meta.dir, "ob-page.sh"),
       "utf8",
-    ).replaceAll("/home/agent", dir)
+    ).replaceAll("/home/agent", dir).replace(". /opt/open-bot/screen-guard.sh", "true")
     for (const text of ["", "  ", "é🙂", "--literal"]) {
       const proc = Bun.spawn(
         [

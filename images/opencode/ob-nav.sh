@@ -1,15 +1,15 @@
 #!/bin/sh
 set -eu
-prev=""
 session=""
+goal=""
+prev=""
 for arg in "$@"; do
-  if [ "$prev" = "--session" ]; then
-    session=$arg
-  fi
+  case "$prev" in
+    --session) [ -z "$session" ] || exit 1; session=$arg ;;
+    --goal) goal=$arg ;;
+  esac
   prev=$arg
 done
-if [ -n "$session" ]; then
-  [ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
-  if [ -z "${OB_COMMAND_TICKET:-}" ]; then /opt/open-bot/screen-heal.sh "$session" >&2 || exit $?; fi
-fi
+[ -n "$session" ] && [ -n "$goal" ] || exit 1
+. /opt/open-bot/screen-guard.sh
 exec bun /opt/open-bot/nav/ob-nav.ts "$@"

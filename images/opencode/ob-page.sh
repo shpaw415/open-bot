@@ -17,14 +17,15 @@ case "$session" in
     exit 1
     ;;
 esac
-[ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
+case "${1:-}" in
+  read) ;;
+  click|scroll) [ "$#" -ge 2 ] || exit 1 ;;
+  type|type-secret|upload) [ "$#" -ge 3 ] || exit 1 ;;
+  *) exit 1 ;;
+esac
+. /opt/open-bot/screen-guard.sh
 file=/home/agent/.open-bot/vnc/$session
 portfile=/home/agent/.open-bot/cdp/$session
-# The vnc file disappears when a screen is stopped, but the cdp port file
-# survives — that combination is a healable dead screen, not "no screen".
-if [ ! -s "$file" ] || [ ! -s "$portfile" ]; then
-  /opt/open-bot/screen-ensure.sh "$session" || exit $?
-fi
 if [ -f "${file}.login" ]; then
   echo "Sign-in is in progress. Wait for Open-Bot to resume the task." >&2
   exit 1

@@ -66,7 +66,25 @@ if [ "${1:-}" = sign-in ]; then
   [ "$#" = 2 ] || exit 1
   exec ob-ask sign-in --session "$session" --origin "$2"
 fi
-[ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
+mode=demand
+case "${1:-}" in
+  tabs|closetab) mode=existing ;;
+  tab)
+    case "${2:-list}" in
+      list|ls|close|rm|remove) mode=existing ;;
+      new|open|create) ;;
+      switch|select|use) [ "$#" -ge 3 ] || exit 1 ;;
+      *) exit 1 ;;
+    esac ;;
+  navigate|dialog|eval) [ "$#" -ge 2 ] || exit 1 ;;
+  viewport)
+    case "${2:-status}" in status|off) mode=existing ;; esac
+    if [ "${2:-}" = list ] && [ "$#" -eq 2 ]; then
+      exec bun /opt/open-bot/nav/chrome.ts 0 "$session" "$@"
+    fi ;;
+  newtab|switch|url|back|forward|reload|console|network|metrics|dom|storage|cache|emulate) ;;
+  *) exit 1 ;;
+esac
 file=/home/agent/.open-bot/vnc/$session
 portfile=/home/agent/.open-bot/cdp/$session
 check_screen_access() {
@@ -80,14 +98,9 @@ check_screen_access() {
   fi
 }
 check_screen_access
-# The vnc file disappears when a screen is stopped, but the cdp port file
-# survives — that combination is a healable dead screen, not "no screen".
-if [ ! -s "$file" ] || [ ! -s "$portfile" ]; then
-  # Exit 3 = still provisioning (waitable): propagate it so the caller can
-  # tell it from a definite refusal (#279).
-  /opt/open-bot/screen-ensure.sh "$session" || exit $?
-  check_screen_access
-fi
+if [ "$mode" = existing ]; then guard_no_wake=1; fi
+. /opt/open-bot/screen-guard.sh
+check_screen_access
 # No pre-flight heal here: chrome.ts heals and retries on its own when the
 # screen or browser is actually unreachable, so healthy calls stay lean.
 portfile=/home/agent/.open-bot/cdp/$session

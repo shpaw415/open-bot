@@ -566,7 +566,7 @@ async function main() {
   const display = Number(process.argv[3])
   const { verb, options } = parseRecordArgs(process.argv.slice(4))
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(session)) throw new Error(RECORD_USAGE)
-  if (!Number.isInteger(display) || display < 2 || display > 9)
+  if ((verb === "start" || verb === "run") && (!Number.isInteger(display) || display < 2 || display > 9))
     throw new Error(RECORD_USAGE)
   if (verb === "run") {
     await runRecording(session)

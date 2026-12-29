@@ -58,6 +58,8 @@ export function quickStartAnswers(port = defaultPublishPort): DeployAnswers {
     pluginRuntimes: "",
     signInSites: "",
     desktopMode: false,
+    lazyScreens: false,
+    blood: false,
     workers: false,
     durableObjects: false,
     webSockets: false,
@@ -87,6 +89,8 @@ export function mergeQuickAnswers(
     pluginRuntimes: saved.pluginRuntimes ?? base.pluginRuntimes,
     signInSites: saved.signInSites ?? base.signInSites,
     desktopMode: saved.desktopMode ?? base.desktopMode,
+    lazyScreens: saved.lazyScreens ?? base.lazyScreens,
+    blood: saved.blood ?? base.blood,
     workers: saved.workers ?? base.workers,
     durableObjects: saved.durableObjects ?? base.durableObjects,
     webSockets: saved.webSockets ?? base.webSockets,
@@ -158,6 +162,8 @@ export type ServiceAnswers = {
   pluginRuntimes: string
   signInSites: string
   desktopMode: boolean
+  lazyScreens?: boolean
+  blood?: boolean
   workers: boolean
   durableObjects: boolean
   webSockets: boolean
@@ -194,6 +200,8 @@ const ENV_KEYS: Record<keyof DeployAnswers, string> = {
   pluginRuntimes: "OPEN_BOT_PLUGIN_RUNTIMES",
   signInSites: "OPEN_BOT_SIGN_IN_SITES",
   desktopMode: "OPEN_BOT_DESKTOP_MODE",
+  lazyScreens: "OPEN_BOT_LAZY_SCREENS",
+  blood: "OPEN_BOT_BLOOD",
   workers: "OPEN_BOT_WORKERS",
   durableObjects: "OPEN_BOT_DURABLE_OBJECTS",
   webSockets: "OPEN_BOT_WEBSOCKETS",
@@ -204,6 +212,8 @@ const ENV_KEYS: Record<keyof DeployAnswers, string> = {
 
 const switchKeys = [
   "desktopMode",
+  "lazyScreens",
+  "blood",
   "workers",
   "durableObjects",
   "webSockets",

@@ -571,3 +571,28 @@ test("a tombstone is named with the restart that killed it, not with the next on
   expect(f.notices[0]).toContain("restarted or the screen crashed")
   expect(f.notices[0]).not.toContain("job-of-restart-one")
 })
+
+test("lazy prompt and both cron paths preserve notices and identity without claiming a slot", async () => {
+  const {provisionScreenPrompt} = await import("./screens")
+  const {threadSessionIdFromSystem} = await import("./cli-bridge/providers")
+  const f=fixture()
+  f.db.setSetting("screen_notices:"+f.user, JSON.stringify([["ses_lazy","test notice"]]))
+  for (const cron of [false,true]) {
+    for (const hold of ["held","unverified","free"] as const) {
+      const text=await provisionScreenPrompt(f.db,f.user,"ses_lazy",10,f.runtime,undefined,
+        {cron,modes:async()=>({screens:"lazy",blood:"ready"}),checkHold:async()=>hold})
+      expect(threadSessionIdFromSystem(text)).toBe("ses_lazy")
+      expect(text.includes("test notice")).toBe(!cron && hold==="held")
+      expect(text).toContain("ob-blood")
+      expect(text).not.toContain("computer::5902")
+      if(hold==="held") expect(text).toContain("The user holds")
+      if(hold==="unverified") expect(text).toContain("Hold status unknown")
+    }
+  }
+  expect(f.calls).toEqual([])
+  expect(f.receipts).toEqual([])
+  expect(screenProvisionState(f.user,"ses_lazy").state).toBe("unallocated")
+  await provisionScreenPrompt(f.db,f.user,"ses_lazy",1000,f.runtime,undefined,
+    {cron:true,modes:async()=>({screens:"incompatible",blood:"disabled"})})
+  expect(f.calls.filter(x=>x.includes("screen-up"))).toHaveLength(1)
+})

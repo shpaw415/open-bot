@@ -19,10 +19,11 @@ case "$session" in
 esac
 file=/home/agent/.open-bot/vnc/$session
 portfile=/home/agent/.open-bot/cdp/$session
-if [ ! -s "$file" ] && [ ! -s "$portfile" ]; then
-  echo "no screen for $session. Do not guess ports or hosts." >&2
-  exit 1
-fi
+case "${1:-}" in
+  stop|list|status) exec bun /opt/open-bot/record.ts "$session" - "$@" ;;
+  start|run) ;;
+  *) exit 1 ;;
+esac
 verb=${1:-}
 # Recording is an input-side action: never start one while the user holds
 # the screen. stop/status/list stay available so a recording is never stuck.
@@ -35,11 +36,10 @@ if [ "$verb" = "start" ]; then
     echo "The user has this screen. Stop input until they say they are done on the screen." >&2
     exit 1
   fi
-  [ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
-  if [ -z "${OB_COMMAND_TICKET:-}" ]; then /opt/open-bot/screen-heal.sh "$session" >&2 || exit $?; fi
+  . /opt/open-bot/screen-guard.sh
 elif [ "$verb" = run ]; then
   guard_no_wake=1
-  [ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
+  . /opt/open-bot/screen-guard.sh
 fi
 port=$(cat "$portfile" 2>/dev/null || echo 0)
 case "$port" in

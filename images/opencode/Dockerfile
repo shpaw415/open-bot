@@ -299,6 +299,8 @@ COPY images/opencode/xcap.py /opt/open-bot/xcap.py
 COPY images/opencode/xshot.ts /opt/open-bot/xshot.ts
 COPY images/opencode/hittest.ts /opt/open-bot/hittest.ts
 COPY images/opencode/coord.ts /opt/open-bot/coord.ts
+COPY --chmod=755 images/opencode/browser-v1.sh /opt/open-bot/browser-v1
+COPY --chmod=755 images/opencode/ob-blood.ts /usr/local/bin/ob-blood
 COPY images/opencode/ob-nav.sh /usr/local/bin/ob-nav
 COPY images/opencode/ob-system1.sh /usr/local/bin/ob-system1
 COPY images/opencode/chromium-policy.json /etc/chromium/policies/managed/open-bot.json

@@ -17,7 +17,7 @@ case "$session" in
     exit 1
     ;;
 esac
-[ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
+[ "$#" -ge 1 ] || exit 1
 file=/home/agent/.open-bot/vnc/$session
 check_screen_access() {
   if [ -f "${file}.login" ]; then
@@ -30,7 +30,7 @@ check_screen_access() {
   fi
 }
 check_screen_access
-if [ -z "${OB_COMMAND_TICKET:-}" ]; then /opt/open-bot/screen-heal.sh "$session" >&2 || exit $?; fi
+. /opt/open-bot/screen-guard.sh
 if [ ! -s "$file" ]; then
   echo "no screen for $session. Do not try port 5900 or another host." >&2
   exit 1

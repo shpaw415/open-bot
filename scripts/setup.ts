@@ -536,6 +536,8 @@ function printReview(answers: DeployAnswers) {
   ]
   if (answers.hosting)
     rows.push(["hosting", `${answers.hostingDomain} · local proxy sockets`])
+  if (answers.lazyScreens) rows.push(["Thread screens", "on demand with compatible desktop"])
+  if (answers.blood) rows.push(["Blood Browser", "offline (requires OPEN_BOT_BLOOD_IMAGE)"])
   if (answers.desktopMode) rows.push(["Desktop Mode", "enabled at /desk"])
   if (answers.workers)
     rows.push([
@@ -759,6 +761,8 @@ async function collectServices(
   let pagesOrigin = answered.pagesOrigin ?? saved.pagesOrigin ?? ""
   let pluginRuntimes = answered.pluginRuntimes ?? saved.pluginRuntimes ?? ""
   let signInSites = answered.signInSites ?? saved.signInSites ?? ""
+  let lazyScreens = answered.lazyScreens ?? saved.lazyScreens ?? false
+  let blood = answered.blood ?? saved.blood ?? false
   let desktopMode = answered.desktopMode ?? saved.desktopMode ?? false
   let workers = answered.workers ?? saved.workers ?? false
   let durableObjects = answered.durableObjects ?? saved.durableObjects ?? false
@@ -767,6 +771,7 @@ async function collectServices(
   let hostingDomain = answered.hostingDomain ?? saved.hostingDomain ?? ""
   const hasAdvanced =
     hosting ||
+    lazyScreens || blood ||
     desktopMode ||
     workers ||
     pagesOrigin !== "" ||
@@ -777,6 +782,8 @@ async function collectServices(
     hasAdvanced,
   )
   if (configureAdvanced) {
+    lazyScreens = await confirm("  Create thread screens on first use?", lazyScreens)
+    blood = await confirm("  Enable offline Blood Browser (requires OPEN_BOT_BLOOD_IMAGE)?", blood)
     desktopMode = await confirm(
       "  Enable the optional Desktop Mode at /desk?",
       desktopMode,
@@ -813,6 +820,8 @@ async function collectServices(
     console.log("  Sign-in sites: JSON array of reviewed HTML form adapters.")
     signInSites = await ask("Sign-in sites (Enter skips)", signInSites)
   } else {
+    lazyScreens = false
+    blood = false
     desktopMode = false
     hosting = false
     workers = false
@@ -843,6 +852,8 @@ async function collectServices(
     pluginRuntimes,
     signInSites,
     desktopMode,
+    lazyScreens,
+    blood,
     workers,
     durableObjects,
     webSockets,
