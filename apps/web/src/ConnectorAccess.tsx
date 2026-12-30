@@ -1,14 +1,7 @@
 import Button from "@shpaw415/mui-lite/Button"
-import Paper from "@shpaw415/mui-lite/Paper"
-import { type ComponentProps, useEffect, useRef, useState } from "react"
-import {
-  CheckCircleIcon,
-  ChevronDownIcon,
-  KeyIcon,
-  RefreshIcon,
-  SecurityIcon,
-  WalletIcon,
-} from "./icons"
+import { useEffect, useRef, useState } from "react"
+import { CheckCircleIcon, KeyIcon, RefreshIcon, SecurityIcon } from "./icons"
+import { ProviderActions, ProviderCard, ProviderSelect } from "./ProviderCard"
 import "./connector-access.css"
 
 type Model = {
@@ -68,21 +61,6 @@ function grantOptions(data: Access | undefined, consumer: string) {
     )
   })
   return { owner, models }
-}
-
-function GrantSelect({
-  label,
-  ...props
-}: ComponentProps<"select"> & { label: string }) {
-  return (
-    <label className="ob-access-field">
-      {label}
-      <span>
-        <select {...props} />
-        <ChevronDownIcon width={20} height={20} />
-      </span>
-    </label>
-  )
 }
 
 function GrantReceipt({
@@ -209,19 +187,21 @@ export function ConnectorAccess({ fr }: { fr: boolean }) {
   }
 
   return (
-    <Paper className="ob-access" elevation={0} element="section">
-      <header>
-        <span className="ob-access-icon">
-          <KeyIcon />
-        </span>
-        <h2>{t("AI model access", "Accès aux modèles IA")}</h2>
-        <p>
+    <ProviderCard
+      className="ob-access"
+      icon={<KeyIcon />}
+      title={t("AI model access", "Accès aux modèles IA")}
+      description={
+        <>
           {t(
             "Allow an external tool or plugin to use one model.",
             "Autorisez un outil externe ou une extension à utiliser un modèle.",
           )}
           {!data && ` ${cost}`}
-        </p>
+        </>
+      }
+      divided={!!data}
+      aside={
         <Button
           variant={data ? "outlined" : "contained"}
           color={data ? "secondary" : undefined}
@@ -234,8 +214,8 @@ export function ConnectorAccess({ fr }: { fr: boolean }) {
           {data && <RefreshIcon width={18} height={18} />}
           <span>{loadLabel}</span>
         </Button>
-      </header>
-
+      }
+    >
       {error && (
         <p role="alert">
           {receipt
@@ -269,7 +249,7 @@ export function ConnectorAccess({ fr }: { fr: boolean }) {
               </p>
             )}
             <div className="ob-access-fields">
-              <GrantSelect
+              <ProviderSelect
                 label="Application"
                 value={consumer}
                 onChange={(e) => {
@@ -290,8 +270,8 @@ export function ConnectorAccess({ fr }: { fr: boolean }) {
                     {c.plugin} · {c.scopes.join(", ")}
                   </option>
                 ))}
-              </GrantSelect>
-              <GrantSelect
+              </ProviderSelect>
+              <ProviderSelect
                 label={t("Model", "Modèle")}
                 value={model}
                 disabled={!models.length}
@@ -307,8 +287,8 @@ export function ConnectorAccess({ fr }: { fr: boolean }) {
                     {m.id} · {executionLabel(m.execution, fr)}
                   </option>
                 ))}
-              </GrantSelect>
-              <GrantSelect
+              </ProviderSelect>
+              <ProviderSelect
                 label={t("Duration", "Durée")}
                 value={minutes}
                 disabled={!models.length}
@@ -319,7 +299,7 @@ export function ConnectorAccess({ fr }: { fr: boolean }) {
                     {n < 60 ? `${n} min` : `${n / 60} h`}
                   </option>
                 ))}
-              </GrantSelect>
+              </ProviderSelect>
             </div>
             {!models.length && (
               <output>
@@ -364,11 +344,7 @@ export function ConnectorAccess({ fr }: { fr: boolean }) {
                 )}
               </label>
             )}
-            <div className="ob-access-actions">
-              <p>
-                <WalletIcon width={17} height={17} />
-                {cost}
-              </p>
+            <ProviderActions cost={cost}>
               <Button
                 variant="contained"
                 startIcon={<SecurityIcon width={18} height={18} />}
@@ -386,7 +362,7 @@ export function ConnectorAccess({ fr }: { fr: boolean }) {
               >
                 {t("Grant access", "Autoriser")}
               </Button>
-            </div>
+            </ProviderActions>
           </fieldset>
           <CurrentGrants
             grants={data.grants}
@@ -396,7 +372,7 @@ export function ConnectorAccess({ fr }: { fr: boolean }) {
           />
         </>
       )}
-    </Paper>
+    </ProviderCard>
   )
 }
 
