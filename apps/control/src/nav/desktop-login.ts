@@ -10,22 +10,14 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import {
-  evaluate,
   listPageTargets,
   openSocket,
   readActiveTabId,
   writeActiveTabId,
 } from "./cdp"
-import {
-  type DesktopSite,
-  desktopSite,
-  loginLanding,
-  reviewStamp,
-  taskLanding,
-} from "./desktop-login-sites"
-
+import { checkLanding } from "./desktop-account"
+import { type DesktopSite, desktopSite } from "./desktop-login-sites"
 import { loginPort } from "./login-epoch"
-import { loginElements } from "./login-elements"
 
 type Marker = {
   epoch?: string
@@ -94,63 +86,6 @@ async function closeTab(port: number, target: string) {
     browser.close()
   }
   throw Error()
-}
-
-async function checkLanding(
-  site: DesktopSite,
-  port: number,
-  target: string,
-  reviewed?: string,
-) {
-  const tab = (await listPageTargets(port)).find((t) => t.id === target)
-  if (!tab) return "tabClosed"
-  const state = loginLanding(site, tab.url)
-  if (state !== "home") return state
-  const socket = await openSocket(tab.webSocketDebuggerUrl, undefined, 10000)
-  try {
-    const sameDocument = async () => {
-      if (!reviewed) return true
-      const { frameTree } = (await socket.call("Page.getFrameTree")) as {
-        frameTree: {
-          frame: { loaderId: string; url: string; urlFragment?: string }
-        }
-      }
-      const frame = frameTree.frame
-      return (
-        reviewStamp(frame.loaderId, frame.url + (frame.urlFragment ?? "")) ===
-        reviewed
-      )
-    }
-    if (!(await sameDocument())) return "notReady"
-    // Owner confirmation is required. This is a veto for an unfinished
-    // sign-in, never proof of identity or a guess at why a form failed.
-    const { frameTree } = (await socket.call("Page.getFrameTree")) as {
-      frameTree: { frame: { id: string } }
-    }
-    const { executionContextId } = (await socket.call(
-      "Page.createIsolatedWorld",
-      { frameId: frameTree.frame.id, worldName: "open-bot-owner-login" },
-    )) as { executionContextId: number }
-    const result = await evaluate(
-      socket,
-      `(() => {
-      if (document.visibilityState !== "visible" || !document.hasFocus()) return "wrongTab"
-      if (document.readyState === "loading" || !document.body || !document.body.childElementCount) return "notReady"
-      const dom = (${loginElements.toString()})(${JSON.stringify(site.fields ?? null)})
-      return dom.accountReady() ? "confirmed" : "stillSigningIn"
-    })()`,
-      { contextId: executionContextId },
-    )
-    if (result === "wrongTab" || result === "stillSigningIn") return result
-    const after = (await listPageTargets(port)).find((t) => t.id === target)
-    return result === "confirmed" &&
-      after?.url === tab.url &&
-      (await sameDocument())
-      ? { landing: taskLanding(site, tab.url) }
-      : "notReady"
-  } finally {
-    socket.close()
-  }
 }
 
 export async function desktopTab(
@@ -255,7 +190,7 @@ export async function desktopTab(
     release()
     return "cancelled"
   }
-  if (action !== "finish" || !target) return "interrupted"
+  if (action !== "finish" || !target || !runtime.reviewed) return "interrupted"
   const result = await checkLanding(site, port, target, runtime.reviewed)
   if (typeof result === "string") return result
   if (runtime.port() !== port || read(hold) !== id) throw Error()

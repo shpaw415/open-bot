@@ -9,6 +9,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { evaluate, listPageTargets, openSocket, readActiveTabId } from "./cdp"
+import { DesktopGuide } from "./desktop-guided"
 import { loginTicketMatches } from "./login-epoch"
 import { desktopTab } from "./desktop-login"
 import {
@@ -227,12 +228,20 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
         const login = async () => (await pages()).find((t) => t.id === target)
         await until(async () => (await login())?.url === site.entry)
         const tab = await openSocket((await login())!.webSocketDebuggerUrl)
-        expect(await cmd("finish")).toBe(
+        const preview = async () => {
+          const guide = new DesktopGuide(site, port, target, () => true)
+          try {
+            return await guide.run({ action: "review" })
+          } finally {
+            guide.close()
+          }
+        }
+        expect((await preview()).error).toBe(
           host === "accounts.google.com" ? "wrongPage" : "stillSigningIn",
         )
         await tab.call("Page.navigate", { url: origin + "/unrelated" })
         await until(async () => (await login())?.url === origin + "/unrelated")
-        expect(await cmd("finish")).toBe("wrongPage")
+        expect((await preview()).error).toBe("wrongPage")
         await tab.call("Page.navigate", { url: site.landing })
         await until(
           async () =>
@@ -243,29 +252,29 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
             )) === true,
         )
         await evaluate(tab, "document.body.innerHTML='<input type=password>'")
-        expect(await cmd("finish")).toBe("stillSigningIn")
+        expect((await preview()).error).toBe("stillSigningIn")
         await evaluate(
           tab,
           "document.body.innerHTML='<main>Account</main>'; localStorage.setItem('fixture', 'owner-session')",
         )
         if (host === "github.com") {
-          expect(await cmd("finish")).toBe("stillSigningIn")
+          expect((await preview()).error).toBe("stillSigningIn")
           await evaluate(
             tab,
             "document.body.innerHTML='<header><button hidden data-login>Account</button></header>'",
           )
-          expect(await cmd("finish")).toBe("stillSigningIn")
+          expect((await preview()).error).toBe("stillSigningIn")
           await evaluate(tab, "document.querySelector('button').hidden=false")
         }
         if (site.fields?.steam) {
-          expect(await cmd("finish")).toBe("stillSigningIn")
+          expect((await preview()).error).toBe("stillSigningIn")
           await evaluate(
             tab,
             `document.body.innerHTML='<header id="global_actions"><button id="account_pulldown">Owner</button></header>'`,
           )
         }
         await original.call("Page.bringToFront")
-        expect(await cmd("finish")).toBe("wrongTab")
+        expect((await preview()).error).toBe("wrongTab")
         await tab.call("Page.bringToFront")
         const { frameTree } = (await tab.call("Page.getFrameTree")) as {
           frameTree: { frame: { loaderId: string } }
@@ -297,7 +306,7 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
                 ")",
             )
             expect(await finish(reviewed)).toBe("stillSigningIn")
-            expect(await cmd("finish")).toBe("stillSigningIn")
+            expect((await preview()).error).toBe("stillSigningIn")
             await evaluate(tab, "document.querySelector('input').remove()")
           }
           await evaluate(
@@ -326,10 +335,18 @@ test.skipIf(process.env.TEST_DESKTOP_LOGIN !== "1")(
                 ")",
             )
             expect(await finish(reviewed)).toBe("stillSigningIn")
-            expect(await cmd("finish")).toBe("stillSigningIn")
+            expect((await preview()).error).toBe("stillSigningIn")
             await evaluate(tab, "document.body.lastElementChild.remove()")
           }
         }
+        expect(await cmd("finish")).toBe("interrupted")
+        const account = await preview()
+        expect(account).toEqual({
+          phase: "account",
+          generation: reviewed,
+          image: expect.stringMatching(/^\/9j/),
+        })
+        expect(readFileSync(file + ".hold", "utf8")).toBe(id)
         expect(await finish(reviewed)).toBe("completed")
         tab.close()
         expect(existsSync(file + ".hold")).toBe(false)

@@ -52,14 +52,14 @@ function DesktopLoginViewer({
   title,
   en,
   busy,
-  finish,
+  review,
   reconnect,
 }: {
   path: string
   title: string
   en: boolean
   busy: string
-  finish: () => void
+  review: () => void
   reconnect: () => void
 }) {
   const t = (fr: string, english: string) => (en ? english : fr)
@@ -209,10 +209,10 @@ function DesktopLoginViewer({
         disabled={!ready || !!busy}
         className="ob-private-primary"
         onClick={(event) => {
-          if (event.isTrusted) finish()
+          if (event.isTrusted && foreground(event.currentTarget)) review()
         }}
       >
-        {t("Je suis connecté", "I’m signed in")}
+        {t("Vérifier le compte", "Review account")}
       </button>
     </>
   )
@@ -224,16 +224,29 @@ function DesktopAccountReview({
   busy,
   finish,
   check,
+  back,
 }: {
   image: string
   en: boolean
   busy: boolean
   finish: () => void
   check: () => void
+  back?: () => void
 }) {
   const t = (fr: string, english: string) => (en ? english : fr)
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
   const [zoom, setZoom] = useState(false)
+  const returnToSite = back && (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={(event) => {
+        if (event.isTrusted && foreground(event.currentTarget)) back()
+      }}
+    >
+      {t("Retour au site", "Back to site")}
+    </button>
+  )
   if (status === "error")
     return (
       <>
@@ -247,7 +260,7 @@ function DesktopAccountReview({
           type="button"
           disabled={busy}
           onClick={(event) => {
-            if (event.isTrusted) {
+            if (event.isTrusted && foreground(event.currentTarget)) {
               setStatus("loading")
               check()
             }
@@ -255,6 +268,7 @@ function DesktopAccountReview({
         >
           {t("Actualiser", "Refresh")}
         </button>
+        {returnToSite}
       </>
     )
   return (
@@ -283,12 +297,19 @@ function DesktopAccountReview({
           </span>
         </button>
       </div>
+      <p className="ob-connect-notice">
+        {t(
+          "En confirmant, vous autorisez l’agent à reprendre la tâche avec ce compte dans Chrome. Annuler ne vous déconnecte pas du site.",
+          "Confirm to let the agent resume your task with this account in Chrome. Cancelling won’t sign you out of the site.",
+        )}
+      </p>
       <div className="ob-connect-actions">
+        {returnToSite}
         <button
           type="button"
           disabled={busy}
           onClick={(event) => {
-            if (event.isTrusted) check()
+            if (event.isTrusted && foreground(event.currentTarget)) check()
           }}
         >
           {t("Actualiser", "Refresh")}
@@ -298,7 +319,7 @@ function DesktopAccountReview({
           className="ob-private-primary"
           disabled={busy || status !== "ready"}
           onClick={(event) => {
-            if (event.isTrusted) finish()
+            if (event.isTrusted && foreground(event.currentTarget)) finish()
           }}
         >
           {t("Utiliser ce compte", "Use this account")}
@@ -413,12 +434,17 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
     state === "desktop" &&
     !!revision &&
     attemptsUsed === 2 &&
-    (refusal || (reason && Object.hasOwn(errors, reason))) &&
+    (refusal ||
+      reason === "returned" ||
+      (reason && Object.hasOwn(errors, reason))) &&
     viewerPathMatches(path, item.threadId, item.id)
   const open = requested && live
   // Chat and the request center share receipts. Only the copy that the
   // owner opened can mount any viewer, including the two-failure fallback.
   const expanded = !!(open && !entering && desktop && showSite)
+  useLayoutEffect(() => {
+    if (review) setShowSite(false)
+  }, [review])
   useOverlayA11y(open, close, dialog)
   useVisibleArea(dialog, expanded)
   useLayoutEffect(() => {
@@ -954,7 +980,14 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
             </span>
             <div>
               <h3 ref={heading} id={name + "-title"} tabIndex={-1}>
-                {title}
+                {!start && !blocked && !entering && (
+                  <span className="ob-connect-step">
+                    {review
+                      ? t("Étape 2 sur 2", "Step 2 of 2")
+                      : t("Étape 1 sur 2", "Step 1 of 2")}
+                  </span>
+                )}
+                {review ? t(`Compte ${site}`, `${site} account`) : title}
               </h3>
               {address}
             </div>
@@ -972,8 +1005,8 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
             <>
               <p>
                 {t(
-                  `Terminez la connexion à ${site} ici. Vérifiez le compte avant de continuer.`,
-                  `Finish signing in to ${site} here. Check that it’s the right account before continuing.`,
+                  `Terminez la connexion à ${site}, puis vérifiez le compte. L’agent attend votre confirmation.`,
+                  `Finish signing in to ${site}, then review the account. The agent will wait for your confirmation.`,
                 )}
                 {passwordless}
                 <span className="ob-desktop-login-escape">
@@ -983,12 +1016,12 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                   )}
                 </span>
               </p>
-              {reason && !refusal && (
+              {reason && Object.hasOwn(errors, reason) && (
                 <p className="ob-private-error" role="alert">
                   {errors[reason]}
                 </p>
               )}
-              {busy === "finish" ? (
+              {busy === "review" ? (
                 <output>{t("Vérification…", "Checking…")}</output>
               ) : (
                 <DesktopLoginViewer
@@ -998,7 +1031,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                   en={en}
                   busy={busy}
                   reconnect={() => setAttempt((n) => n + 1)}
-                  finish={() => void send("finish", revision)}
+                  review={() => void send("review", revision)}
                 />
               )}
             </>
@@ -1092,10 +1125,17 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
               {desktop ? (
                 <>
                   <p>
-                    {t(
-                      "Les deux essais ont échoué. Vous pouvez terminer la connexion sur le site dans cette fenêtre.",
-                      "Both sign-in attempts failed. You can finish on the full site in this window.",
-                    )}
+                    {refusal &&
+                      t(
+                        "Les deux essais ont échoué. Vous pouvez terminer la connexion sur le site dans cette fenêtre.",
+                        "Both sign-in attempts failed. You can finish on the full site in this window.",
+                      )}
+                    {reason && errors[reason]}
+                    {reason === "returned" &&
+                      t(
+                        "Revenez au site pour vérifier ou changer de compte.",
+                        "Return to the site to check or switch accounts.",
+                      )}
                     {passwordless}
                   </p>
                   <button
@@ -1149,6 +1189,14 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                   busy={!!busy}
                   finish={() => void send("finish", revision)}
                   check={() => void send("refresh", revision)}
+                  back={
+                    attemptsUsed === 2
+                      ? () => {
+                          setShowSite(true)
+                          void send("back", revision)
+                        }
+                      : undefined
+                  }
                 />
               ) : rejected || start ? (
                 <>
@@ -1177,11 +1225,9 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
           {!expanded && (
             <div className="ob-connect-end">
               {cancel}
-              {time.startsWith("0:") && (
-                <time>
-                  {t("Expire dans", "Expires in")} {time}
-                </time>
-              )}
+              <time>
+                {t("Expire dans", "Expires in")} {time}
+              </time>
             </div>
           )}
         </dialog>

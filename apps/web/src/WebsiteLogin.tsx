@@ -159,6 +159,8 @@ export function useWebsiteRequest({
             : [
                   "retry",
                   "refresh",
+                  "review",
+                  "back",
                   "finish",
                   "stay",
                   "once",

@@ -259,6 +259,8 @@ const desktopFields = new Map([
   ["status", []],
   ["open", []],
   ["cancel", []],
+  ["review", ["revision"]],
+  ["back", ["revision"]],
   ["finish", ["revision"]],
   ["retry", ["revision"]],
   ["enterEmail", ["revision"]],
@@ -406,7 +408,7 @@ async function command(
             ? "if [ ! -r /opt/open-bot/nav/login-epoch.ts ]; then echo updateRequired; exit 0; fi; "
             : "") +
           (action === "open"
-            ? "if [ ! -r /opt/open-bot/nav/desktop-guided.ts ]; then echo updateRequired; exit 0; fi; "
+            ? "if [ ! -r /opt/open-bot/nav/desktop-guided.ts ] || [ ! -r /opt/open-bot/nav/desktop-account.ts ]; then echo updateRequired; exit 0; fi; "
             : "") +
           'if [ ! -r /opt/open-bot/nav/desktop-login.ts ]; then echo updateRequired; exit 0; fi; exec "$@"',
         "sh",
@@ -653,6 +655,7 @@ async function ownerAction(
   }
   if (flow.running || flow.guiding) return reply("opening", aiLogin)
   if (action !== "finish" && flow.state === "guiding") return guide(action)
+  if (action === "review" && flow.state === "desktop") return guide(action)
   if (action === "status" || action === "open") {
     if (flow.state === "desktop") return viewer()
     if (action === "status") return reply("ready", aiLogin)
@@ -680,13 +683,14 @@ async function ownerAction(
     if (result === "desktop") {
       try {
         flow.steps = new DesktopSteps(
-          startDesktopGuide(
-            q.userId,
-            q.threadId,
-            q.id,
-            site.origin,
-            ...(flow.epoch ? [flow.epoch] : []),
-          ),
+          () =>
+            startDesktopGuide(
+              q.userId,
+              q.threadId,
+              q.id,
+              site.origin,
+              ...(flow.epoch ? [flow.epoch] : []),
+            ),
           db,
           q.userId,
           browser,
@@ -748,16 +752,7 @@ async function ownerAction(
     await stop(flow)
     return reply("interrupted")
   }
-  if (result !== "completed") {
-    if (!flow.steps.fallback) return guide("recheck")
-    flow.state = "desktop"
-    flow.steps.failedHandback(
-      ["stillSigningIn", "wrongPage", "wrongTab", "tabClosed"].includes(result)
-        ? result
-        : "notReady",
-    )
-    return viewer()
-  }
+  if (result !== "completed") return guide("recheck")
   flow.steps.close()
   flow.steps = undefined
   flow.dispatched = false

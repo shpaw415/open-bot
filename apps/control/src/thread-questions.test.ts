@@ -3761,6 +3761,7 @@ async function outdatedDesktop(origin: string, missing: string) {
       const preflight = args[2]!
         .replaceAll(`/opt/open-bot/nav/${missing}`, "/dev/null/missing")
         .replaceAll("/opt/open-bot/nav/desktop-guided.ts", "/dev/null")
+        .replaceAll("/opt/open-bot/nav/desktop-account.ts", "/dev/null")
         .replaceAll("/opt/open-bot/nav/desktop-login.ts", "/dev/null")
         .replaceAll("/opt/open-bot/nav/login-elements.ts", "/dev/null")
       const run = Bun.spawnSync([
@@ -3787,6 +3788,10 @@ async function outdatedDesktop(origin: string, missing: string) {
     await w.close()
   }
 }
+
+test("desktop login requires a desktop with account review before opening Chrome", async () => {
+  await outdatedDesktop("https://www.facebook.com", "desktop-account.ts")
+})
 
 test("desktop login releases the screen when the desktop predates the expanded catalog", async () => {
   await outdatedDesktop("https://www.etsy.com", "login-elements.ts")
@@ -4403,6 +4408,53 @@ test("desktop login keeps VNC blocked after one rejected AI code and an unsuppor
   await challengeAfterRefusal("https://claude.ai", "code", "ai_challenge")
 })
 
+test("desktop login cancellation during VNC review discards the late preview and never resumes", async () => {
+  const refusal = {
+    phase: "rejected",
+    reason: "password",
+    correctionStage: "password",
+  } as const
+  const w = await desktopLoginWorld(
+    "https://www.amazon.ca",
+    { phase: "password" },
+    refusal,
+    refusal,
+  )
+  const preview = Promise.withResolvers<WebsiteView>()
+  try {
+    const { owner, editor, denyDesktop, allowed } = await w.request()
+    const opened = await owner("open")
+    const first = await owner("commit", await editor(opened.revision))
+    const second = await owner("commit", await editor(first.revision))
+    expect(allowed()).toBe(true)
+    const started = Promise.withResolvers<void>()
+    w.guide.run.mockImplementationOnce(async () => {
+      started.resolve()
+      return preview.promise
+    })
+    const review = owner("review", { revision: second.revision })
+    await started.promise
+    await denyDesktop()
+    expect((await owner("status")).state).toBe("opening")
+    const closes = w.guide.close.mock.calls.length
+    const cancel = owner("cancel")
+    await until(() => w.guide.close.mock.calls.length > closes)
+    preview.resolve({
+      phase: "account",
+      generation: "a".repeat(64),
+      image: "owner-preview",
+    })
+    expect(await review).toEqual({ state: "interrupted" })
+    expect(await cancel).toEqual({ state: "cancelled" })
+    expect(await owner("status")).toEqual({ state: "cancelled" })
+    expect(w.actions).toEqual(["open", "cancel"])
+    expect(w.send).not.toHaveBeenCalled()
+  } finally {
+    preview.resolve({})
+    await w.close()
+  }
+})
+
 test("desktop login unlocks VNC only after two distinct owner submissions with confirmed refusals", async () => {
   const fields = { phase: "credentials" } as const
   const checking = { phase: "checking" } as const
@@ -4417,6 +4469,10 @@ test("desktop login unlocks VNC only after two distinct owner submissions with c
     fields,
     checking,
     rejected,
+    { error: "stillSigningIn" },
+    { phase: "account", generation: "a".repeat(64), image: "owner-preview" },
+    { phase: "account", generation: "b".repeat(64), image: "owner-preview" },
+    { phase: "account", generation: "a".repeat(64), image: "owner-preview" },
   )
   try {
     const { id, owner, editor, path, allowed, denyDesktop, complete } =
@@ -4509,18 +4565,57 @@ test("desktop login unlocks VNC only after two distinct owner submissions with c
     expect((await owner("finish", { revision: opened.revision })).state).toBe(
       "interrupted",
     )
-    const handback = await owner("finish", { revision: fallback.revision })
+    const request = { revision: fallback.revision }
+    expect((await owner("finish", request)).state).toBe("interrupted")
+    expect((await owner("review", request, "second")).state).toBe("otherDevice")
+    expect((await owner("review", { ...request, image: "fake" })).state).toBe(
+      "forbidden",
+    )
+    const handback = await owner("review", request)
     expect(handback).toEqual({
       ...fallback,
       revision: expect.any(String),
       reason: "stillSigningIn",
     })
     expect(handback.revision).not.toBe(fallback.revision)
-    expect((await owner("finish", { revision: fallback.revision })).state).toBe(
+    expect(await owner("review", request)).toEqual(handback)
+    expect(allowed()).toBe(true)
+    const review = await owner("review", { revision: handback.revision })
+    expect(review).toEqual({
+      state: "review",
+      attemptsUsed: 2,
+      image: "owner-preview",
+      revision: expect.any(String),
+    })
+    await denyDesktop()
+    expect(await owner("status")).toEqual(review)
+    expect(await owner("back", request)).toEqual(review)
+    const back = await owner("back", { revision: review.revision })
+    expect(back).toMatchObject({
+      state: "desktop",
+      reason: "returned",
+      path,
+      attemptsUsed: 2,
+    })
+    expect(allowed()).toBe(true)
+    const next = await owner("review", { revision: back.revision })
+    await denyDesktop()
+    expect((await owner("finish", { revision: review.revision })).state).toBe(
       "interrupted",
     )
-    await complete({ revision: handback.revision })
-    expect(w.reviews).toEqual([])
+    expect(w.actions).toEqual(["open"])
+    const changed = await owner("finish", { revision: next.revision })
+    expect(changed).toMatchObject({ state: "review", error: "review_again" })
+    expect(changed.revision).not.toBe(next.revision)
+    await denyDesktop()
+    expect(
+      w.guide.run.mock.calls.filter(([c]) => c.action === "review"),
+    ).toHaveLength(4)
+    await complete({ revision: changed.revision })
+    expect(w.reviews).toEqual([
+      "OPEN_BOT_LOGIN_REVIEW=" + "b".repeat(64),
+      "OPEN_BOT_LOGIN_REVIEW=" + "a".repeat(64),
+    ])
   } finally {
     await w.close()
   }

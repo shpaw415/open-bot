@@ -162,7 +162,9 @@ async function check(dir, browser, desktop, phone, flow) {
           ? ["action", "en", "revision"]
           : action === "commit"
             ? ["action", "epoch", "revision", "sequence"]
-            : ["refresh", "finish", "sendCode"].includes(action)
+            : ["refresh", "review", "back", "finish", "sendCode"].includes(
+                  action,
+                )
               ? ["action", "revision"]
               : ["action"]
       if (
@@ -276,20 +278,30 @@ async function check(dir, browser, desktop, phone, flow) {
         if (step.state !== "review") errors.push("unexpected refresh")
         step = { ...step, revision: "account-refresh" }
       }
-      if (action === "finish") {
-        if (
-          step.state === "desktop" &&
-          actions.filter((x) => x === "finish").length === 1
-        ) {
-          step = {
-            ...step,
-            revision: "fallback-refresh",
-            reason: "stillSigningIn",
-          }
-          return route.fulfill({ json: step })
+      if (action === "review") {
+        if (step.state !== "desktop") errors.push("unexpected review")
+        step =
+          actions.filter((x) => x === "review").length === 1
+            ? {
+                ...step,
+                revision: "fallback-refresh",
+                reason: "stillSigningIn",
+              }
+            : { ...review(), attemptsUsed: 2 }
+      }
+      if (action === "back") {
+        if (step.state !== "review" || step.attemptsUsed !== 2)
+          errors.push("unexpected return")
+        step = {
+          state: "desktop",
+          path: wire,
+          attemptsUsed: 2,
+          revision: "back",
+          reason: "returned",
         }
-        if (step.state !== (success ? "review" : "desktop"))
-          errors.push("unexpected handback")
+      }
+      if (action === "finish") {
+        if (step.state !== "review") errors.push("unexpected handback")
         step = { state: "completed" }
         if (phone && !success) return route.abort("failed")
       }
@@ -686,6 +698,11 @@ async function check(dir, browser, desktop, phone, flow) {
           .locator("h3")
           .evaluate((el) => el === document.activeElement),
       )
+      await dialog.getByText(phone ? "Étape 2 sur 2" : "Step 2 of 2").waitFor()
+      assert.equal(
+        await button(dialog, "Back to site", "Retour au site").count(),
+        0,
+      )
       await choose("Refresh", "Actualiser")
       await choose("Zoom in", "Agrandir")
       await choose("Fit", "Ajuster")
@@ -741,8 +758,9 @@ async function check(dir, browser, desktop, phone, flow) {
     assert.equal(await retry.count(), 0)
     assert.equal(await page.locator("iframe, canvas").count(), 0)
     assert.equal(sockets, 0)
+    await dialog.getByText(phone ? "Étape 1 sur 2" : "Step 1 of 2").waitFor()
     await activate(fallback)
-    const finish = button(dialog, "I’m signed in", "Je suis connecté")
+    const inspect = button(dialog, "Review account", "Vérifier le compte")
     await dialog.locator("iframe:not([inert])").waitFor()
     await checkDialog()
     assert.equal(
@@ -795,18 +813,36 @@ async function check(dir, browser, desktop, phone, flow) {
       () => document.querySelector("input").value === "fixture",
     )
     await page.keyboard.press("Escape")
-    assert.ok(await finish.evaluate((el) => el === document.activeElement))
-    await activate(finish)
+    assert.ok(await inspect.evaluate((el) => el === document.activeElement))
+    await activate(inspect)
     await dialog.getByRole("alert").waitFor()
     await dialog.locator("iframe:not([inert])").waitFor()
     await checkDialog()
-    await activate(finish)
+    await activate(inspect)
+    await dialog.locator("img.ob-private-account").waitFor()
+    await checkDialog()
+    assert.equal(await page.locator("iframe").count(), 0)
+    assert.equal(actions.includes("finish"), false)
+    await choose("Back to site", "Retour au site")
+    await dialog.locator("iframe:not([inert])").waitFor()
+    assert.equal(await dialog.locator("img.ob-private-account").count(), 0)
+    await activate(inspect)
+    await dialog.locator("img.ob-private-account").waitFor()
+    await checkDialog()
+    await choose("Use this account", "Utiliser ce compte")
     if (phone) await choose("Check again", "Vérifier à nouveau")
     await page.getByText("Done").waitFor()
     assert.equal(await page.locator("dialog[open]").count(), 0)
-    assert.equal(sockets, 2)
+    assert.equal(sockets, 3)
     assert.deepEqual(inputs, ["paste username", "username"])
-    expectActions("finish", "finish", ...(phone ? ["status"] : []))
+    expectActions(
+      "review",
+      "review",
+      "back",
+      "review",
+      "finish",
+      ...(phone ? ["status"] : []),
+    )
     assert.deepEqual(errors, [])
     console.log(phone ? "French touch" : "English desktop", "passed", {
       sockets,

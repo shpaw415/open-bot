@@ -90,14 +90,17 @@ export class DesktopSteps {
   private identifier?: WebsiteView["identifier"]
   private reported = false
   constructor(
-    private chrome: WebsiteBrowser,
+    private start: () => WebsiteBrowser,
     private db: Db,
     private owner: string,
     private session: string,
     private current: () => boolean,
     private ai: boolean,
     private report?: (change: NonNullable<WebsiteView["loginChange"]>) => void,
-  ) {}
+  ) {
+    this.chrome = start()
+  }
+  private chrome: WebsiteBrowser
 
   get reviewed() {
     return this.step.state === "review" ? this.stamp : undefined
@@ -116,13 +119,46 @@ export class DesktopSteps {
     }
   }
   canFinish(revision: unknown) {
-    return (
-      (this.fallback || this.step.state === "review") &&
-      this.revision === revision
-    )
+    return !!this.reviewed && this.revision === revision
   }
-  failedHandback(reason: string) {
-    if (this.fallback) this.set({ ...this.step, reason })
+  private account(view: WebsiteView) {
+    if (
+      view.phase !== "account" ||
+      !view.image ||
+      !view.generation ||
+      !/^[a-f0-9]{64}$/.test(view.generation)
+    )
+      return
+    this.stamp = view.generation
+    return this.set({
+      state: "review",
+      image: view.image,
+      ...(this.confirmAgain && { error: "review_again" }),
+    })
+  }
+  private async reviewDesktop() {
+    this.chrome = this.start()
+    try {
+      const view = await this.chrome
+        .run({ action: "review" })
+        .catch((): WebsiteView => ({}))
+      if (!this.current()) return this.stop("closed")
+      return (
+        this.account(view) ??
+        this.set({
+          state: "desktop",
+          reason:
+            view.error &&
+            ["stillSigningIn", "wrongPage", "wrongTab", "tabClosed"].includes(
+              view.error,
+            )
+              ? view.error
+              : "notReady",
+        })
+      )
+    } finally {
+      this.chrome.close()
+    }
   }
   close() {
     this.viewer?.close(true)
@@ -233,19 +269,8 @@ export class DesktopSteps {
       if (this.aiChoices.has(view.phase)) return this.stop("ai_challenge")
       return this.set({ state: view.phase })
     }
-    if (
-      view.phase === "account" &&
-      view.image &&
-      view.generation &&
-      /^[a-f0-9]{64}$/.test(view.generation)
-    ) {
-      this.stamp = view.generation
-      return this.set({
-        state: "review",
-        image: view.image,
-        ...(this.confirmAgain && { error: "review_again" }),
-      })
-    }
+    const account = this.account(view)
+    if (account) return account
     if (
       view.phase &&
       ["username", "credentials", "password", "code"].includes(view.phase)
@@ -264,6 +289,22 @@ export class DesktopSteps {
 
   async handle(action: string, input: Record<string, unknown>) {
     if (!this.current()) return { state: "interrupted" }
+    // Never reopen guided entry after the second confirmed rejection.
+    if (this.failures === 2) {
+      if (action === "recheck" && this.reviewed) {
+        this.confirmAgain = true
+        return this.reviewDesktop()
+      }
+      if (input.revision !== this.revision) return this.result
+      if (action === "back" && this.reviewed)
+        return this.set({ state: "desktop", reason: "returned" })
+      if (
+        (action === "review" && this.fallback) ||
+        (action === "refresh" && this.reviewed)
+      )
+        return this.reviewDesktop()
+      return this.result
+    }
     if (action === "status" || action === "open") {
       if (this.step.state === "checking") return this.run({ action: "inspect" })
       return this.result

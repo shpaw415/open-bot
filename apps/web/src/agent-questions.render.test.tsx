@@ -2675,7 +2675,7 @@ test("only two rejections and a separate owner click expand the same dialog to o
       const frame = must(dialog.querySelector("iframe"))
       expect(new URL(frame.src).searchParams.get("path")).toBe(desktopPath)
       expect(frame.closest("[data-ob-ui-protected=true]")).toBeTruthy()
-      expect(button(dialog, "I’m signed in").disabled).toBe(true)
+      expect(button(dialog, "Review account").disabled).toBe(true)
       await act(async () =>
         trustedClick(must(dialog.querySelector('button[aria-label="Close"]'))),
       )

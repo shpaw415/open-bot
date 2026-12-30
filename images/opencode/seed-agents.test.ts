@@ -97,8 +97,8 @@ test("the desktop skill pairs each connection card name with its actual CLI serv
   expect(desktop).toContain("Se connecter à Steam Community")
   expect(desktop).toContain("Steam Guard")
   expect(desktop).toContain("Resume sign-in")
-  expect(desktop).toContain("**Use this account** in guided review")
-  expect(desktop).toContain("**I’m signed in** in the full viewer")
+  expect(desktop).toContain("Only **Use this account** confirms the choice")
+  expect(desktop).toContain("**Review account** opens the same preview")
 })
 
 test("AI website instructions distinguish chat, console and provider configuration", () => {
