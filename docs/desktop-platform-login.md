@@ -120,6 +120,8 @@ Each route uses a fixed HTTPS destination and return address. The US is the defa
 - The owner confirms the account. Control checks the tracked tab, page address, focus and visible sign-in fields. It cannot independently prove account identity. It closes the sign-in tab and opens a clean service page in that profile. The continuation contains a fixed receipt. The agent verifies the account and task before acting. Normal approval rules still apply.
 - Cancellation, logout and expiry close the owned tab without sending the continuation. Control records only the question, user, thread and service origin for cleanup after restart. It restores the viewer restriction before accepting connections and retries interrupted cleanup.
 
+The [cancellation investigation and fix plan](desktop-login-cancellation-plan.md) covers stale waiting receipts and proposed ways for the agent to learn the outcome and cancel its own request.
+
 ## Verification and rollout
 
 Public sign-in pages and local test fixtures cannot establish live support for every AI account. Check the existing-session path and the email, single-field code with explicit submission, phone and inbox approval steps where offered. Verify that password-only forms, account creation and third-party consent stop the guide without opening VNC or spending a try.
