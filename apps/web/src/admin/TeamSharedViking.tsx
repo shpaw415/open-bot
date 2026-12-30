@@ -1,3 +1,4 @@
+import { useDashboardText } from "../dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
@@ -62,6 +63,7 @@ export function TeamSharedViking({
   onDirtyChange,
   onUpdated,
 }: Props) {
+  const { tr } = useDashboardText()
   const saved = data.config.sharedViking ?? DEFAULT_SHARED
   const hasStoredKey = Boolean(data.secrets?.sharedViking?.hasKey)
   const op = useOperation()
@@ -177,7 +179,7 @@ export function TeamSharedViking({
         const parsed = Number(trimmed)
         if (!Number.isInteger(parsed) || parsed < 512 || parsed > 65536) {
           throw new Error(
-            "Memory limit must be an integer between 512 and 65536 MB.",
+            tr("Memory limit must be an integer between 512 and 65536 MB."),
           )
         }
         patch.memoryMb = parsed
@@ -190,7 +192,7 @@ export function TeamSharedViking({
         const parsed = Number(trimmed)
         if (!Number.isFinite(parsed) || parsed < 0.5 || parsed > 64) {
           throw new Error(
-            "CPU limit must be a number between 0.5 and 64 cores.",
+            tr("CPU limit must be a number between 0.5 and 64 cores."),
           )
         }
         patch.cpuCores = parsed
@@ -217,25 +219,25 @@ export function TeamSharedViking({
     if (updated.sharedVikingError) {
       return {
         warning: true,
-        message: `Saved, but syncing Shared OpenViking failed: ${updated.sharedVikingError}`,
+        message: tr("Saved, but syncing Shared OpenViking failed: {0}", updated.sharedVikingError),
       }
     }
     if (updated.sharedVikingApplying || updated.applying) {
       if (toggledOn && team) {
-        return "Shared OpenViking enabled. Starting ob-vk-team and switching idle desktops in the background…"
+        return tr("Shared OpenViking enabled. Starting ob-vk-team and switching idle desktops in the background…")
       }
       if (toggledOff) {
-        return "Shared OpenViking disabled. Applying changes in the background…"
+        return tr("Shared OpenViking disabled. Applying changes in the background…")
       }
-      return "Shared OpenViking settings saved. Applying changes in the background…"
+      return tr("Shared OpenViking settings saved. Applying changes in the background…")
     }
     if (toggledOff) {
-      return "Shared OpenViking disabled. Existing volumes were kept."
+      return tr("Shared OpenViking disabled. Existing volumes were kept.")
     }
     if (toggledOn && team) {
-      return "Shared OpenViking enabled. Idle desktops switch automatically; busy desktops switch on next restart."
+      return tr("Shared OpenViking enabled. Idle desktops switch automatically; busy desktops switch on next restart.")
     }
-    return "Shared OpenViking settings saved."
+    return tr("Shared OpenViking settings saved.")
   }
 
   function onSaveClick() {
@@ -247,13 +249,13 @@ export function TeamSharedViking({
   }
 
   const runtimeTag = liveRebuild?.rebuilding
-    ? "Rebuilding index…"
+    ? tr("Rebuilding index…")
     : liveStatus?.applying
       ? liveStatus.phase === "restarting"
         ? "Restarting…"
         : "Syncing…"
       : mismatch
-        ? "Rebuild required"
+        ? tr("Rebuild required")
         : liveStatus?.lastError
           ? "Error"
           : saved.enabled && team && saved.deployment === "managed"
@@ -266,36 +268,33 @@ export function TeamSharedViking({
 
   const hint = saved.enabled
     ? [
-        team ? "Active" : "Configured (Team mode off)",
+        team ? tr("Active") : tr("Configured (Team mode off)"),
         saved.deployment,
         runtimeTag,
       ]
         .filter(Boolean)
         .join(" · ")
-    : "Off (per-desktop OpenViking)"
+    : tr("Off (per-desktop OpenViking)")
 
   return (
     <Panel
-      title="Shared OpenViking (Company memory)"
+      title={tr("Shared OpenViking (Company memory)")}
       hint={hint}
       dirty={dirty}
       defaultOpen={defaultOpen}
     >
       <Stack spacing={1}>
         <Typography variant="body2">
-          Run one shared OpenViking server for the whole company in Team mode.
-          Each employee keeps private personal memory and sessions, while
-          sharing company knowledge, shared skills, and role-scoped projects.
+          {tr("Run one shared OpenViking server for the whole company in Team mode. Each employee keeps private personal memory and sessions, while sharing company knowledge, shared skills, and role-scoped projects.")}
         </Typography>
         {!team && (
           <Alert severity="info">
-            Shared OpenViking takes effect only while Application mode is set to
-            Team. You can configure it now before switching.
+            {tr("Shared OpenViking takes effect only while Application mode is set to Team. You can configure it now before switching.")}
           </Alert>
         )}
         <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
           <FormControlLabel
-            label="Enable shared OpenViking for Team mode"
+            label={tr("Enable shared OpenViking for Team mode")}
             control={
               <CheckBox
                 disabled={busy}
@@ -312,16 +311,16 @@ export function TeamSharedViking({
           />
           {saved.enabled && team && (
             <Chip size="small" color="success">
-              Active
+              {tr("Active")}
             </Chip>
           )}
           {inProgress && (
             <Chip size="small" color="primary">
               {liveRebuild?.rebuilding
-                ? "Rebuilding index…"
+                ? tr("Rebuilding index…")
                 : liveStatus?.phase === "restarting"
-                  ? "Restarting…"
-                  : "Syncing…"}
+                  ? tr("Restarting…")
+                  : tr("Syncing…")}
             </Chip>
           )}
           {!inProgress &&
@@ -330,7 +329,7 @@ export function TeamSharedViking({
             saved.deployment === "managed" &&
             liveStatus?.running === true && (
               <Chip size="small" color="success">
-                Running
+                {tr("Running")}
               </Chip>
             )}
           {!inProgress &&
@@ -339,42 +338,38 @@ export function TeamSharedViking({
             saved.deployment === "managed" &&
             liveStatus?.running === false && (
               <Chip size="small" color="warning">
-                Stopped
+                {tr("Stopped")}
               </Chip>
             )}
         </Stack>
         {mismatch && !liveRebuild?.rebuilding && (
           <Alert severity="warning">
-            <strong>Shared memory index rebuild required:</strong> the existing
-            index was built with{" "}
-            <code>{mismatch.existing.model || "unknown model"}</code> (
-            {mismatch.existing.dimension} dimensions), while Team OpenViking
-            models now selects <code>{mismatch.expected.model}</code> (
-            {mismatch.expected.dimension} dimensions). Documents, memories, and
-            skills stay intact; click <strong>Rebuild memory index</strong>{" "}
-            below to re-embed all accounts.
+            <strong>{tr("Shared memory index rebuild required:")}</strong>{tr(" the existing index was built with")}{" "}
+            <code>{mismatch.existing.model || tr("unknown model")}</code> (
+            {mismatch.existing.dimension}{tr(" dimensions), while Team OpenViking models now selects ")}<code>{mismatch.expected.model}</code> (
+            {mismatch.expected.dimension}{tr(" dimensions). Documents, memories, and skills stay intact; click ")}<strong>{tr("Rebuild memory index")}</strong>{" "}
+            {tr("below to re-embed all accounts.")}
           </Alert>
         )}
         {liveRebuild?.rebuilding && (
           <Alert severity="info">
-            Rebuilding shared memory index ({liveRebuild.phase})…{" "}
+            {tr("Rebuilding shared memory index (")}{liveRebuild.phase})…{" "}
             {liveRebuild.accountsTotal > 0
-              ? `accounts ${liveRebuild.accountsDone}/${liveRebuild.accountsTotal}`
-              : "preparing container"}
+              ? tr("accounts {0}/{1}", liveRebuild.accountsDone, liveRebuild.accountsTotal)
+              : tr("preparing container")}
             {liveRebuild.scanned > 0
-              ? ` · ${liveRebuild.rebuilt}/${liveRebuild.scanned} record(s) re-embedded`
+              ? tr(" · {0}/{1} record(s) re-embedded", liveRebuild.rebuilt, liveRebuild.scanned)
               : ""}
-            . Status updates automatically.
+            {tr(". Status updates automatically.")}
           </Alert>
         )}
         {!liveRebuild?.rebuilding && liveRebuild?.phase === "done" && (
           <Alert severity={liveRebuild.failed > 0 ? "warning" : "success"}>
-            Shared memory index rebuilt across {liveRebuild.accountsDone}{" "}
-            account(s) ({liveRebuild.rebuilt} of {liveRebuild.scanned} record(s)
-            re-embedded
-            {liveRebuild.failed > 0 ? `, ${liveRebuild.failed} failed` : ""}).
+            {tr("Shared memory index rebuilt across ")}{liveRebuild.accountsDone}{" "}
+            {tr("account(s) (")}{liveRebuild.rebuilt}{tr(" of ")}{liveRebuild.scanned}{tr(" record(s) re-embedded")}
+            {liveRebuild.failed > 0 ? tr(", {0} failed", liveRebuild.failed) : ""}).
             {liveRebuild.backupKept
-              ? " Previous index backup was kept because some records failed."
+              ? tr(" Previous index backup was kept because some records failed.")
               : ""}
           </Alert>
         )}
@@ -382,24 +377,24 @@ export function TeamSharedViking({
           liveRebuild?.phase === "error" &&
           liveRebuild.lastError && (
             <Alert severity="error">
-              Shared memory index rebuild failed: {liveRebuild.lastError}
+              {tr("Shared memory index rebuild failed: ")}{liveRebuild.lastError}
             </Alert>
           )}
         {!liveRebuild?.rebuilding && liveStatus?.applying && (
           <Alert severity="info">
             {liveStatus.phase === "restarting"
-              ? "Restarting ob-vk-team in the background… Status updates automatically."
-              : "Applying Shared OpenViking container changes in the background… Status updates automatically."}
+              ? tr("Restarting ob-vk-team in the background… Status updates automatically.")
+              : tr("Applying Shared OpenViking container changes in the background… Status updates automatically.")}
           </Alert>
         )}
         {!inProgress && liveStatus?.lastError && (
           <Alert severity="error">
-            Shared OpenViking sync failed: {liveStatus.lastError}
+            {tr("Shared OpenViking sync failed: ")}{liveStatus.lastError}
           </Alert>
         )}
         {liveStatus?.indexEmbedding && !mismatch && (
           <Typography variant="caption" color="textSecondary">
-            Active shared index:{" "}
+            {tr("Active shared index:")}{" "}
             <code>{liveStatus.indexEmbedding.model || "legacy"}</code> (
             {liveStatus.indexEmbedding.dimension} dimensions)
           </Typography>
@@ -407,7 +402,7 @@ export function TeamSharedViking({
         <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ rowGap: 1 }}>
           <Select
             name="shared-viking-deployment"
-            label="Deployment"
+            label={tr("Deployment")}
             value={deployment}
             disabled={busy}
             sx={{ width: 240 }}
@@ -418,12 +413,12 @@ export function TeamSharedViking({
               }))
             }
           >
-            <option value="managed">Managed container (ob-vk-team)</option>
-            <option value="external">External OpenViking server</option>
+            <option value="managed">{tr("Managed container (ob-vk-team)")}</option>
+            <option value="external">{tr("External OpenViking server")}</option>
           </Select>
           <Select
             name="shared-viking-company-write"
-            label="Company-wide write policy"
+            label={tr("Company-wide write policy")}
             value={companyWritePolicy}
             disabled={busy}
             sx={{ width: 240 }}
@@ -434,12 +429,12 @@ export function TeamSharedViking({
               }))
             }
           >
-            <option value="admin">Admins only</option>
-            <option value="all">All employees</option>
+            <option value="admin">{tr("Admins only")}</option>
+            <option value="all">{tr("All employees")}</option>
           </Select>
         </Stack>
         <FormControlLabel
-          label="Include accessible/active project context in automatic session recall"
+          label={tr("Include accessible/active project context in automatic session recall")}
           control={
             <CheckBox
               disabled={busy}
@@ -456,7 +451,7 @@ export function TeamSharedViking({
         {deployment === "managed" ? (
           <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ rowGap: 1 }}>
             <TextField
-              label="Container RAM (MB)"
+              label={tr("Container RAM (MB)")}
               type="number"
               placeholder="3072"
               value={memoryMb}
@@ -470,7 +465,7 @@ export function TeamSharedViking({
               }
             />
             <TextField
-              label="Container CPU cores"
+              label={tr("Container CPU cores")}
               type="number"
               placeholder="2"
               value={cpuCores}
@@ -495,17 +490,17 @@ export function TeamSharedViking({
                         onUpdated({ sharedVikingStatus: res.status })
                       }
                       if (res.applying) {
-                        return "Restart started for ob-vk-team. Waiting for container health…"
+                        return tr("Restart started for ob-vk-team. Waiting for container health…")
                       }
                       return res.running
-                        ? "Shared OpenViking container restarted."
-                        : "Restart requested, but container is not running yet."
+                        ? tr("Shared OpenViking container restarted.")
+                        : tr("Restart requested, but container is not running yet.")
                     })
                   }
                 >
                   {liveStatus?.applying && liveStatus.phase === "restarting"
-                    ? "Restarting ob-vk-team…"
-                    : "Restart ob-vk-team"}
+                    ? tr("Restarting ob-vk-team…")
+                    : tr("Restart ob-vk-team")}
                 </Button>
                 <Button
                   variant={mismatch ? "contained" : "outlined"}
@@ -514,8 +509,8 @@ export function TeamSharedViking({
                   onClick={() => setConfirmRebuild(true)}
                 >
                   {liveRebuild?.rebuilding
-                    ? "Rebuilding memory index…"
-                    : "Rebuild memory index"}
+                    ? tr("Rebuilding memory index…")
+                    : tr("Rebuild memory index")}
                 </Button>
               </>
             )}
@@ -529,7 +524,7 @@ export function TeamSharedViking({
               sx={{ rowGap: 1 }}
             >
               <TextField
-                label="External OpenViking URL"
+                label={tr("External OpenViking URL")}
                 placeholder="https://viking.company.internal"
                 value={externalUrl}
                 disabled={busy}
@@ -543,7 +538,7 @@ export function TeamSharedViking({
               />
               <Select
                 name="shared-viking-auth-mode"
-                label="Upstream auth mode"
+                label={tr("Upstream auth mode")}
                 value={externalAuthMode}
                 disabled={busy}
                 sx={{ width: 200 }}
@@ -555,18 +550,18 @@ export function TeamSharedViking({
                   }))
                 }
               >
-                <option value="trusted">Trusted gateway mode</option>
-                <option value="api_key">API key mode</option>
+                <option value="trusted">{tr("Trusted gateway mode")}</option>
+                <option value="api_key">{tr("API key mode")}</option>
               </Select>
               <TextField
-                label="Root API key"
+                label={tr("Root API key")}
                 type="password"
                 placeholder={
                   clearRootKey
-                    ? "(will be cleared on save)"
+                    ? tr("(will be cleared on save)")
                     : hasStoredKey
-                      ? "(stored — leave blank to keep)"
-                      : "Required"
+                      ? tr("(stored — leave blank to keep)")
+                      : tr("Required")
                 }
                 value={externalRootKey}
                 disabled={busy}
@@ -594,8 +589,8 @@ export function TeamSharedViking({
                         rootKey: externalRootKey.trim() || undefined,
                       })
                       const msg = res.ok
-                        ? `Connected — health ok, admin API ok${res.accounts !== null ? ` (${res.accounts} accounts)` : ""}.`
-                        : res.error || "Connection test failed."
+                        ? tr("Connected — health ok, admin API ok{0}.", res.accounts !== null ? tr(" ({0} accounts)", res.accounts) : "")
+                        : res.error || tr("Connection test failed.")
                       setTestResult({ ok: res.ok, message: msg })
                       return { message: msg, warning: !res.ok }
                     } catch (error) {
@@ -608,14 +603,14 @@ export function TeamSharedViking({
                           ? (error.body as { error: string }).error
                           : error instanceof Error
                             ? error.message
-                            : "Connection test failed."
+                            : tr("Connection test failed.")
                       setTestResult({ ok: false, message: detail })
                       throw new Error(detail)
                     }
                   })
                 }
               >
-                Test connection
+                {tr("Test connection")}
               </Button>
               {hasStoredKey && !clearRootKey && (
                 <Button
@@ -630,7 +625,7 @@ export function TeamSharedViking({
                     }))
                   }
                 >
-                  Clear stored key
+                  {tr("Clear stored key")}
                 </Button>
               )}
             </Stack>
@@ -644,7 +639,7 @@ export function TeamSharedViking({
           </Stack>
         )}
         <Actions
-          label="Save shared OpenViking"
+          label={tr("Save shared OpenViking")}
           busy={busy}
           dirty={dirty}
           cancel={reset}
@@ -656,16 +651,16 @@ export function TeamSharedViking({
         <AccessibleDialog open onClose={() => setConfirmToggle(null)}>
           <DialogTitle>
             {confirmToggle
-              ? "Enable Shared OpenViking?"
-              : "Disable Shared OpenViking?"}
+              ? tr("Enable Shared OpenViking?")
+              : tr("Disable Shared OpenViking?")}
           </DialogTitle>
           <DialogContent>
             {confirmToggle
-              ? "All Team desktops will route memory through the shared OpenViking gateway with per-employee private memory and project access control. Idle desktops restart onto the shared endpoint; busy desktops switch on their next restart. Existing per-desktop OpenViking volumes are kept intact."
-              : "Desktops will return to individual per-desktop OpenViking containers on their next idle restart. The shared OpenViking volume is kept intact."}
+              ? tr("All Team desktops will route memory through the shared OpenViking gateway with per-employee private memory and project access control. Idle desktops restart onto the shared endpoint; busy desktops switch on their next restart. Existing per-desktop OpenViking volumes are kept intact.")
+              : tr("Desktops will return to individual per-desktop OpenViking containers on their next idle restart. The shared OpenViking volume is kept intact.")}
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setConfirmToggle(null)}>Cancel</Button>
+            <Button onClick={() => setConfirmToggle(null)}>{tr("Cancel")}</Button>
             <Button
               variant="contained"
               disabled={busy}
@@ -674,23 +669,19 @@ export function TeamSharedViking({
                 void op.run("shared", commitSave)
               }}
             >
-              {confirmToggle ? "Enable" : "Disable"}
+              {confirmToggle ? tr("Enable") : tr("Disable")}
             </Button>
           </DialogActions>
         </AccessibleDialog>
       )}
       {confirmRebuild && (
         <AccessibleDialog open onClose={() => setConfirmRebuild(false)}>
-          <DialogTitle>Rebuild shared OpenViking memory index?</DialogTitle>
+          <DialogTitle>{tr("Rebuild shared OpenViking memory index?")}</DialogTitle>
           <DialogContent>
-            <code>ob-vk-team</code> will restart with a fresh vector collection
-            matching the configured Team embedding model, and re-embed every
-            company and project account. All stored documents, memories, and
-            skills stay intact, and the previous vector index is backed up until
-            the new container boots cleanly.
+            <code>ob-vk-team</code>{tr(" will restart with a fresh vector collection matching the configured Team embedding model, and re-embed every company and project account. All stored documents, memories, and skills stay intact, and the previous vector index is backed up until the new container boots cleanly.")}
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setConfirmRebuild(false)}>Cancel</Button>
+            <Button onClick={() => setConfirmRebuild(false)}>{tr("Cancel")}</Button>
             <Button
               variant="contained"
               disabled={busy || inProgress}
@@ -702,13 +693,13 @@ export function TeamSharedViking({
                     onUpdated({ sharedVikingStatus: res.status })
                   }
                   if (res.rebuilding) {
-                    return "Shared memory index rebuild started in the background…"
+                    return tr("Shared memory index rebuild started in the background…")
                   }
-                  return `Shared memory index rebuilt (${res.rebuild.rebuilt} of ${res.rebuild.scanned} record(s) re-embedded).`
+                  return tr("Shared memory index rebuilt ({0} of {1} record(s) re-embedded).", res.rebuild.rebuilt, res.rebuild.scanned)
                 })
               }}
             >
-              Rebuild index
+              {tr("Rebuild index")}
             </Button>
           </DialogActions>
         </AccessibleDialog>

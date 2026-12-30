@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
@@ -105,6 +106,7 @@ export function ComposerPickers({
   disabled?: boolean
   modelButtonId?: string
 }) {
+  const { tr } = useDashboardText()
   const { ids, toggle } = useModelFavorites(userId)
   const [modelOpen, setModelOpen] = useState(false)
   const [effortOpen, setEffortOpen] = useState(false)
@@ -120,7 +122,7 @@ export function ComposerPickers({
   const selected = models.find((item) => modelKey(item) === model)
   const retired = retiredChatRef(model)
   const modelLabel = retired
-    ? `Retired · ${model} · Choose another model`
+    ? tr("Retired · {0} · Choose another model", model)
     : selected ? modelTitle(selected) : model || "Model"
   const modelName = selected?.name || selected?.modelID || model.split("/").pop() || "Modèle"
 
@@ -177,7 +179,7 @@ export function ComposerPickers({
         endIcon={<ChevronDownIcon width={16} height={16} />}
         className="ob-composer-picker"
         title={modelLabel}
-        aria-label={`Modèle : ${modelLabel}`}
+        aria-label={tr("Modèle : {0}", modelLabel)}
         sx={{
           maxWidth: mobile ? 150 : 220,
           minWidth: 0,
@@ -186,7 +188,7 @@ export function ComposerPickers({
         }}
       >
         <Box Element="span" className="ob-composer-picker-label">
-          {retired ? "Modèle retiré" : selected?.deprecated ? `Obsolète · ${modelName}` : modelName}
+          {retired ? tr("Modèle retiré") : selected?.deprecated ? tr("Obsolète · {0}", modelName) : modelName}
         </Box>
       </Button>
       <Menu
@@ -230,7 +232,7 @@ export function ComposerPickers({
             }}
           >
             <TextField
-              label="Search models"
+              label={tr.label("chat.models")}
               value={query}
               ref={searchRef}
               onChange={(event) => setQuery(event.currentTarget.value)}
@@ -267,8 +269,8 @@ export function ComposerPickers({
                     data-ob-menu-item=""
                     aria-label={
                       favorite
-                        ? `Unfavorite ${modelTitle(item)}`
-                        : `Favorite ${modelTitle(item)}`
+                        ? tr("Unfavorite {0}", modelTitle(item))
+                        : tr("Favorite {0}", modelTitle(item))
                     }
                     aria-pressed={favorite}
                     onClick={() => toggle(id)}
@@ -289,7 +291,7 @@ export function ComposerPickers({
             })}
             {filtered.length === 0 ? (
               <ListItemButton disabled>
-                <ListItemText primary="No model matches" />
+                <ListItemText primary={tr.label("chat.noModel")} />
               </ListItemButton>
             ) : null}
           </List>
@@ -309,12 +311,10 @@ export function ComposerPickers({
         className="ob-composer-picker"
         title={
           noVariants
-            ? "Indisponible pour ce modèle"
-            : "Réflexion — s’applique à votre prochain message dans toutes les conversations"
+            ? tr("Indisponible pour ce modèle")
+            : tr("Réflexion — s’applique à votre prochain message dans toutes les conversations")
         }
-        aria-label={`Réflexion : ${
-          noVariants ? "défaut" : effort ? effortLabel(effort) : "défaut"
-        }`}
+        aria-label={tr("Réflexion : {0}", noVariants ? (tr.fr ? "défaut" : "default") : effort ? effortLabel(effort, tr.fr) : (tr.fr ? "défaut" : "default"))}
         sx={{
           maxWidth: mobile ? 130 : 190,
           minWidth: 0,
@@ -323,10 +323,10 @@ export function ComposerPickers({
         }}
       >
         <Box Element="span" className="ob-composer-picker-label">
-          {mobile && <span className="ob-effort-caption">Réflexion</span>}
-          {mobile ? (noVariants || !effort ? 'Auto' : effortLabel(effort)) : noVariants
-            ? "Réflexion : défaut"
-            : `Réflexion : ${effort ? effortLabel(effort).toLowerCase() : "défaut"}`}
+          {mobile && <span className="ob-effort-caption">{tr("Réflexion")}</span>}
+          {mobile ? (noVariants || !effort ? 'Auto' : effortLabel(effort, tr.fr)) : noVariants
+            ? tr("Réflexion : défaut")
+            : tr("Réflexion : {0}", effort ? effortLabel(effort, tr.fr).toLowerCase() : (tr.fr ? "défaut" : "default"))}
         </Box>
       </Button>
       <Menu
@@ -348,12 +348,12 @@ export function ComposerPickers({
               }}
             >
               <ListItemText
-                primary={value === "" ? "Défaut du modèle" : effortLabel(value)}
+                primary={value === "" ? tr("Défaut du modèle") : effortLabel(value, tr.fr)}
                 secondary={
                   value === ""
-                    ? "Laisser le modèle décider"
+                    ? tr("Laisser le modèle décider")
                     : value === effort
-                      ? "Actuel"
+                      ? tr("Actuel")
                       : undefined
                 }
               />
@@ -361,11 +361,11 @@ export function ComposerPickers({
           ))}
           {noVariants ? (
             <ListItemButton disabled>
-              <ListItemText primary="Indisponible pour ce modèle" />
+              <ListItemText primary={tr("Indisponible pour ce modèle")} />
             </ListItemButton>
           ) : null}
           <Box Element="p" className="ob-composer-menu-note">
-            S’applique à votre prochain message dans toutes les conversations.
+            {tr("S’applique à votre prochain message dans toutes les conversations.")}
           </Box>
         </Box>
       </Menu>

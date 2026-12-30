@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import AutoComplete from "@shpaw415/mui-lite/AutoComplete"
 import Box from "@shpaw415/mui-lite/Box"
 import Typography from "@shpaw415/mui-lite/Typography"
@@ -62,12 +63,13 @@ function FavoriteStar({
   title: string
   onToggle: () => void
 }) {
+  const { tr } = useDashboardText()
   return (
     <Box
       Element="span"
       role="button"
       tabIndex={0}
-      aria-label={pressed ? `Unfavorite ${title}` : `Favorite ${title}`}
+      aria-label={pressed ? tr("Unfavorite {0}", title) : tr("Favorite {0}", title)}
       aria-pressed={pressed}
       onMouseDown={(event) => {
         event.preventDefault()
@@ -120,6 +122,7 @@ export function ModelSelect({
   userId: string
   leading?: { id: string; title: string }
 }) {
+  const { tr } = useDashboardText()
   const { ids, toggle } = useModelFavorites(userId)
   const [query, setQuery] = useState<string | null>(null)
   const inputId = `ob-model-${name}`
@@ -171,7 +174,7 @@ export function ModelSelect({
   }, [models, ids, value, leadingId, leadingTitle])
 
   const selected = options.find((item) => item.id === value)
-  const display = selected?.title ?? (retiredChatRef(value) ? `Retired · ${value} · Choose another model` : "")
+  const display = selected?.title ?? (retiredChatRef(value) ? tr("Retired · {0} · Choose another model", value) : "")
 
   useEffect(() => {
     const input = document.getElementById(inputId)

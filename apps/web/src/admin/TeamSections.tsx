@@ -1,3 +1,4 @@
+import { useDashboardText } from "../dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
@@ -20,6 +21,7 @@ export function Panel({
   defaultOpen?: boolean
   children: ReactNode
 }) {
+  const { tr } = useDashboardText()
   const [visited, setVisited] = useState(defaultOpen)
   const content = (
     <details
@@ -31,7 +33,7 @@ export function Panel({
     >
       <summary style={{ cursor: "pointer", paddingBlock: 6 }}>
         <strong>{title}</strong>
-        {dirty && <strong> · Unsaved</strong>}{" "}
+        {dirty && <strong>{tr(" · Unsaved")}</strong>}{" "}
         <small style={{ marginInlineStart: 6 }}>{hint}</small>
       </summary>
       {visited && (
@@ -63,6 +65,7 @@ export function Actions({
   cancel: () => void
   save: () => void
 }) {
+  const { tr } = useDashboardText()
   return (
     <Stack direction="row" spacing={1} flexWrap="wrap">
       <Button variant="contained" disabled={busy || !dirty} onClick={save}>
@@ -70,7 +73,7 @@ export function Actions({
       </Button>
       {dirty && (
         <Button disabled={busy} onClick={cancel}>
-          Cancel
+          {tr("Cancel")}
         </Button>
       )}
     </Stack>
@@ -78,6 +81,7 @@ export function Actions({
 }
 
 export function useLoad<T>(load: () => Promise<T>) {
+  const { tr } = useDashboardText()
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState("")
   const [attempt, setAttempt] = useState(0)
@@ -93,7 +97,7 @@ export function useLoad<T>(load: () => Promise<T>) {
           setError(
             caught instanceof Error
               ? caught.message
-              : "Unable to load settings.",
+              : tr("Unable to load settings."),
           )
       },
     )
@@ -110,7 +114,7 @@ export function useLoad<T>(load: () => Promise<T>) {
           setAttempt(attempt + 1)
         }}
       >
-        Retry
+        {tr("Retry")}
       </Button>
     </Alert>
   ) : (
@@ -121,6 +125,7 @@ export function useLoad<T>(load: () => Promise<T>) {
 
 type Result = { message: string; warning: boolean }
 export function useOperation() {
+  const { tr } = useDashboardText()
   const pending = useRef(false)
   const [scope, setScope] = useState("")
   const [result, setResult] = useState<{
@@ -147,7 +152,7 @@ export function useOperation() {
     } catch (error) {
       setResult({
         scope: id,
-        message: error instanceof Error ? error.message : "Request failed.",
+        message: error instanceof Error ? error.message : tr("Request failed."),
         severity: "error",
       })
     } finally {
@@ -160,7 +165,7 @@ export function useOperation() {
   }
   function feedback(id: string) {
     return scope === id ? (
-      <output>Applying changes…</output>
+      <output>{tr("Applying changes…")}</output>
     ) : result?.scope === id ? (
       <Alert severity={result.severity} onClose={() => clear(id)}>
         {result.message}

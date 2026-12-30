@@ -1,3 +1,4 @@
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
@@ -53,6 +54,7 @@ function TargetPicker({ scope, value, change }: {
   value: string
   change: (value: string) => void
 }) {
+  const { tr } = useDashboardText()
   const list = useId()
   const [options, setOptions] = useState<Target[]>()
   useEffect(() => {
@@ -65,14 +67,14 @@ function TargetPicker({ scope, value, change }: {
   return (
     <div>
       <label>
-        {scope === "thread" ? "Thread" : scope === "folder" ? "Folder" : "Persona"} ID
-        <input style={field} required list={list} value={value} autoComplete="off" placeholder="Choose or enter ID"
+        {scope === "thread" ? tr("Thread") : scope === "folder" ? tr("Folder") : tr("Persona")} ID
+        <input style={field} required list={list} value={value} autoComplete="off" placeholder={tr("Choose or enter ID")}
           onInput={e => change(e.currentTarget.value)} />
       </label>
       <datalist id={list}>
         {options?.map(row => <option key={row.id} value={row.id} label={row.name || row.title} />)}
       </datalist>
-      {options?.length === 0 && <small>No suggestions available. Enter an ID.</small>}
+      {options?.length === 0 && <small>{tr("No suggestions available. Enter an ID.")}</small>}
     </div>
   )
 }
@@ -82,6 +84,7 @@ function MiddlewareCard({ plugin, busy, save }: {
   busy: boolean
   save: (settings: Settings) => Promise<void>
 }) {
+  const { tr } = useDashboardText()
   const { permissions, settings, last } = plugin
   const access = useId()
   const [draft, setDraft] = useState<Settings>()
@@ -108,58 +111,58 @@ function MiddlewareCard({ plugin, busy, save }: {
       setDraft(undefined)
       setSaved(true)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save middleware settings.")
+      setError(err instanceof Error ? err.message : tr("Could not save middleware settings."))
     }
   }
 
   return (
     <Paper variant="outlined" sx={{ p: 2, minWidth: 0, overflowWrap: "anywhere" }}>
       <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-        <legend><strong>{plugin.name}</strong> ({plugin.pluginId}) · {settings.enabled ? "On" : "Off"}</legend>
+        <legend><strong>{plugin.name}</strong> ({plugin.pluginId}) · {settings.enabled ? tr("On") : tr("Off")}</legend>
         <Stack spacing={1.5} sx={{ mt: 1 }}>
-          {!plugin.enabled && <Alert severity="info">Plugin disabled. Middleware won’t run until you enable the plugin under Installed.</Alert>}
+          {!plugin.enabled && <Alert severity="info">{tr("Plugin disabled. Middleware won’t run until you enable the plugin under Installed.")}</Alert>}
           <div id={access}>
-            When enabled, this plugin can read message content in the selected scope.
-            {permissions.modify && " It can modify messages."}
-            {permissions.cancel && " It can cancel messages."}
-            {permissions.stream && " It can access streaming content."}
-            <div>Events: {permissions.events.join(", ")}</div>
+            {tr("When enabled, this plugin can read message content in the selected scope.")}
+            {permissions.modify && tr(" It can modify messages.")}
+            {permissions.cancel && tr(" It can cancel messages.")}
+            {permissions.stream && tr(" It can access streaming content.")}
+            <div>{tr("Events: ")}{permissions.events.join(", ")}</div>
           </div>
           <label>
             <input type="checkbox" checked={form.enabled} aria-describedby={access}
-              onChange={e => edit({ enabled: e.currentTarget.checked })} /> Enable message middleware
+              onChange={e => edit({ enabled: e.currentTarget.checked })} />{tr(" Enable message middleware")}
           </label>
           <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit,minmax(min(100%, 13rem),1fr))" }}>
-            <label>Scope
+            <label>{tr("Scope")}
               <select style={field} value={form.scope}
                 onChange={e => edit({ scope: e.currentTarget.value as Settings["scope"], target: "" })}>
-                <option value="all">All threads</option>
-                <option value="thread">One thread</option>
-                <option value="folder">One folder</option>
-                <option value="persona">One persona</option>
+                <option value="all">{tr("All threads")}</option>
+                <option value="thread">{tr("One thread")}</option>
+                <option value="folder">{tr("One folder")}</option>
+                <option value="persona">{tr("One persona")}</option>
               </select>
             </label>
             {form.scope !== "all" && <TargetPicker key={form.scope} scope={form.scope} value={form.target} change={target => edit({ target })} />}
-            <label>Priority (0–100)
+            <label>{tr("Priority (0–100)")}
               <input style={field} type="number" required min={0} max={100} step={1}
                 aria-invalid={!validPriority} value={Number.isNaN(form.priority) ? "" : form.priority}
                 onInput={e => edit({ priority: e.currentTarget.valueAsNumber })} />
             </label>
-            <label>On failure
+            <label>{tr("On failure")}
               <select style={field} value={form.failure} onChange={e => edit({ failure: e.currentTarget.value as Settings["failure"] })}>
-                <option value="block">Block the message</option>
-                <option value="skip">Skip plugin and continue</option>
+                <option value="block">{tr("Block the message")}</option>
+                <option value="skip">{tr("Skip plugin and continue")}</option>
               </select>
             </label>
           </div>
           <Typography variant="body2">
-            {last ? `Last run: ${last.event} · ${last.action} · ${last.ms} ms · ${new Date(last.at).toLocaleString()}` : "No runs recorded."}
+            {last ? tr("Last run: {0} · {1} · {2} ms · {3}", last.event, last.action, last.ms, new Date(last.at).toLocaleString(tr.locale)) : tr("No runs recorded.")}
           </Typography>
           {error && <div role="alert">{error}</div>}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <Button variant="contained" size="small" disabled={!canSave} onClick={() => void submit()}>Save</Button>
-            <Button size="small" disabled={!draft || busy} onClick={() => edit(settings)}>Discard</Button>
-            <output>{!validPriority ? "Enter a whole number from 0 to 100." : needsTarget ? `Enter a ${form.scope} ID.` : draft ? "Unsaved changes" : saved ? "Saved" : ""}</output>
+            <Button variant="contained" size="small" disabled={!canSave} onClick={() => void submit()}>{tr("Save")}</Button>
+            <Button size="small" disabled={!draft || busy} onClick={() => edit(settings)}>{tr("Discard")}</Button>
+            <output>{!validPriority ? tr("Enter a whole number from 0 to 100.") : needsTarget ? tr("Enter a {0} ID.", form.scope) : draft ? tr("Unsaved changes") : saved ? tr("Saved") : ""}</output>
           </div>
         </Stack>
       </fieldset>
@@ -168,6 +171,8 @@ function MiddlewareCard({ plugin, busy, save }: {
 }
 
 export function MiddlewareSettings({ active }: { active: boolean }) {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [plugins, setPlugins] = useState<Plugin[]>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -185,12 +190,12 @@ export function MiddlewareSettings({ active }: { active: boolean }) {
       setPlugins(result.plugins)
     } catch (err) {
       if (body) throw err
-      setError(err instanceof Error ? err.message : "Could not load middleware settings.")
+      setError(err instanceof Error ? err.message : liveText.current.tr("Could not load middleware settings."))
     } finally {
       pending.current = false
       setBusy(false)
     }
-  }, [])
+  }, [liveText])
   useEffect(() => { if (active) void request() }, [active, request])
 
   if (!active && !plugins) return null
@@ -198,13 +203,13 @@ export function MiddlewareSettings({ active }: { active: boolean }) {
     <div hidden={!active}>
       <Stack spacing={2}>
         <div>
-          <strong>Message middleware</strong>{" "}
-          <Button size="small" disabled={busy} onClick={() => void request()}>Refresh</Button>
-          <Typography variant="body2">Review each plugin’s access before enabling it. Changes apply when you save.</Typography>
+          <strong>{tr("Message middleware")}</strong>{" "}
+          <Button size="small" disabled={busy} onClick={() => void request()}>{tr("Refresh")}</Button>
+          <Typography variant="body2">{tr("Review each plugin’s access before enabling it. Changes apply when you save.")}</Typography>
         </div>
-        {busy && <output>Updating middleware…</output>}
+        {busy && <output>{tr("Updating middleware…")}</output>}
         {error && <div role="alert">{error}</div>}
-        {plugins?.length === 0 && <Typography>No installed plugins provide message middleware.</Typography>}
+        {plugins?.length === 0 && <Typography>{tr("No installed plugins provide message middleware.")}</Typography>}
         {plugins?.map(plugin => (
           <MiddlewareCard key={`${plugin.pluginId}:${plugin.installId}:${plugin.digest}`} plugin={plugin} busy={busy}
             save={settings => request({ pluginId: plugin.pluginId, installId: plugin.installId, digest: plugin.digest, settings })} />

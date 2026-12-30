@@ -1,7 +1,7 @@
+import { useDashboardText } from "./dashboard-language"
 import { CloseIcon } from "./icons"
 import { type JoinedFile, joinedImage } from "./join-file"
 import { LightboxImageButton } from "./MediaDownload"
-import { THREADS_UI } from "./texts"
 
 // Files attached to the not-yet-sent composer message (pasted, dropped or
 // picked). Images get a real preview tile — large enough to verify the
@@ -35,6 +35,7 @@ function RemoveButton({
   disabled?: boolean
   onRemove: () => void
 }) {
+  const { THREADS_UI } = useDashboardText()
   const label = THREADS_UI.removeJoined(name)
   return (
     <button
@@ -59,6 +60,7 @@ export function JoinedFiles({
   disabled?: boolean
   onRemove: (id: string) => void
 }) {
+  const { THREADS_UI } = useDashboardText()
   if (files.length === 0) return null
   return (
     <ul className="ob-join-files" aria-label={THREADS_UI.joinedFiles}>

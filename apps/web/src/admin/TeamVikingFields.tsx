@@ -1,3 +1,4 @@
+import { useDashboardText } from "../dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
@@ -40,6 +41,7 @@ export function TeamVikingFields({
   keys = [],
   onChange,
 }: TeamVikingFieldsProps) {
+  const { tr } = useDashboardText()
   const embedProvider = values.embedProvider ?? ""
   const [initial] = useState(values)
   const spec = embedProviders.find((entry) => entry.id === embedProvider)
@@ -77,8 +79,7 @@ export function TeamVikingFields({
   if (embedProviders.length === 0) {
     return (
       <Typography variant="caption" color="error">
-        Provider catalog unavailable — the control plane is older than this
-        dashboard. Update it before editing these settings.
+        {tr("Provider catalog unavailable — the control plane is older than this dashboard. Update it before editing these settings.")}
       </Typography>
     )
   }
@@ -88,10 +89,10 @@ export function TeamVikingFields({
   if (!providerKnown) missing.push("Supported provider")
   if (spec) {
     const dim = Number(values.embedDimension)
-    if (!Number.isSafeInteger(dim) || dim < 1) missing.push("Positive integer dimension")
+    if (!Number.isSafeInteger(dim) || dim < 1) missing.push(tr("Positive integer dimension"))
     if (spec.keyMode === "required" && source === "none" && !values.apiKey?.trim()) missing.push("API key")
     if (spec.accountMode === "required" && !values.embedAccountId?.trim() && !(sharedVaultKey && embeddings.hasAccountId)) missing.push("Cloudflare account ID")
-    if (spec.baseMode !== "hidden" && (spec.baseMode === "required" || values.baseURL?.trim()) && !validEndpoint(values.baseURL ?? "")) missing.push("HTTP or HTTPS base URL")
+    if (spec.baseMode !== "hidden" && (spec.baseMode === "required" || values.baseURL?.trim()) && !validEndpoint(values.baseURL ?? "")) missing.push(tr("HTTP or HTTPS base URL"))
     if (!values.embedModel?.trim() || embeddings.models.some(m => m.id === values.embedModel?.trim() && m.unsupported)) missing.push("Embed model")
     if (!vlmModel.trim() || (vlmSource === "custom" && vlms.models.some(m => m.id === vlmModel.trim() && m.unsupported))) missing.push("VLM model")
     if (vlmSource === "opencode" ? !vlmProvider || !supportedVlmProviders.includes(vlmProvider) : !vlmCustomOk) missing.push("OpenCode provider")
@@ -159,19 +160,19 @@ export function TeamVikingFields({
       <div className="ob-provider-form">
         <Select
           name="team-viking-embed-provider"
-          label="Embedding provider"
+          label={tr("Embedding provider")}
           value={embedProvider}
           onSelect={pickEmbedProvider}
         >
           {[
             <option key="none" value="">
-              Not set
+              {tr("Not set")}
             </option>,
             ...(providerKnown
               ? []
               : [
                   <option key={embedProvider} value={embedProvider}>
-                    {`${embedProvider} (unsupported)`}
+                    {tr("{0} (unsupported)", embedProvider)}
                   </option>,
                 ]),
             ...embedProviders.map((entry) => (
@@ -189,23 +190,23 @@ export function TeamVikingFields({
             <TextField
               label={
                 accountLocked
-                  ? "Cloudflare account ID (from team vault)"
+                  ? tr("Cloudflare account ID (from team vault)")
                   : accountFromVault
-                    ? "Cloudflare account ID (optional override — blank uses team vault)"
-                    : "Cloudflare account ID"
+                    ? tr("Cloudflare account ID (optional override — blank uses team vault)")
+                    : tr("Cloudflare account ID")
               }
               disabled={accountLocked}
               value={values.embedAccountId ?? ""}
               placeholder={
                 sharedVaultKey
-                  ? "(from shared Cloudflare key — optional override)"
+                  ? tr("(from shared Cloudflare key — optional override)")
                   : "1234…abcdef"
               }
               helpText={
                 accountLocked
-                  ? "Using the Account ID from Shared keys. Check the override box below to set a different one."
+                  ? tr("Using the Account ID from Shared keys. Check the override box below to set a different one.")
                   : accountFromVault
-                    ? "Leave blank to use the Account ID from Shared keys, or enter a different one."
+                    ? tr("Leave blank to use the Account ID from Shared keys, or enter a different one.")
                     : undefined
               }
               onChange={(event) =>
@@ -218,8 +219,8 @@ export function TeamVikingFields({
           <TextField
             label={
               spec.baseMode === "required"
-                ? "Base URL"
-                : "Base URL (optional override)"
+                ? tr("Base URL")
+                : tr("Base URL (optional override)")
             }
             value={values.baseURL ?? ""}
             placeholder={
@@ -233,35 +234,35 @@ export function TeamVikingFields({
             label={
               vault.locked
                 ? keyStored
-                  ? "API key (using saved override)"
-                  : "API key (using team vault key)"
+                  ? tr("API key (using saved override)")
+                  : tr("API key (using team vault key)")
                 : keyStored
                   ? hasVaultKey
-                    ? "API key (saved override — leave blank to keep)"
-                    : "API key (stored — leave blank to keep)"
+                    ? tr("API key (saved override — leave blank to keep)")
+                    : tr("API key (stored — leave blank to keep)")
                   : hasVaultKey
-                    ? "API key (override — leave blank for team vault)"
-                    : "API key"
+                    ? tr("API key (override — leave blank for team vault)")
+                    : tr("API key")
             }
             disabled={vault.locked}
             type="password"
             value={values.apiKey ?? ""}
             placeholder={
               keyStored
-                ? "(stored — leave blank to keep)"
+                ? tr("(stored — leave blank to keep)")
                 : sharedVaultKey
-                  ? "(using shared key — optional override)"
-                  : "(not set)"
+                  ? tr("(using shared key — optional override)")
+                  : tr("(not set)")
             }
             helpText={
               vault.locked
                 ? keyStored
-                  ? "Using a saved override key. Check the box below to replace it."
-                  : "Using the key from Shared keys. Leave unchecked unless OpenViking needs a different key."
+                  ? tr("Using a saved override key. Check the box below to replace it.")
+                  : tr("Using the key from Shared keys. Leave unchecked unless OpenViking needs a different key.")
                 : keyStored
-                  ? "Leave blank to keep the stored key, or enter a new one."
+                  ? tr("Leave blank to keep the stored key, or enter a new one.")
                   : hasVaultKey
-                    ? "Enter a key to override Shared keys, or leave blank to use the team vault."
+                    ? tr("Enter a key to override Shared keys, or leave blank to use the team vault.")
                     : undefined
             }
             onChange={(event) => onChange("apiKey", event.currentTarget.value)}
@@ -270,7 +271,7 @@ export function TeamVikingFields({
         {spec && spec.keyMode !== "hidden" && hasVaultKey && (
           <VaultOverrideCheckbox
             checked={vault.checked}
-            label={keyStored ? "Replace the saved override for the shared key" : "Override the shared key"}
+            label={keyStored ? tr("Replace the saved override for the shared key") : tr("Override the shared key")}
             onChange={(checked) => {
               vault.setChecked(checked)
               if (!checked && values.apiKey) onChange("apiKey", "")
@@ -296,18 +297,18 @@ export function TeamVikingFields({
           <div className="ob-provider-form">
             <Select
               name="team-viking-vlm-source"
-              label="VLM source"
+              label={tr("VLM source")}
               value={vlmSource}
               onSelect={pickVlmSource}
             >
               {[
                 <option key="custom" value="custom" disabled={!vlmCustomOk}>
                   {vlmCustomOk
-                    ? "Embedding endpoint (above)"
-                    : "Embedding endpoint (not a VLM endpoint)"}
+                    ? tr("Embedding endpoint (above)")
+                    : tr("Embedding endpoint (not a VLM endpoint)")}
                 </option>,
                 <option key="opencode" value="opencode">
-                  OpenCode model (desktop setup)
+                  {tr("OpenCode model (desktop setup)")}
                 </option>,
               ]}
             </Select>
@@ -317,7 +318,7 @@ export function TeamVikingFields({
                 inventory={vlms}
                 options={customVlmOptions(embedProvider)}
                 allowCustom
-                label="VLM model"
+                label={tr("VLM model")}
                 value={vlmModel}
                 onChange={(id) => onChange("vlmModel", id)}
               />
@@ -325,21 +326,21 @@ export function TeamVikingFields({
               <>
                 <Select
                   name="team-viking-vlm-provider"
-                  label="OpenCode provider"
+                  label={tr("OpenCode provider")}
                   value={vlmProvider}
                   disabled={!loaded}
                   onSelect={pickVlmProvider}
                 >
                   {[
                     <option key="none" value="">
-                      Not set
+                      {tr("Not set")}
                     </option>,
                     ...(vlmProviderKnown
                       ? []
                       : [
                           <option key={vlmProvider} value={vlmProvider}>
                             {loaded
-                              ? `${vlmProvider} (not connected)`
+                              ? tr("{0} (not connected)", vlmProvider)
                               : vlmProvider}
                           </option>,
                         ]),
@@ -352,21 +353,21 @@ export function TeamVikingFields({
                 </Select>
                 <Select
                   name="team-viking-vlm-model"
-                  label="VLM model"
+                  label={tr("VLM model")}
                   value={vlmModel}
                   disabled={!loaded || !vlmProvider}
                   onSelect={(id: string) => onChange("vlmModel", id)}
                 >
                   {[
                     <option key="none" value="">
-                      Not set
+                      {tr("Not set")}
                     </option>,
                     ...(vlmModelKnown
                       ? []
                       : [
                           <option key={vlmModel} value={vlmModel}>
                             {loaded
-                              ? `${vlmModel} (not in OpenCode setup)`
+                              ? tr("{0} (not in OpenCode setup)", vlmModel)
                               : vlmModel}
                           </option>,
                         ]),
@@ -384,22 +385,21 @@ export function TeamVikingFields({
                   disabled={!loaded}
                   onClick={reload}
                 >
-                  Reload list
+                  {tr("Reload list")}
                 </Button>
               </>
             )}
           </div>
           {vlmSource === "opencode" && modelsError ? (
             <Alert severity="error">
-              Could not load the OpenCode model list ({modelsError}). The saved
-              provider and model above are kept.
+              {tr("Could not load the OpenCode model list (")}{modelsError}{tr("). The saved provider and model above are kept.")}
             </Alert>
           ) : null}
           {vlmSource === "opencode" ? (
             <Typography variant="caption" color="textSecondary">
               {!loaded
-                ? "Loading your desktop's OpenCode models — this starts the desktop if it is asleep."
-                : "API-key providers shared via OpenCode providers or Shared Keys work on every team desktop; OAuth logins stay per-desktop."}
+                ? tr("Loading your desktop's OpenCode models — this starts the desktop if it is asleep.")
+                : tr("API-key providers shared via OpenCode providers or Shared Keys work on every team desktop; OAuth logins stay per-desktop.")}
             </Typography>
           ) : null}
         </Stack>

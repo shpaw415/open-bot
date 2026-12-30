@@ -1,3 +1,4 @@
+import { useDashboardText, useDashboardTextRef } from "../dashboard-language"
 import { FileActions } from "../plugin-resources"
 import { SelectedDestination } from "../dashboard-arrival"
 import Box from "@shpaw415/mui-lite/Box"
@@ -296,6 +297,8 @@ export function Ide({
   threadBar?: ReactNode
   onThreadDock?: (el: HTMLDivElement | null) => void
 }) {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const mobile = useMobile()
   const paneNav = usePaneNav()
   const { pushSearch } = paneNav
@@ -403,10 +406,10 @@ export function Ide({
       setRoot(entries)
     } catch (error) {
       setTreeError(
-        error instanceof Error ? error.message : "could not list the project",
+        error instanceof Error ? error.message : liveText.current.tr("could not list the project"),
       )
     }
-  }, [listDir, project.path])
+  }, [liveText, listDir, project.path])
 
   const dirty = useMemo(() => {
     const out: Record<string, boolean> = {}
@@ -517,7 +520,7 @@ export function Ide({
         // A background read can fail when the file was just removed.
         if (!read.signal.aborted && !refresh)
           showToast(
-            error instanceof Error ? error.message : "could not open the file",
+            error instanceof Error ? error.message : liveText.current.tr("could not open the file"),
             true,
           )
       } finally {
@@ -527,7 +530,7 @@ export function Ide({
         }
       }
     },
-    [cancelRead, project.id, showToast],
+    [liveText, cancelRead, project.id, showToast],
   )
 
   useEffect(() => {
@@ -540,7 +543,7 @@ export function Ide({
       if (files && !files.has(path)) continue
       if (dirtyRef.current[path]) {
         showToast(
-          `${baseName(path)} changed on the desktop — your edits are unsaved`,
+          liveText.current.tr("{0} changed on the desktop — your edits are unsaved", baseName(path)),
         )
       } else if (path === active) {
         currentRead = readFile(path, true)
@@ -622,10 +625,10 @@ export function Ide({
         )
         .catch(() => {
           setExpanded((current) => ({ ...current, [dir]: false }))
-          showToast("could not open the folder", true)
+          showToast(liveText.current.tr("could not open the folder"), true)
         })
     },
-    [children, expanded, listDir, showToast],
+    [liveText, children, expanded, listDir, showToast],
   )
 
   const saveFile = useCallback(async () => {
@@ -633,7 +636,7 @@ export function Ide({
     const path = snapshot.active
     if (!path || snapshot.saving) return
     if (snapshot.project.readOnly) {
-      showToast("This shared project is read-only for your role", true)
+      showToast(liveText.current.tr("This shared project is read-only for your role"), true)
       return
     }
     const value = snapshot.draft[path]
@@ -654,23 +657,23 @@ export function Ide({
       )
       if (savingPath.current !== path) return
       setSaved((current) => ({ ...current, [path]: value }))
-      showToast(`Saved ${baseName(path)}`)
+      showToast(liveText.current.tr("Saved {0}", baseName(path)))
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : "could not save the file",
+        error instanceof Error ? error.message : liveText.current.tr("could not save the file"),
         true,
       )
     } finally {
       savingPath.current = null
       setSaving(false)
     }
-  }, [showToast])
+  }, [liveText, showToast])
 
   const closeTab = useCallback(
     (path: string) => {
       if (
         dirtyRef.current[path] &&
-        !window.confirm(`Discard unsaved changes to ${baseName(path)}?`)
+        !window.confirm(liveText.current.tr("Discard unsaved changes to {0}?", baseName(path)))
       ) {
         return
       }
@@ -695,7 +698,7 @@ export function Ide({
         return next
       })
     },
-    [releaseFile],
+    [liveText, releaseFile],
   )
 
   const togglePin = useCallback((path: string) => {
@@ -722,9 +725,9 @@ export function Ide({
       )
       setQuickFiles(body.files ?? [])
     } catch (error) {
-      setQuickError(error instanceof Error ? error.message : "Search failed")
+      setQuickError(error instanceof Error ? error.message : liveText.current.tr("Search failed"))
     }
-  }, [project.id, quickFiles])
+  }, [liveText, project.id, quickFiles])
 
   const openQuickOpen = useCallback(() => {
     setQuickOpen(true)
@@ -855,7 +858,7 @@ export function Ide({
                 fontSize: 12,
               }}
             >
-              Loading…
+              {tr("Loading…")}
             </Box>,
           )
       }
@@ -897,11 +900,11 @@ export function Ide({
             gap: 1,
           }}
         >
-          <TitleBarIcon label="Back to projects" onClick={requestBack}>
+          <TitleBarIcon label={tr("Back to projects")} onClick={requestBack}>
             <ArrowBackIcon width={18} height={18} />
           </TitleBarIcon>
           <TitleBarIcon
-            label={sidebar ? "Hide explorer" : "Show explorer"}
+            label={sidebar ? tr("Hide explorer") : tr("Show explorer")}
             onClick={() => setSidebar((current) => !current)}
           >
             <DescriptionIcon width={18} height={18} />
@@ -909,8 +912,8 @@ export function Ide({
           <TitleBarIcon
             label={
               panelOpen && panelTab === "terminal"
-                ? "Hide terminal"
-                : "Show terminal"
+                ? tr("Hide terminal")
+                : tr("Show terminal")
             }
             active={panelOpen && panelTab === "terminal"}
             onClick={() => showPanel("terminal")}
@@ -919,7 +922,7 @@ export function Ide({
           </TitleBarIcon>
           <TitleBarIcon
             label={
-              panelOpen && panelTab === "thread" ? "Hide thread" : "Show thread"
+              panelOpen && panelTab === "thread" ? tr("Hide thread") : tr("Show thread")
             }
             active={panelOpen && panelTab === "thread"}
             onClick={() => showPanel("thread")}
@@ -960,14 +963,14 @@ export function Ide({
               }}
             >
               <ActivityIcon
-                label="Explorer"
+                label={tr("Explorer")}
                 active={sidebar}
                 onClick={() => setSidebar((current) => !current)}
               >
                 <DescriptionIcon width={24} height={24} />
               </ActivityIcon>
               <ActivityIcon
-                label="Quick open"
+                label={tr("Quick open")}
                 active={false}
                 onClick={openQuickOpen}
               >
@@ -1009,7 +1012,7 @@ export function Ide({
                   flexShrink: 0,
                 }}
               >
-                EXPLORER
+                {tr("EXPLORER")}
               </Box>
               <Box
                 sx={{
@@ -1033,7 +1036,7 @@ export function Ide({
                   {project.name}
                 </Box>
                 <IconAction
-                  label="Refresh explorer"
+                  label={tr("Refresh explorer")}
                   onClick={() => {
                     setChildren({})
                     void refreshTree()
@@ -1057,7 +1060,7 @@ export function Ide({
               >
                 {treeError ? (
                   <div role="alert" style={{ padding: 12 }}>
-                    {treeError} <button type="button" onClick={refreshTree}>Retry</button>
+                    {treeError} <button type="button" onClick={refreshTree}>{tr("Retry")}</button>
                   </div>
                 ) : root === null ? (
                   <Box
@@ -1077,7 +1080,7 @@ export function Ide({
                       fontSize: 12,
                     }}
                   >
-                    Empty project — ask the agent to add files.
+                    {tr("Empty project — ask the agent to add files.")}
                   </Box>
                 ) : (
                   rows(root, 0)
@@ -1167,7 +1170,7 @@ export function Ide({
                       />
                     ) : null}
                     <TabAction
-                      label={isPinned ? "Unpin" : "Pin"}
+                      label={isPinned ? tr("Unpin") : tr("Pin")}
                       hidden={!showActions && !isPinned}
                       onClick={() => togglePin(path)}
                     >
@@ -1183,7 +1186,7 @@ export function Ide({
                       />
                     </TabAction>
                     <TabAction
-                      label="Close"
+                      label={tr("Close")}
                       hidden={!showActions}
                       onClick={() => closeTab(path)}
                     >
@@ -1279,13 +1282,13 @@ export function Ide({
                       fontSize: 13,
                     }}
                   >
-                    This binary file cannot be displayed.
+                    {tr("This binary file cannot be displayed.")}
                   </Box>
                 )
               ) : null}
               {!loadingFile && active && !activePreview && saved[active] === undefined ? (
                 <div role="alert" style={{ padding: 16 }}>
-                  Could not load {baseName(active)}. <button type="button" onClick={() => openFile(active)}>Retry</button>
+                  {tr("Could not load ")}{baseName(active)}. <button type="button" onClick={() => openFile(active)}>{tr("Retry")}</button>
                 </div>
               ) : null}
               {!loadingFile && active && !activePreview && saved[active] !== undefined ? (
@@ -1349,7 +1352,7 @@ export function Ide({
                     {project.name}
                   </Typography>
                   <Box sx={{ fontSize: 13, color: vscode.muted }}>
-                    Open a file from the explorer
+                    {tr("Open a file from the explorer")}
                   </Box>
                   {!mobile ? (
                     <Box
@@ -1361,11 +1364,11 @@ export function Ide({
                         fontSize: 12,
                       }}
                     >
-                      <ShortcutRow keys="Ctrl+P" text="Quick open a file" />
-                      <ShortcutRow keys="Ctrl+S" text="Save the active file" />
+                      <ShortcutRow keys="Ctrl+P" text={tr("Quick open a file")} />
+                      <ShortcutRow keys="Ctrl+S" text={tr("Save the active file")} />
                       <ShortcutRow
                         keys="Ctrl+`"
-                        text="Toggle the terminal panel"
+                        text={tr("Toggle the terminal panel")}
                       />
                     </Box>
                   ) : null}
@@ -1387,8 +1390,8 @@ export function Ide({
                 }}
               >
                 <Box
-                  title="Resize panel"
-                  aria-label="Resize panel"
+                  title={tr("Resize panel")}
+                  aria-label={tr("Resize panel")}
                   onPointerDown={(event) => {
                     event.preventDefault()
                     const startY = event.clientY
@@ -1419,7 +1422,7 @@ export function Ide({
                 />
                 <Box
                   role="tablist"
-                  aria-label="Panel"
+                  aria-label={tr("Panel")}
                   sx={{
                     display: "flex",
                     alignItems: "stretch",
@@ -1437,7 +1440,7 @@ export function Ide({
                     <TerminalIcon width={14} height={14} />
                   </PanelTabButton>
                   <PanelTabButton
-                    label="Thread"
+                    label={tr("Thread")}
                     active={panelTab === "thread"}
                     onClick={() => selectPanelTab("thread")}
                   >
@@ -1462,7 +1465,7 @@ export function Ide({
                       sx={{ display: "flex", alignItems: "center", pr: "4px" }}
                     >
                       <IconAction
-                        label="Kill terminal"
+                        label={tr("Kill terminal")}
                         onClick={() => {
                           setTermStarted(false)
                           setPanelOpen(false)
@@ -1476,7 +1479,7 @@ export function Ide({
                     sx={{ display: "flex", alignItems: "center", pr: "6px" }}
                   >
                     <IconAction
-                      label="Hide panel"
+                      label={tr("Hide panel")}
                       onClick={() => setPanelOpen(false)}
                     >
                       <ChevronDownIcon width={16} height={16} />
@@ -1511,7 +1514,7 @@ export function Ide({
                   {panelOpen && panelTab === "thread" ? (
                     <Box
                       role="tabpanel"
-                      aria-label="Thread"
+                      aria-label={tr("Thread")}
                       sx={{
                         flex: 1,
                         minHeight: 0,
@@ -1565,7 +1568,7 @@ export function Ide({
                 <StatusBarItem>
                   <SaveIcon width={13} height={13} />
                   <Box Element="span" sx={{ marginLeft: "4px" }}>
-                    Saving…
+                    {tr("Saving…")}
                   </Box>
                 </StatusBarItem>
               ) : null}
@@ -1573,9 +1576,9 @@ export function Ide({
               {active ? (
                 <>
                   <StatusBarItem>
-                    Ln {cursor.ln}, Col {cursor.col}
+                    {tr("Ln ")}{cursor.ln}{tr(", Col ")}{cursor.col}
                   </StatusBarItem>
-                  <StatusBarItem>Spaces: 2</StatusBarItem>
+                  <StatusBarItem>{tr("Spaces: 2")}</StatusBarItem>
                   <StatusBarItem>UTF-8</StatusBarItem>
                   <StatusBarItem>{languageFor(active)}</StatusBarItem>
                 </>
@@ -1635,7 +1638,7 @@ export function Ide({
                     Element="input"
                     ref={quickInputRef}
                     value={quickQuery}
-                    placeholder="Search files by name"
+                    placeholder={tr("Search files by name")}
                     onChange={(event) => {
                       setQuickQuery((event.target as HTMLInputElement).value)
                       setQuickIndex(0)
@@ -1672,7 +1675,7 @@ export function Ide({
                   <Box sx={{ overflowY: "auto", paddingBottom: 1 }}>
                     {quickError ? (
                       <div role="alert" style={{ padding: 12 }}>
-                        {quickError} <button type="button" onClick={ensureQuickFiles}>Retry</button>
+                        {quickError} <button type="button" onClick={ensureQuickFiles}>{tr("Retry")}</button>
                       </div>
                     ) : quickFiles === null ? (
                       <Box
@@ -1682,7 +1685,7 @@ export function Ide({
                           fontSize: 12,
                         }}
                       >
-                        Loading files…
+                        {tr("Loading files…")}
                       </Box>
                     ) : results.length === 0 ? (
                       <Box
@@ -1692,7 +1695,7 @@ export function Ide({
                           fontSize: 12,
                         }}
                       >
-                        No matching files
+                        {tr("No matching files")}
                       </Box>
                     ) : (
                       results.map((path, index) => (

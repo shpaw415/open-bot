@@ -1,3 +1,5 @@
+import { localizeVaultEntry } from "./provider-copy"
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import { WebsiteAccounts } from "./WebsiteLogin"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
@@ -110,6 +112,7 @@ function expired({ binding }: ProtectedSlot) {
   )
 }
 function ProtectedKeys() {
+  const { tr } = useDashboardText()
   const [rows, setRows] = useState<ProtectedSlot[]>([])
   const [gitLeases, setGitLeases] = useState<GitLease[]>([])
   const [revokingId, setRevokingId] = useState<string | null>(null)
@@ -159,7 +162,7 @@ function ProtectedKeys() {
   async function change(row: ProtectedSlot, mode: string) {
     if (
       mode === "delete" &&
-      !window.confirm(`Delete protected ${row.label} and unlink it?`)
+      !window.confirm(tr("Delete protected {0} and unlink it?", row.label))
     )
       return
     setError(false)
@@ -184,11 +187,9 @@ function ProtectedKeys() {
   return (
     <Stack spacing={1}>
       <WebsiteAccounts />
-      <Typography variant="h6">Protected secrets</Typography>
+      <Typography variant="h6">{tr("Protected secrets")}</Typography>
       <Typography variant="body2">
-        Save or replace a token through a secure chat request. Approval is
-        required by default. To restart disabled or exhausted automation, save
-        the credential again with a new authorization.
+        {tr("Save or replace a token through a secure chat request. Approval is required by default. To restart disabled or exhausted automation, save the credential again with a new authorization.")}
       </Typography>
       {rows.map((row) => (
         <Stack
@@ -210,34 +211,34 @@ function ProtectedKeys() {
                   {pair}
                 </code>
               ))}
-              {row.binding.authHeader ?? "Authorization: Bearer"} ·{" "}
+              {row.binding.authHeader ?? tr("Authorization: Bearer")} ·{" "}
               {row.binding.automation?.untilRevoked
-                ? "Until revoked"
-                : `${expired(row) ? "Expired" : "Expires"} ${new Date(row.binding.expiresAt).toLocaleString()}`}
+                ? tr("Until revoked")
+                : `${expired(row) ? tr("Expired") : tr("Expires")} ${new Date(row.binding.expiresAt).toLocaleString(tr.locale)}`}
               {row.binding.automation ? (
                 <>
                   <div>
-                    <strong>Automatic requests</strong> · {row.uses ?? 0} /{" "}
-                    {row.binding.automation.maxUses ?? "unlimited"} uses
+                    <strong>{tr("Automatic requests")}</strong> · {row.uses ?? 0} /{" "}
+                    {row.binding.automation.maxUses ?? "unlimited"}{tr(" uses")}
                   </div>
                   <div>
-                    Parameters:{" "}
-                    {row.binding.automation.parameters.join(", ") || "none"}
+                    {tr("Parameters:")}{" "}
+                    {row.binding.automation.parameters.join(", ") || tr("none")}
                   </div>
                   <div>
-                    Returned fields:{" "}
-                    {row.binding.automation.fields.join(", ") || "status only"}
+                    {tr("Returned fields:")}{" "}
+                    {row.binding.automation.fields.join(", ") || tr("status only")}
                   </div>
                 </>
               ) : (
-                <div>Manual approval</div>
+                <div>{tr("Manual approval")}</div>
               )}
               {!!row.history?.length && (
                 <details>
-                  <summary>Recent dispatches ({row.history.length})</summary>
+                  <summary>{tr("Recent dispatches (")}{row.history.length})</summary>
                   {row.history.map(({ at, endpoint }) => (
                     <div key={`${at}-${endpoint}`}>
-                      {new Date(at).toLocaleString()} · <code>{endpoint}</code>
+                      {new Date(at).toLocaleString(tr.locale)} · <code>{endpoint}</code>
                     </div>
                   ))}
                 </details>
@@ -246,16 +247,16 @@ function ProtectedKeys() {
           )}
           <span>
             {!row.revision
-              ? "Not saved"
+              ? tr("Not saved")
               : row.exhausted
-                ? "Usage limit reached"
+                ? tr("Usage limit reached")
                 : expired(row)
-                  ? "Inactive"
+                  ? tr("Inactive")
                   : row.linked
-                    ? "API access enabled"
+                    ? tr("API access enabled")
                     : row.binding?.automation
-                      ? "Disabled"
-                      : "Saved"}
+                      ? tr("Disabled")
+                      : tr("Saved")}
           </span>
           {row.revision && (
             <>
@@ -265,15 +266,15 @@ function ProtectedKeys() {
                 }
                 onClick={() => void change(row, row.linked ? "revoke" : "link")}
               >
-                {row.linked ? "Disable API access" : "Enable API access"}
+                {row.linked ? tr("Disable API access") : tr("Enable API access")}
               </Button>
-              <Button onClick={() => void change(row, "delete")}>Delete</Button>
+              <Button onClick={() => void change(row, "delete")}>{tr("Delete")}</Button>
             </>
           )}
           {row.target === "api/github/GITHUB_TOKEN" && gitLeases.length > 0 && (
             <div style={{ flexBasis: "100%", paddingLeft: 12 }}>
               <Typography variant="caption" sx={{ display: "block", mb: 0.5 }}>
-                Active Git repository grants
+                {tr("Active Git repository grants")}
               </Typography>
               <Stack spacing={0.5}>
                 {gitLeases.map((lease) => (
@@ -287,17 +288,17 @@ function ProtectedKeys() {
                     <code>{lease.repo}</code>
                     <span>
                       git {lease.mode} ·{" "}
-                      {lease.kind === "lease" ? "Lease" : "One-shot"} ·{" "}
-                      {lease.uses} {lease.uses === 1 ? "use" : "uses"} · Expires{" "}
-                      {new Date(lease.expiresAt).toLocaleString()}
+                      {lease.kind === "lease" ? tr("Lease") : tr("One-shot")} ·{" "}
+                      {lease.uses} {lease.uses === 1 ? tr("use") : tr("uses")}{tr(" · Expires")}{" "}
+                      {new Date(lease.expiresAt).toLocaleString(tr.locale)}
                     </span>
                     <Button
                       size="small"
                       disabled={revokingId === lease.id}
-                      aria-label={`Revoke git ${lease.mode} grant for ${lease.repo}`}
+                      aria-label={tr("Revoke git {0} grant for {1}", lease.mode, lease.repo)}
                       onClick={() => void revokeGitLease(lease)}
                     >
-                      Revoke
+                      {tr("Revoke")}
                     </Button>
                   </Stack>
                 ))}
@@ -308,7 +309,7 @@ function ProtectedKeys() {
       ))}
       {error && (
         <div role="alert">
-          Unable to confirm vault state. Refresh and check your connection.
+          {tr("Unable to confirm vault state. Refresh and check your connection.")}
         </div>
       )}
     </Stack>
@@ -346,14 +347,12 @@ type MarketKeyInfo = {
 
 type MarketUserKeyInfo = { set: boolean; hint: string | null }
 
-const noVerifyNote =
-  "your key was saved, but the marketplace did not verify it — it may not license paid installs"
-
 // The marketplace keys are not vault entries (they live in their own store on
 // the control plane), but they belong here so every key has one home. Both
 // write through the same routes the Plugins tab's Policies section uses, so
 // the two surfaces cannot drift.
 function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
+  const { tr } = useDashboardText()
   const [info, setInfo] = useState<MarketKeyInfo | null>(null)
   const [userKey, setUserKey] = useState<MarketUserKeyInfo | null>(null)
   const [userValue, setUserValue] = useState("")
@@ -395,10 +394,10 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
       setInstanceValue("")
       await load()
       if (body?.warning) setWarn(body.warning)
-      else if (body?.verified === false) setWarn(noVerifyNote)
+      else if (body?.verified === false) setWarn(tr("Your key was saved, but the marketplace did not verify it. It may not license paid installs."))
       else setSaved(note)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "request failed")
+      setError(caught instanceof Error ? caught.message : tr("request failed"))
     } finally {
       setBusy("")
     }
@@ -410,17 +409,15 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
         <Chip
           size="small"
           color={userKey?.set ? "success" : undefined}
-          label={userKey?.set ? `Your key …${userKey.hint ?? ""}` : "Not set"}
+          label={userKey?.set ? tr("Your key …{0}", userKey.hint ?? "") : tr("Not set")}
         />
         <Typography variant="body2" color="textSecondary">
-          Paid plugin installs check the marketplace account this key belongs
-          to, and agent publishes attribute to it — the instance fallback key
-          never licenses a paid install. Stays personal in team mode.
+          {tr("Paid plugin installs check the marketplace account this key belongs to, and agent publishes attribute to it — the instance fallback key never licenses a paid install. Stays personal in team mode.")}
         </Typography>
       </Stack>
       <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
         <TextField
-          label="Your marketplace key (obm_…)"
+          label={tr("Your marketplace key (obm_…)")}
           type="password"
           value={userValue}
           disabled={busy !== ""}
@@ -441,11 +438,11 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
                     body: JSON.stringify({ key: userValue.trim() }),
                   },
                 ),
-              "Saved your marketplace key.",
+              tr("Saved your marketplace key."),
             )
           }
         >
-          Save
+          {tr("Save")}
         </Button>
         {userKey?.set ? (
           <Button
@@ -458,11 +455,11 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
                   api("/api/plugins/marketplace/user-key", {
                     method: "DELETE",
                   }).then(() => undefined),
-                "Removed your marketplace key.",
+                tr("Removed your marketplace key."),
               )
             }
           >
-            Remove
+            {tr("Remove")}
           </Button>
         ) : null}
       </Stack>
@@ -472,8 +469,8 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
   return (
     <ConfigSection
       icon={<StoreIcon />}
-      title="Marketplace account"
-      description="Sign in at market.open-bot.app → Account to create an API key, then paste it here. Same keys as the Plugins tab's Policies section."
+      title={tr("Marketplace account")}
+      description={tr("Sign in at market.open-bot.app → Account to create an API key, then paste it here. Same keys as the Plugins tab's Policies section.")}
     >
       <Stack spacing={1.5}>
         {error ? <Alert severity="error">{error}</Alert> : null}
@@ -494,17 +491,14 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
                 variant="outlined"
                 label={
                   info?.configured && info.source === "account"
-                    ? `Instance key …${info.hint ?? ""}`
+                    ? tr("Instance key …{0}", info.hint ?? "")
                     : info?.configured
-                      ? "env token"
-                      : "Not set"
+                      ? tr("env token")
+                      : tr("Not set")
                 }
               />
               <Typography variant="body2" color="textSecondary">
-                Instance fallback key (admin) — used for free-plugin installs
-                when a user has no personal key. It never licenses a paid
-                install. Empty falls back to the OPEN_BOT_MARKETPLACE_TOKEN
-                control-plane env.
+                {tr("Instance fallback key (admin) — used for free-plugin installs when a user has no personal key. It never licenses a paid install. Empty falls back to the OPEN_BOT_MARKETPLACE_TOKEN control-plane env.")}
               </Typography>
             </Stack>
             <Stack
@@ -514,7 +508,7 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
               flexWrap="wrap"
             >
               <TextField
-                label="Instance fallback key (obm_…, not your personal key)"
+                label={tr("Instance fallback key (obm_…, not your personal key)")}
                 type="password"
                 value={instanceValue}
                 disabled={busy !== ""}
@@ -537,11 +531,11 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
                           body: JSON.stringify({ key: instanceValue.trim() }),
                         },
                       ),
-                    "Saved the instance fallback key — your own paid installs still need your personal key above.",
+                    tr("Saved the instance fallback key — your own paid installs still need your personal key above."),
                   )
                 }
               >
-                Save
+                {tr("Save")}
               </Button>
               {info?.source === "account" ? (
                 <Button
@@ -554,11 +548,11 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
                         api("/api/plugins/marketplace/key", {
                           method: "DELETE",
                         }).then(() => undefined),
-                      "Removed the instance fallback key.",
+                      tr("Removed the instance fallback key."),
                     )
                   }
                 >
-                  Remove
+                  {tr("Remove")}
                 </Button>
               ) : null}
             </Stack>
@@ -576,6 +570,8 @@ export function KeyVault({
   isAdmin?: boolean
   onClose?: () => void
 }) {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [catalog, setCatalog] = useState<VaultSpec[]>([])
   const [entries, setEntries] = useState<VaultEntry[]>([])
   const [sources, setSources] = useState<Record<string, string | null>>({})
@@ -591,7 +587,7 @@ export function KeyVault({
   const team = useTeamMode()
   const shared = team.mode === "team"
   const adminNote =
-    "Team mode is on — shared keys are managed on the Admin page's Team section."
+    tr("Team mode is on — shared keys are managed on the Admin page's Team section.")
 
   const load = useCallback(() => {
     setError("")
@@ -615,16 +611,16 @@ export function KeyVault({
         setBaseline(next)
       })
       .catch((caught: unknown) => {
-        setError(caught instanceof Error ? caught.message : "failed")
+        setError(caught instanceof Error ? caught.message : liveText.current.tr("failed"))
       })
-  }, [])
+  }, [liveText])
 
   useEffect(() => {
     void load()
   }, [load])
 
   const needle = normalizeSearchText(query.trim())
-  const visible = catalog.filter((spec) =>
+  const visible = catalog.map((spec) => spec.plugin ? spec : localizeVaultEntry(spec, tr)).filter((spec) =>
     normalizeSearchText(
       [
         spec.id,
@@ -680,13 +676,13 @@ export function KeyVault({
       await load()
       setSaved(
         spec.plugin
-          ? `Saved. The ${spec.label} key reaches the plugin on its next run.`
+          ? tr("Saved. The {0} key reaches the plugin on its next run.", spec.label)
           : spec.chatProvider
-            ? `Saved. ${spec.label} keys sync to chat providers when the desktop starts.`
-            : `Saved. ${spec.label} keys now back the matching provider setups.`,
+            ? tr("Saved. {0} keys sync to chat providers when the desktop starts.", spec.label)
+            : tr("Saved. {0} keys now back the matching provider setups.", spec.label),
       )
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
+      setError(caught instanceof Error ? caught.message : tr("save failed"))
     } finally {
       setBusy("")
     }
@@ -703,9 +699,9 @@ export function KeyVault({
       })
       resetDraft(spec)
       await load()
-      setSaved(`Removed the ${spec.label} entry.`)
+      setSaved(tr("Removed the {0} entry.", spec.label))
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "remove failed")
+      setError(caught instanceof Error ? caught.message : tr("remove failed"))
     } finally {
       setBusy("")
     }
@@ -745,7 +741,7 @@ export function KeyVault({
             </Typography>
             {changed && (
               <Chip size="small" color="warning">
-                Unsaved
+                {tr("Unsaved")}
               </Chip>
             )}
             {spec.plugin ? (
@@ -753,35 +749,35 @@ export function KeyVault({
                 size="small"
                 variant="outlined"
                 icon={<ExtensionIcon />}
-                label="Plugin key"
+                label={tr("Plugin key")}
               />
             ) : null}
             {spec.plugin && spec.access === "create" ? (
               <Chip size="small" variant="outlined">
-                agent can set
+                {tr("agent can set")}
               </Chip>
             ) : null}
             {spec.plugin && spec.enabled === false ? (
               <Chip size="small" color="warning">
-                plugin disabled
+                {tr("plugin disabled")}
               </Chip>
             ) : null}
             {entry?.hasKey ? (
               <Chip size="small" color="success">
-                Key saved
+                {tr("Key saved")}
               </Chip>
             ) : anySaved ? (
               <Chip size="small" color="warning">
-                Partial
+                {tr("Partial")}
               </Chip>
             ) : (
-              <Chip size="small">Not set</Chip>
+              <Chip size="small">{tr("Not set")}</Chip>
             )}
           </Stack>
           <Typography variant="body2" color="textSecondary">
             {spec.description}
             {spec.usedBy.length > 0
-              ? ` Can be used by: ${spec.usedBy.join(", ")}.`
+              ? tr(" Can be used by: {0}.", spec.usedBy.join(", "))
               : ""}
           </Typography>
           <div className="ob-provider-form">
@@ -790,7 +786,7 @@ export function KeyVault({
               if (locked) {
                 return hasSaved ? (
                   <Chip key={field.id} size="small" variant="outlined">
-                    {field.label} saved
+                    {field.label}{tr(" saved")}
                   </Chip>
                 ) : null
               }
@@ -800,7 +796,7 @@ export function KeyVault({
                   disabled={busy === spec.id}
                   label={
                     hasSaved && isSecretField(field)
-                      ? `${field.label} (blank keeps the saved key)`
+                      ? tr("{0} (blank keeps the saved key)", field.label)
                       : field.label
                   }
                   type={isSecretField(field) ? "password" : "text"}
@@ -820,11 +816,11 @@ export function KeyVault({
                 disabled={!!busy || !savable}
                 onClick={() => void saveEntry(spec)}
               >
-                Save
+                {tr("Save")}
               </Button>
               {changed && (
                 <Button disabled={!!busy} onClick={() => resetDraft(spec)}>
-                  Reset draft
+                  {tr("Reset draft")}
                 </Button>
               )}
               {anySaved && removing !== spec.id ? (
@@ -833,25 +829,23 @@ export function KeyVault({
                   disabled={!!busy}
                   onClick={() => setRemoving(spec.id)}
                 >
-                  Remove
+                  {tr("Remove")}
                 </Button>
               ) : null}
             </Stack>
           )}
           {!locked && removing === spec.id && (
             <Alert severity="warning">
-              Remove all saved fields and drafts for {spec.label}?{" "}
-              {spec.usedBy.join(", ") || "Services"} and plugins relying on this
-              entry may stop working. This does not revoke the key at its
-              issuer.
+              {tr("Remove all saved fields and drafts for ")}{spec.label}?{" "}
+              {spec.usedBy.join(", ") || "Services"}{tr(" and plugins relying on this entry may stop working. This does not revoke the key at its issuer.")}
               <Stack direction="row" flexWrap="wrap">
-                <Button onClick={() => setRemoving("")}>Cancel</Button>
+                <Button onClick={() => setRemoving("")}>{tr("Cancel")}</Button>
                 <Button
                   color="error"
                   disabled={!!busy}
                   onClick={() => void removeEntry(spec)}
                 >
-                  Confirm removal
+                  {tr("Confirm removal")}
                 </Button>
               </Stack>
             </Alert>
@@ -866,19 +860,19 @@ export function KeyVault({
       <ProtectedKeys />
       <ConfigSection
         icon={<VpnKeyIcon />}
-        title="Provider keys"
+        title={tr("Provider keys")}
         description={
           shared
             ? isAdmin
               ? adminNote
-              : "Managed by your admin — this host runs in team mode on one shared key set, so these entries are read-only here."
-            : "A setup’s own key takes priority over the vault. Blank fields keep saved values. Your desktop agent can read vault keys."
+              : tr("Managed by your admin — this host runs in team mode on one shared key set, so these entries are read-only here.")
+            : tr("A setup’s own key takes priority over the vault. Blank fields keep saved values. Your desktop agent can read vault keys.")
         }
         status={
           shared
-            ? { label: "Team", color: "primary" }
+            ? { label: tr("Team"), color: "primary" }
             : vaultUsers.length > 0
-              ? { label: `${vaultUsers.length} in use`, color: "primary" }
+              ? { label: tr("{0} in use", vaultUsers.length), color: "primary" }
               : null
         }
       >
@@ -887,11 +881,11 @@ export function KeyVault({
             <Alert severity="info">
               {isAdmin
                 ? adminNote
-                : "Managed by your admin — key changes are handled on the host, not here."}
+                : tr("Managed by your admin — key changes are handled on the host, not here.")}
             </Alert>
           ) : null}
           <TextField
-            label="Search by provider, plugin or feature"
+            label={tr("Search by provider, plugin or feature")}
             value={query}
             onChange={(e) => {
               setQuery(e.currentTarget.value)
@@ -900,16 +894,16 @@ export function KeyVault({
           />
           {needle && (
             <Button onClick={() => setQuery("")}>
-              Clear search ({visible.length}/{catalog.length})
+              {tr("Clear search (")}{visible.length}/{catalog.length})
             </Button>
           )}
           {needle && !visible.length && (
-            <Typography>No matching keys</Typography>
+            <Typography>{tr("No matching keys")}</Typography>
           )}
           {error ? (
             <Alert
               severity="error"
-              action={<Button onClick={() => void load()}>Refresh</Button>}
+              action={<Button onClick={() => void load()}>{tr("Refresh")}</Button>}
             >
               {error}
             </Alert>
@@ -923,7 +917,7 @@ export function KeyVault({
                   <Chip
                     key={kind}
                     size="small"
-                  >{`${kind}: ${source} key`}</Chip>
+                  >{tr("{0}: {1} key", kind, source)}</Chip>
                 ))}
             </Stack>
           ) : null}
@@ -933,11 +927,11 @@ export function KeyVault({
       {pluginSpecs.length > 0 ? (
         <ConfigSection
           icon={<ExtensionIcon />}
-          title="Plugin keys"
+          title={tr("Plugin keys")}
           description={
             shared
-              ? "Plugin keys stay personal in team mode — each user keeps their own, and only the provider keys above are shared."
-              : "API keys declared by installed plugins and merged into this vault, so every key lives in one place. Shared provider keys a plugin reads stay in the list above."
+              ? tr("Plugin keys stay personal in team mode — each user keeps their own, and only the provider keys above are shared.")
+              : tr("API keys declared by installed plugins and merged into this vault, so every key lives in one place. Shared provider keys a plugin reads stay in the list above.")
           }
         >
           <Stack spacing={1.5}>
@@ -950,7 +944,7 @@ export function KeyVault({
   )
   if (!onClose) return content
   function close() {
-    if (!busy && (!dirty || window.confirm("Discard unsaved key changes?")))
+    if (!busy && (!dirty || window.confirm(tr("Discard unsaved key changes?"))))
       onClose?.()
   }
   return (
@@ -959,13 +953,13 @@ export function KeyVault({
       uiProtected
       onClose={close}
       suspendEscape={!!busy}
-      aria-label="API keys"
+      aria-label={tr("API keys")}
     >
-      <DialogTitle>API keys</DialogTitle>
+      <DialogTitle>{tr("API keys")}</DialogTitle>
       <DialogContent>{content}</DialogContent>
       <DialogActions>
         <Button disabled={!!busy} onClick={close}>
-          Return to setup
+          {tr("Return to setup")}
         </Button>
       </DialogActions>
     </AccessibleDialog>

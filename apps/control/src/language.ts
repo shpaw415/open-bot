@@ -3,7 +3,8 @@ import type { Db } from "@open-bot/db"
 // One host-wide UI language. The dashboard Config tab writes it; every plugin
 // receives it (config file + x-open-bot-language header + frame ?lang=) so
 // plugin pages and tools speak the user's language without shipping their own
-// selector. Dashboard chrome localization keys off this same value later.
+// selector. This is also the dashboard default. Personal plugin translations
+// stay account-scoped and never change the language sent to other plugins.
 // A new language is one entry in SUPPORTED_LANGUAGES.
 
 export const LANGUAGE_KEY = "language"

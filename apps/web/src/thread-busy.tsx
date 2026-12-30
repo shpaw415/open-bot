@@ -1,8 +1,8 @@
+import { useDashboardText } from "./dashboard-language"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import { memo, useState, useSyncExternalStore } from "react"
 import { type DelegationWatch, delegatedBusySince } from "./delegations"
 import type { SandboxThreadInfo } from "./sandbox"
-import { THREADS_UI } from "./texts"
 import { formatWorkDuration } from "./timeline"
 
 export type SessionStatus = {
@@ -313,6 +313,7 @@ export const ThreadBusyIndicator = memo(function ThreadBusyIndicator({
   /** Deterministic override for SSR and tests. */
   now?: number
 }) {
+  const { THREADS_UI } = useDashboardText()
   const valid = validSince(since)
   const live = active && valid !== undefined && now === undefined
   const [mountedAt] = useState(() => Date.now())

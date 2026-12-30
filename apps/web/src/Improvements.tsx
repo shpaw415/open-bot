@@ -1,3 +1,5 @@
+import { formatAgo } from "./time"
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import { TablePagination } from "@shpaw415/mui-lite/Pagination"
@@ -24,7 +26,6 @@ import TextField from "./TextField"
 
 type ReportStatus = "open" | "done" | "wontfix"
 type Filter = ReportStatus | "all"
-const labels = { open: "Open", done: "Done", wontfix: "Won't fix", all: "All" }
 type Report = {
   id: string
   email: string | null
@@ -43,16 +44,9 @@ type Report = {
   externalId: string | null
 }
 
-function formatAgo(ts: number) {
-  const minutes = Math.round((Date.now() - ts) / 60_000)
-  if (minutes < 1) return "just now"
-  if (minutes < 60) return `${minutes}m ago`
-  const hours = Math.round(minutes / 60)
-  if (hours < 48) return `${hours}h ago`
-  return `${Math.round(hours / 24)}d ago`
-}
-
 export function Improvements() {
+  const { tr } = useDashboardText()
+  const labels = { open: tr("Open"), done: tr("Done"), wontfix: tr("Won't fix"), all: tr("All") }
   const [ref, width] = useElementWidth<HTMLDivElement>()
   const compact = width < 720
   const [query, setQuery] = useState("")
@@ -84,13 +78,13 @@ export function Improvements() {
       `/api/admin/improvements?status=${status}`,
     )
       .then(({ improvements }) => {
-        if (!Array.isArray(improvements)) throw new Error("Unexpected response")
+        if (!Array.isArray(improvements)) throw new Error(tr("Unexpected response"))
         if (current) setRows(improvements)
       })
       .catch((caught) => {
         if (current)
           setError(
-            `Could not load reports. ${caught instanceof Error ? caught.message : ""}`,
+            tr("Could not load reports. {0}", caught instanceof Error ? caught.message : ""),
           )
       })
       .finally(() => {
@@ -114,7 +108,7 @@ export function Improvements() {
       refresh()
     } catch (caught) {
       setSaveError(
-        `Could not confirm the update. ${caught instanceof Error ? caught.message : ""}`,
+        tr("Could not confirm the update. {0}", caught instanceof Error ? caught.message : ""),
       )
     } finally {
       setBusy(false)
@@ -158,10 +152,10 @@ export function Improvements() {
     >
       <div ref={ref}>
         <Typography variant="subtitle1" component="h1">
-          Product reports
+          {tr("Product reports")}
         </Typography>
         <Typography variant="caption" color="textSecondary">
-          Open a report to review details, add a note or change its status.
+          {tr("Open a report to review details, add a note or change its status.")}
         </Typography>
         <Stack
           direction="row"
@@ -190,7 +184,7 @@ export function Improvements() {
             disabled={loading}
             onClick={refresh}
           >
-            {error ? "Retry" : "Refresh"}
+            {error ? tr("Retry") : tr("Refresh")}
           </Button>
         </Stack>
         <Stack
@@ -205,8 +199,8 @@ export function Improvements() {
             <input
               type="search"
               autoComplete="off"
-              aria-label="Search reports"
-              placeholder="Search reports, users or plugins"
+              aria-label={tr("Search reports")}
+              placeholder={tr("Search reports, users or plugins")}
               value={query}
               onChange={(event) => {
                 setQuery(event.currentTarget.value)
@@ -229,7 +223,7 @@ export function Improvements() {
               setPage(0)
             }}
           >
-            Most hits first
+            {tr("Most hits first")}
           </Button>
           {query && (
             <Button
@@ -240,34 +234,34 @@ export function Improvements() {
                 setPage(0)
               }}
             >
-              Clear search
+              {tr("Clear search")}
             </Button>
           )}
         </Stack>
         {error ? (
           <Alert severity="error">{error}</Alert>
         ) : loading ? (
-          <output>Loading reports…</output>
+          <output>{tr("Loading reports…")}</output>
         ) : !matches.length ? (
           <output>
             {search
-              ? "No matching reports. Try another search or status."
-              : "No reports for this status."}
+              ? tr("No matching reports. Try another search or status.")
+              : tr("No reports for this status.")}
           </output>
         ) : (
           <>
             <output>
-              {matches.length} of {rows.length} reports
+              {matches.length}{tr(" of ")}{rows.length}{tr(" reports")}
             </output>
             <TableContainer sx={{ overflowX: "auto" }}>
               <Table size="small">
                 <TableHead>
                   <TableRow>
-                    <TableCell>Report</TableCell>
-                    {!compact && <TableCell>Kind / surface</TableCell>}
-                    <TableCell align="right">Hits</TableCell>
-                    {!compact && <TableCell>User</TableCell>}
-                    {!compact && <TableCell>Last seen</TableCell>}
+                    <TableCell>{tr("Report")}</TableCell>
+                    {!compact && <TableCell>{tr("Kind / surface")}</TableCell>}
+                    <TableCell align="right">{tr("Hits")}</TableCell>
+                    {!compact && <TableCell>{tr("User")}</TableCell>}
+                    {!compact && <TableCell>{tr("Last seen")}</TableCell>}
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -305,7 +299,7 @@ export function Improvements() {
                             compact && row.kind,
                             compact && row.surface,
                             compact && row.email,
-                            compact && formatAgo(row.lastSeenAt),
+                            compact && formatAgo(row.lastSeenAt, Date.now(), tr.base === "fr"),
                           ]
                             .filter(Boolean)
                             .join(" · ")}
@@ -319,7 +313,7 @@ export function Improvements() {
                       <TableCell align="right">{row.hits}</TableCell>
                       {!compact && <TableCell>{row.email ?? "—"}</TableCell>}
                       {!compact && (
-                        <TableCell>{formatAgo(row.lastSeenAt)}</TableCell>
+                        <TableCell>{formatAgo(row.lastSeenAt, Date.now(), tr.base === "fr")}</TableCell>
                       )}
                     </TableRow>
                   ))}
@@ -355,17 +349,17 @@ export function Improvements() {
         <DialogContent sx={{ overflowWrap: "anywhere" }}>
           {selected && (
             <Typography variant="body2">
-              {labels[selected.status]} · {selected.email ?? "Unknown user"} ·{" "}
-              {new Date(selected.lastSeenAt).toLocaleString()}
+              {labels[selected.status]} · {selected.email ?? tr("Unknown user")} ·{" "}
+              {new Date(selected.lastSeenAt).toLocaleString(tr.locale)}
             </Typography>
           )}
           <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", mb: 1 }}>
             {selected?.detail}
           </Typography>
           <Typography variant="caption" color="textSecondary">
-            {selected?.kind} · {selected?.surface} · {selected?.hits} hits
+            {selected?.kind} · {selected?.surface} · {selected?.hits}{tr(" hits")}
             {selected?.sessionId ? ` · ${selected.sessionId}` : ""}
-            {selected?.plugin ? ` · plugin ${selected.plugin}` : ""}
+            {selected?.plugin ? tr(" · plugin {0}", selected.plugin) : ""}
             {selected?.issueUrl ? (
               <>
                 {" · "}
@@ -376,14 +370,14 @@ export function Improvements() {
                   onClick={(event) => event.stopPropagation()}
                 >
                   {selected.routedTo === "github"
-                    ? `GitHub issue${selected.externalId ? ` #${selected.externalId}` : ""}`
-                    : "Marketplace issue"}
+                    ? tr("GitHub issue{0}", selected.externalId ? ` #${selected.externalId}` : "")
+                    : tr("Marketplace issue")}
                 </a>
               </>
             ) : null}
           </Typography>
           <TextField
-            label="Note"
+            label={tr("Note")}
             disabled={busy}
             value={note}
             multiline
@@ -406,7 +400,7 @@ export function Improvements() {
             variant="text"
             onClick={() => setSelected(null)}
           >
-            Close
+            {tr("Close")}
           </Button>
           {selected && note !== (selected.note ?? "") && (
             <Button
@@ -414,7 +408,7 @@ export function Improvements() {
               disabled={busy}
               onClick={() => void setReportStatus(selected.status)}
             >
-              Save note
+              {tr("Save note")}
             </Button>
           )}
           {selected?.status !== "open" ? (
@@ -423,7 +417,7 @@ export function Improvements() {
               disabled={busy}
               onClick={() => void setReportStatus("open")}
             >
-              Reopen
+              {tr("Reopen")}
             </Button>
           ) : null}
           {selected?.status !== "wontfix" && (
@@ -432,7 +426,7 @@ export function Improvements() {
               disabled={busy}
               onClick={() => void setReportStatus("wontfix")}
             >
-              Won't fix
+              {tr("Won't fix")}
             </Button>
           )}
           {selected?.status !== "done" && (
@@ -441,7 +435,7 @@ export function Improvements() {
               disabled={busy}
               onClick={() => void setReportStatus("done")}
             >
-              Done
+              {tr("Done")}
             </Button>
           )}
         </DialogActions>

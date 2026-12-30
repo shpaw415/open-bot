@@ -1825,7 +1825,7 @@ function StackEditorDialog({
           rows={4}
           value={workflowGuide}
           onChange={(e) => setWorkflowGuide(e.target.value)}
-          placeholder="## Workflow overview..."
+          placeholder={t("## Workflow overview...", "## Aperçu du flux de travail…")}
           style={{
             width: "100%",
             fontFamily: "monospace",

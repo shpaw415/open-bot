@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import { type RefObject, useEffect, useRef, useState } from "react"
 import AccessibleDialog, {
@@ -202,6 +203,7 @@ export function usePluginVaultDialog(
   passive = false,
   desktop?: DesktopPeer,
 ) {
+  const { tr } = useDashboardText()
   const owner = useRef(desktop)
   owner.current = desktop
   const allowedSlugs = usePluginVaultCreateSlugs(
@@ -283,21 +285,21 @@ export function usePluginVaultDialog(
         reply(peer, expectedOrigin, id, { ok: false, error: { code, message } })
 
       if (!window.isSecureContext || window.top !== window.self) {
-        reject("owner_only", "Top-level secure dashboard session required")
+        reject("owner_only", tr("Top-level secure dashboard session required"))
         return
       }
       if (document.hidden || frameRef.current?.closest("[hidden]")) {
-        reject("unavailable", "Plugin frame must be visible to request vault consent")
+        reject("unavailable", tr("Plugin frame must be visible to request vault consent"))
         return
       }
       if (pendingRef.current || overlayDepth() > 0) {
-        reject("busy", "Another dialog is already open")
+        reject("busy", tr("Another dialog is already open"))
         return
       }
       const now = Date.now()
       const hits = rateRef.current.filter((t) => t > now - RATE_WINDOW_MS)
       if (hits.length >= RATE_MAX_REQUESTS) {
-        reject("rate_limited", "Too many vault consent prompts; wait a moment")
+        reject("rate_limited", tr("Too many vault consent prompts; wait a moment"))
         return
       }
       const parsed = parseSpec(data.spec, allowedRef.current)
@@ -311,7 +313,7 @@ export function usePluginVaultDialog(
       setSubmitting(false)
       const handle = owner.current?.handle()
       if (owner.current && (!owner.current.active() || !handle))
-        return reject("unavailable", "Window is no longer active")
+        return reject("unavailable", tr("Window is no longer active"))
       const next: PendingVaultRequest = {
         id,
         handle,
@@ -360,7 +362,7 @@ export function usePluginVaultDialog(
     }
     const trimmed = secretValue.trim()
     if (!trimmed) {
-      setErrorText("Enter a secret value before saving.")
+      setErrorText(tr("Enter a secret value before saving."))
       return
     }
     setSubmitting(true)
@@ -395,7 +397,7 @@ export function usePluginVaultDialog(
       if (pendingRef.current !== active) return
       if (!res.ok) {
         const msg =
-          typeof body.error === "string" ? body.error : `Save failed (HTTP ${res.status})`
+          typeof body.error === "string" ? body.error : tr("Save failed (HTTP {0})", res.status)
         setErrorText(msg)
         setSubmitting(false)
         return
@@ -409,7 +411,7 @@ export function usePluginVaultDialog(
     } catch {
       if (pendingRef.current !== active) return
       setSecretValue("")
-      setErrorText("Network error while saving to vault.")
+      setErrorText(tr("Network error while saving to vault."))
       setSubmitting(false)
     }
   }
@@ -431,24 +433,24 @@ export function usePluginVaultDialog(
         <DialogTitle>{spec.title}</DialogTitle>
         <DialogContent>
           <p style={{ marginTop: 0 }}>
-            Plugin: <strong><bdi>{tab.pluginName}</bdi></strong> (<code>{tab.pluginId}</code>)
+            {tr("Plugin: ")}<strong><bdi>{tab.pluginName}</bdi></strong> (<code>{tab.pluginId}</code>)
           </p>
           <p>
-            Vault slot: <code>vault:{spec.slug}</code>
+            {tr("Vault slot: ")}<code>vault:{spec.slug}</code>
             {isAppend ? (
               <>
-                {" · "}Append binding <code>{spec.binding!.id}</code>
+                {" · "}{tr("Append binding ")}<code>{spec.binding!.id}</code>
                 {spec.binding!.label ? <> (<bdi>{spec.binding!.label}</bdi>)</> : null}
               </>
             ) : (
-              " · Save secret"
+              tr(" · Save secret")
             )}
           </p>
           <p>
             Destination: <code><bdi>{spec.destination}</bdi></code>
           </p>
           <div>
-            <strong>Permissions</strong>
+            <strong>{tr("Permissions")}</strong>
             <ul style={{ margin: "4px 0 8px", paddingLeft: "1.25rem" }}>
               {spec.permissions.map((perm) => (
                 <li key={perm}><bdi>{perm}</bdi></li>
@@ -457,7 +459,7 @@ export function usePluginVaultDialog(
           </div>
           {fieldEntries.length > 0 ? (
             <div>
-              <strong>Template fields (non-secret)</strong>
+              <strong>{tr("Template fields (non-secret)")}</strong>
               <ul style={{ margin: "4px 0 8px", paddingLeft: "1.25rem" }}>
                 {fieldEntries.map(([k, v]) => (
                   <li key={k}>
@@ -472,11 +474,11 @@ export function usePluginVaultDialog(
           ) : null}
           {isAppend ? (
             <p style={{ fontSize: "0.85em", opacity: 0.8 }}>
-              Existing sibling entries in <code>vault:{spec.slug}</code> are preserved untouched. The plugin receives only a non-secret receipt.
+              {tr("Existing sibling entries in ")}<code>vault:{spec.slug}</code>{tr(" are preserved untouched. The plugin receives only a non-secret receipt.")}
             </p>
           ) : (
             <p style={{ fontSize: "0.85em", opacity: 0.8 }}>
-              Write-only: the plugin receives only a non-secret confirmation receipt.
+              {tr("Write-only: the plugin receives only a non-secret confirmation receipt.")}
             </p>
           )}
           <label style={{ display: "block", marginTop: "10px" }}>
@@ -511,10 +513,10 @@ export function usePluginVaultDialog(
             disabled={submitting}
             onClick={() => dismiss("cancelled", "Owner declined vault save")}
           >
-            Cancel
+            {tr("Cancel")}
           </Button>
           <Button type="submit" variant="contained" disabled={submitting}>
-            {submitting ? "Saving…" : isAppend ? "Append binding" : "Save secret"}
+            {submitting ? tr("Saving…") : isAppend ? tr("Append binding") : tr("Save secret")}
           </Button>
         </DialogActions>
       </form>

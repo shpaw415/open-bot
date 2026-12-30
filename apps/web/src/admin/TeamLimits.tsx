@@ -1,3 +1,4 @@
+import { useDashboardText } from "../dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
@@ -15,11 +16,11 @@ import TextField from "../TextField"
 import { parseMemoryInput } from "../team"
 import { Actions, Panel, useLoad, useOperation } from "./TeamSections"
 
-function whole(raw: string, label: string) {
+function whole(raw: string, label: string, fr: boolean) {
   const value = raw.trim()
   if (!value) return null
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
-    throw new Error(`${label} must be a whole number of 0 or more.`)
+    throw new Error(fr ? `${label} doit être un nombre entier supérieur ou égal à 0.` : `${label} must be a whole number of 0 or more.`)
   return Number(value)
 }
 const decimal = /^(?:\d+\.?\d*|\.\d+)$/
@@ -32,13 +33,15 @@ function fields(row: TeamQuotaUser) {
   }
 }
 type Draft = ReturnType<typeof fields>
-const labels = {
+const defaultLabels = {
   tokens: "Weekly tokens",
   ram: "RAM (GB)",
   cpu: "CPU (cores)",
   disk: "Disk (GB)",
 }
 export function TeamLimits() {
+  const { tr } = useDashboardText()
+  const labels = tr.base === "fr" ? { tokens: "Jetons hebdomadaires", ram: "Mémoire (Go)", cpu: "Processeur (cœurs)", disk: "Disque (Go)" } : defaultLabels
   const { data, setData, fallback } = useLoad(fetchTeamQuotas)
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [cap, setCap] = useState<string>()
@@ -64,27 +67,25 @@ export function TeamLimits() {
   }
   return (
     <Panel
-      title="Per-user limits"
-      hint="Weekly tokens and desktop resources · Both modes"
+      title={tr("Per-user limits")}
+      hint={tr("Weekly tokens and desktop resources · Both modes")}
       dirty={dirty}
     >
       {!data ? (
         fallback
       ) : (
         <>
-          <strong>Weekly token policy</strong>
+          <strong>{tr("Weekly token policy")}</strong>
           <span>
-            Resets Monday at 00:00 UTC. Admins are exempt. A blank default or 0
-            means unlimited. The action at the cap applies to all non-admins,
-            including those with overrides.
+            {tr("Resets Monday at 00:00 UTC. Admins are exempt. A blank default or 0 means unlimited. The action at the cap applies to all non-admins, including those with overrides.")}
           </span>
           <Stack direction="row" flexWrap="wrap" spacing={1}>
             <TextField
-              label="Default weekly tokens"
+              label={tr("Default weekly tokens")}
               data-ob-tour="team.quota"
               value={cap ?? saved}
               disabled={op.busy}
-              placeholder="Unlimited"
+              placeholder={tr("Unlimited")}
               onChange={(e) => {
                 setCap(e.currentTarget.value)
                 op.clear("default")
@@ -92,7 +93,7 @@ export function TeamLimits() {
             />
             <Select
               name="team-quota-behavior"
-              label="At the cap"
+              label={tr("At the cap")}
               value={behavior ?? data.behavior}
               disabled={op.busy}
               sx={{ width: "min(100%, 200px)" }}
@@ -101,19 +102,19 @@ export function TeamLimits() {
                 op.clear("default")
               }}
             >
-              <option value="block">Block sending</option>
-              <option value="warn">Warn only</option>
+              <option value="block">{tr("Block sending")}</option>
+              <option value="warn">{tr("Warn only")}</option>
             </Select>
           </Stack>
           <Actions
-            label="Save default"
+            label={tr("Save default")}
             busy={op.busy}
             dirty={changed}
             cancel={clearDefault}
             save={() =>
               op.run("default", async () => {
                 const { config } = await saveTeamAdminConfig({
-                  quotaDefaultTokens: whole(cap ?? saved, "Tokens"),
+                  quotaDefaultTokens: whole(cap ?? saved, tr("Tokens"), tr.base === "fr"),
                   quotaBehavior: behavior ?? data.behavior,
                 })
                 setData({
@@ -122,17 +123,14 @@ export function TeamLimits() {
                   behavior: config.quotaBehavior,
                 })
                 clearDefault()
-                return "Weekly token policy saved."
+                return tr.base === "fr" ? "Politique hebdomadaire de jetons enregistrée." : "Weekly token policy saved."
               })
             }
           />
           {op.feedback("default")}
-          <strong>Individual overrides</strong>
+          <strong>{tr("Individual overrides")}</strong>
           <span>
-            Blank values inherit defaults. Use 0 for unlimited tokens or full
-            disk. Disk changes only the Hardware display. RAM (0.5–64 GB) and
-            CPU (0.5–{data.hostCores ?? "host maximum"} cores) apply live.
-            Lowering RAM can interrupt a running desktop.
+            {tr("Blank values inherit defaults. Use 0 for unlimited tokens or full disk. Disk changes only the Hardware display. RAM (0.5–64 GB) and CPU (0.5–")}{data.hostCores ?? tr("host maximum")}{tr(" cores) apply live. Lowering RAM can interrupt a running desktop.")}
           </span>
           <div>
             <Button
@@ -140,15 +138,15 @@ export function TeamLimits() {
               onClick={() =>
                 void op.run("refresh", async () => {
                   setData(await fetchTeamQuotas())
-                  return "Usage and limits refreshed."
+                  return tr.base === "fr" ? "Utilisation et limites actualisées." : "Usage and limits refreshed."
                 })
               }
             >
-              Refresh usage and limits
+              {tr("Refresh usage and limits")}
             </Button>
           </div>
           {op.feedback("refresh")}
-          {!data.users.length && <span>No users yet.</span>}
+          {!data.users.length && <span>{tr("No users yet.")}</span>}
           {data.users.map((row) => {
             const id = row.userId,
               original = fields(row),
@@ -159,7 +157,7 @@ export function TeamLimits() {
                 key={id}
                 nested
                 title={row.email}
-                hint={`${row.used.toLocaleString()} tokens used · ${effective ? `${effective.toLocaleString()} cap` : "Unlimited"}`}
+                hint={tr("{0} tokens used · {1}", row.used.toLocaleString(tr.locale), effective ? (tr.base === "fr" ? `limite de ${effective.toLocaleString(tr.locale)}` : `${effective.toLocaleString(tr.locale)} cap`) : tr("Unlimited"))}
                 dirty={!!drafts[id]}
               >
                 <div
@@ -178,10 +176,10 @@ export function TeamLimits() {
                       disabled={op.busy}
                       placeholder={
                         field === "ram"
-                          ? "4 (default)"
+                          ? tr("4 (default)")
                           : field === "cpu"
-                            ? "2 (default)"
-                            : "Host default"
+                            ? tr("2 (default)")
+                            : tr("Host default")
                       }
                       sx={{ minWidth: 0, width: "100%" }}
                       onChange={(e) => {
@@ -198,7 +196,7 @@ export function TeamLimits() {
                   ))}
                 </div>
                 <Actions
-                  label="Save limits"
+                  label={tr("Save limits")}
                   busy={op.busy}
                   dirty={!!drafts[id]}
                   cancel={() => clear(id)}
@@ -213,7 +211,7 @@ export function TeamLimits() {
                             Number(draft.ram) > 64))
                       )
                         throw new Error(
-                          "Enter 0.5–64 GB of RAM or leave blank.",
+                          tr("Enter 0.5–64 GB of RAM or leave blank."),
                         )
                       const cpu = draft.cpu.trim() ? Number(draft.cpu) : null
                       if (
@@ -224,17 +222,17 @@ export function TeamLimits() {
                           (data.hostCores !== null && cpu > data.hostCores))
                       )
                         throw new Error(
-                          `Enter 0.5 to ${data.hostCores ?? "the host maximum"} CPU cores or leave blank.`,
+                          tr("Enter 0.5 to {0} CPU cores or leave blank.", data.hostCores ?? (tr.base === "fr" ? "le maximum de l’hôte" : "the host maximum")),
                         )
                       const result = await saveTeamUserQuota(
                         id,
-                        whole(draft.tokens, "Tokens"),
+                        whole(draft.tokens, tr("Tokens"), tr.base === "fr"),
                         {
                           ...(draft.ram !== original.ram
                             ? { memoryMb: ram.value }
                             : {}),
                           ...(draft.disk !== original.disk
-                            ? { diskGb: whole(draft.disk, "Disk") }
+                            ? { diskGb: whole(draft.disk, tr("Disk"), tr.base === "fr") }
                             : {}),
                           ...(draft.cpu !== original.cpu
                             ? { cpuCores: cpu }
@@ -250,8 +248,8 @@ export function TeamLimits() {
                       clear(id)
                       return result.memoryApplied === false ||
                         result.cpuApplied === false
-                        ? "Limits saved. Pending resource changes apply when this desktop starts."
-                        : "Limits saved."
+                        ? tr("Limits saved. Pending resource changes apply when this desktop starts.")
+                        : tr("Limits saved.")
                     })
                   }
                 />
@@ -273,13 +271,15 @@ type Settings = {
   desktopDiskMaxGb: number
 }
 const loadStorage = () => api<Settings>("/api/admin/settings")
-const caps = {
+const defaultCaps = {
   mediaSnapshotCapMb: "Chat snapshots",
   mediaVaultCapMb: "Media vault",
   desktopDiskMaxGb: "Desktop disk max",
 }
-type Cap = keyof typeof caps
+type Cap = keyof typeof defaultCaps
 export function TeamStorage() {
+  const { tr } = useDashboardText()
+  const caps = tr.base === "fr" ? { mediaSnapshotCapMb: "Instantanés des conversations", mediaVaultCapMb: "Coffre multimédia", desktopDiskMaxGb: "Disque maximal du bureau" } : defaultCaps
   const { data, setData, fallback } = useLoad(loadStorage)
   const [drafts, setDrafts] = useState<Partial<Record<Cap, string>>>({})
   const [confirm, setConfirm] = useState<Cap>()
@@ -295,8 +295,8 @@ export function TeamStorage() {
   }
   return (
     <Panel
-      title="Host storage"
-      hint="Snapshots, media vault and disk display · Both modes"
+      title={tr("Host storage")}
+      hint={tr("Snapshots, media vault and disk display · Both modes")}
       dirty={dirty}
     >
       {data
@@ -316,18 +316,18 @@ export function TeamStorage() {
                 <strong>
                   {caps[id]} ·{" "}
                   {media
-                    ? `${(used / 1024 ** 2).toFixed(1)} MB used of ${saved} GB`
+                    ? tr("{0} MB used of {1} GB", (used / 1024 ** 2).toFixed(1), saved)
                     : data[id]
-                      ? `${saved} GB`
-                      : "Full disk"}
+                      ? tr("{0} GB", saved)
+                      : tr("Full disk")}
                 </strong>
                 <span>
                   {media
-                    ? `${id === "mediaSnapshotCapMb" ? "Copies of media in messages last until thread deletion or pruning." : "Album copies survive thread deletion."} 0–100 GB across all users, rounded to MB. Zero disables and clears this store.`
-                    : "Hardware display only, unless overridden per user. 0 shows full disk. No files are deleted."}
+                    ? tr("{0} 0–100 GB across all users, rounded to MB. Zero disables and clears this store.", id === "mediaSnapshotCapMb" ? tr("Copies of media in messages last until thread deletion or pruning.") : tr("Album copies survive thread deletion."))
+                    : tr("Hardware display only, unless overridden per user. 0 shows full disk. No files are deleted.")}
                 </span>
                 <TextField
-                  label={`${caps[id]} (GB)`}
+                  label={tr("{0} (GB)", caps[id])}
                   sx={{ width: "min(100%, 240px)" }}
                   disabled={op.busy}
                   value={value}
@@ -342,8 +342,8 @@ export function TeamStorage() {
                 {confirm === id && (
                   <Alert severity="warning">
                     {limit === 0
-                      ? `Disable and permanently clear ${caps[id]} for all users?`
-                      : `Reducing ${caps[id]} to ${limit} MB may permanently delete older items for all users.`}
+                      ? tr("Disable and permanently clear {0} for all users?", caps[id])
+                      : tr("Reducing {0} to {1} MB may permanently delete older items for all users.", caps[id], limit)}
                   </Alert>
                 )}
                 <Actions
@@ -352,9 +352,9 @@ export function TeamStorage() {
                   label={
                     confirm === id
                       ? limit === 0
-                        ? "Disable and clear"
-                        : "Confirm reduction"
-                      : `Save ${caps[id]}`
+                        ? tr("Disable and clear")
+                        : tr("Confirm reduction")
+                      : tr("Save {0}", caps[id])
                   }
                   cancel={() => clear(id)}
                   save={() => {
@@ -375,13 +375,13 @@ export function TeamStorage() {
                           (limit === 0 && !/^0*\.?0*$/.test(value.trim()))
                         )
                           throw new Error(
-                            "Enter 0 to disable, or 0.001–100 GB.",
+                            tr("Enter 0 to disable, or 0.001–100 GB."),
                           )
                       } else if (
-                        whole(value, "Disk") === null ||
+                        whole(value, tr("Disk"), tr.base === "fr") === null ||
                         limit > 1_000_000
                       )
-                        throw new Error("Enter 0–1,000,000 whole GB.")
+                        throw new Error(tr("Enter 0–1,000,000 whole GB."))
                       setConfirm(undefined)
                       setData(
                         await api<Settings>("/api/admin/settings", {
@@ -390,7 +390,7 @@ export function TeamStorage() {
                         }),
                       )
                       clear(id)
-                      return `${caps[id]} saved.`
+                      return tr.base === "fr" ? `Réglage enregistré pour ${caps[id]}.` : `${caps[id]} saved.`
                     })
                   }}
                 />

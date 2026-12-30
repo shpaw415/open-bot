@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import {
   type ComponentProps,
@@ -313,6 +314,7 @@ export function PluginSurfaces({
   children: ReactNode
   fr: boolean
 }) {
+  const { tr } = useDashboardText()
   const [snapshot, setSnapshot] = useState<Snapshot>({
     requests: [],
     widgets: [],
@@ -371,7 +373,7 @@ export function PluginSurfaces({
     return () => {
       disposed = true
       window.removeEventListener("ob-plugin-open-modal", open)
-      for (const w of pending.values()) w.reject(new Error("Dashboard closed"))
+      for (const w of pending.values()) w.reject(new Error(tr("Dashboard closed")))
       pending.clear()
     }
   }, [])

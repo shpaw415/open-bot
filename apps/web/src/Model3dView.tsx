@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Box from "@shpaw415/mui-lite/Box"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Typography from "@shpaw415/mui-lite/Typography"
@@ -46,6 +47,7 @@ function disposeModel(scenes: Object3D[]) {
 }
 
 export function Model3dView({ src, alt }: { src: string; alt?: string }) {
+  const { tr } = useDashboardText()
   const holder = useRef<HTMLDivElement | null>(null)
   const [state, setState] = useState<"loading" | "ready" | "error">("loading")
 
@@ -78,7 +80,7 @@ export function Model3dView({ src, alt }: { src: string; alt?: string }) {
         const response = await fetch(src, { signal: stop.signal })
         if (!response.ok) {
           void response.body?.cancel().catch(() => {})
-          throw new Error("Model unavailable")
+          throw new Error(tr("Model unavailable"))
         }
         const bytes = await response.arrayBuffer()
         if (stop.signal.aborted) return
@@ -223,12 +225,12 @@ export function Model3dView({ src, alt }: { src: string; alt?: string }) {
         bgcolor: "background.default",
         touchAction: "pan-y",
       }}
-      title={alt || "3D model"}
+      title={alt || tr("3D model")}
     >
       <div
         ref={holder}
         style={{ position: "absolute", inset: 0 }}
-        aria-label={alt || "3D model"}
+        aria-label={alt || tr("3D model")}
         role="img"
       />
       <MediaDownloadButton src={src} />
@@ -249,7 +251,7 @@ export function Model3dView({ src, alt }: { src: string; alt?: string }) {
           sx={{ position: "absolute", inset: 0, pointerEvents: "none" }}
         >
           <Typography variant="body2" color="textSecondary">
-            Could not load this 3D model.
+            {tr("Could not load this 3D model.")}
           </Typography>
         </Stack>
       ) : null}

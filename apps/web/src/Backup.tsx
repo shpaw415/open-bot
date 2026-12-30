@@ -1,3 +1,4 @@
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -156,6 +157,7 @@ function AdminConfig({
   lastRunAt: number | null
   onSaved: () => void
 }) {
+  const { tr } = useDashboardText()
   const [form, setForm] = useState(config)
   const [dirty, setDirty] = useState(false)
   const [newPassphrase, setNewPassphrase] = useState("")
@@ -238,10 +240,10 @@ function AdminConfig({
       setClearEncryption(false)
       setNewBucketSecret("")
       setDirty(false)
-      setSaved("Backup settings saved.")
+      setSaved(tr("Backup settings saved."))
       onSaved()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
+      setError(caught instanceof Error ? caught.message : tr("save failed"))
     } finally {
       setBusy(false)
     }
@@ -260,7 +262,7 @@ function AdminConfig({
     } catch (caught) {
       setTestResult({
         ok: false,
-        error: caught instanceof Error ? caught.message : "test failed",
+        error: caught instanceof Error ? caught.message : tr("test failed"),
       })
     } finally {
       setBusy(false)
@@ -270,27 +272,27 @@ function AdminConfig({
   return (
     <ConfigSection
       icon={<BackupIcon />}
-      title="Backup destination, encryption and schedule"
-      description="Scheduled backups include all desktops, synced plugin databases, shared OpenViking, shared projects, media, and the control database. Enable archive encryption before storing backups in a cloud bucket."
+      title={tr("Backup destination, encryption and schedule")}
+      description={tr("Scheduled backups include all desktops, synced plugin databases, shared OpenViking, shared projects, media, and the control database. Enable archive encryption before storing backups in a cloud bucket.")}
     >
       <Stack spacing={1.5} data-ob-ui-protected="true">
         {error ? <Alert severity="error">{error}</Alert> : null}
         {saved ? <Alert severity="success">{saved}</Alert> : null}
         {testResult ? (
           testResult.ok ? (
-            <Alert severity="success">Bucket connection works.</Alert>
+            <Alert severity="success">{tr("Bucket connection works.")}</Alert>
           ) : (
             <Alert severity="error">
-              {testResult.error ?? "bucket test failed"}
+              {testResult.error ?? tr("bucket test failed")}
             </Alert>
           )
         ) : null}
         <Alert severity="info">{fullExclusions}</Alert>
         {(lastRunAt || nextRunAt) && (
           <Typography variant="caption" color="textSecondary">
-            {lastRunAt ? `Last run: ${formatDate(lastRunAt)}` : ""}
+            {lastRunAt ? tr("Last run: {0}", formatDate(lastRunAt)) : ""}
             {lastRunAt && nextRunAt ? " · " : ""}
-            {nextRunAt ? `Next scheduled run: ${formatDate(nextRunAt)}` : ""}
+            {nextRunAt ? tr("Next scheduled run: {0}", formatDate(nextRunAt)) : ""}
           </Typography>
         )}
         <FormControlLabel
@@ -302,18 +304,18 @@ function AdminConfig({
               }
             />
           }
-          label="Run scheduled backups"
+          label={tr("Run scheduled backups")}
         />
         <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
           <TextField
-            label="Schedule (5-field UTC cron)"
+            label={tr("Schedule (5-field UTC cron)")}
             value={form.schedule ?? ""}
             placeholder="0 4 * * *"
             onChange={(event) => set({ schedule: event.currentTarget.value })}
             sx={{ flex: 1 }}
           />
           <TextField
-            label="Keep local (1–100)"
+            label={tr("Keep local (1–100)")}
             type="number"
             min={1}
             max={100}
@@ -324,7 +326,7 @@ function AdminConfig({
             sx={{ maxWidth: 160 }}
           />
           <TextField
-            label="Keep in bucket (1–1000)"
+            label={tr("Keep in bucket (1–1000)")}
             type="number"
             min={1}
             max={1000}
@@ -337,16 +339,16 @@ function AdminConfig({
         </Stack>
 
         <Typography variant="subtitle2">
-          Archive encryption (AES-256-GCM)
+          {tr("Archive encryption (AES-256-GCM)")}
         </Typography>
         <Stack direction="row" spacing={1} alignItems="center">
           <TextField
-            label="Encryption passphrase (8+ chars, recommended)"
+            label={tr("Encryption passphrase (8+ chars, recommended)")}
             type="password"
             placeholder={
               hasSavedPassphrase
-                ? "Configured — leave blank to keep current"
-                : "Optional passphrase to encrypt archives at rest and in S3"
+                ? tr("Configured — leave blank to keep current")
+                : tr("Optional passphrase to encrypt archives at rest and in S3")
             }
             value={newPassphrase}
             onChange={(event) => {
@@ -367,13 +369,12 @@ function AdminConfig({
                 setClearEncryption(true)
               }}
             >
-              Disable
+              {tr("Disable")}
             </Button>
           ) : null}
         </Stack>
         <Typography variant="caption" color="textSecondary">
-          Store this passphrase outside open-bot. Encrypted archives cannot be
-          restored on a fresh host without it.
+          {tr("Store this passphrase outside open-bot. Encrypted archives cannot be restored on a fresh host without it.")}
         </Typography>
 
         <Stack
@@ -382,7 +383,7 @@ function AdminConfig({
           alignItems="center"
           justifyContent="space-between"
         >
-          <Typography variant="subtitle2">S3-compatible bucket</Typography>
+          <Typography variant="subtitle2">{tr("S3-compatible bucket")}</Typography>
           {form.bucket ? (
             <Button
               size="small"
@@ -394,13 +395,13 @@ function AdminConfig({
                 setTestResult(null)
               }}
             >
-              Remove bucket
+              {tr("Remove bucket")}
             </Button>
           ) : null}
         </Stack>
         <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
           <TextField
-            label="Endpoint (blank for AWS)"
+            label={tr("Endpoint (blank for AWS)")}
             value={form.bucket?.endpoint ?? ""}
             placeholder="https://<account>.r2.cloudflarestorage.com"
             onChange={(event) =>
@@ -409,16 +410,16 @@ function AdminConfig({
             sx={{ flex: 2, minWidth: 220 }}
           />
           <TextField
-            label="Provider"
+            label={tr("Provider")}
             value={form.bucket?.provider ?? "Other"}
-            placeholder="Other / AWS / Minio / Wasabi"
+            placeholder={tr("Other / AWS / Minio / Wasabi")}
             onChange={(event) =>
               setBucket({ provider: event.currentTarget.value })
             }
             sx={{ flex: 1, minWidth: 180 }}
           />
           <TextField
-            label="Region"
+            label={tr("Region")}
             value={form.bucket?.region ?? ""}
             placeholder="auto"
             onChange={(event) =>
@@ -429,7 +430,7 @@ function AdminConfig({
         </Stack>
         <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
           <TextField
-            label="Access key ID"
+            label={tr("Access key ID")}
             value={form.bucket?.accessKeyId ?? ""}
             onChange={(event) =>
               setBucket({ accessKeyId: event.currentTarget.value })
@@ -437,11 +438,11 @@ function AdminConfig({
             sx={{ flex: 1 }}
           />
           <TextField
-            label="Secret access key"
+            label={tr("Secret access key")}
             type="password"
             placeholder={
               hasSavedBucketSecret
-                ? "Configured — leave blank to keep current"
+                ? tr("Configured — leave blank to keep current")
                 : ""
             }
             value={newBucketSecret}
@@ -455,7 +456,7 @@ function AdminConfig({
         </Stack>
         <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
           <TextField
-            label="Bucket"
+            label={tr("Bucket")}
             value={form.bucket?.bucket ?? ""}
             onChange={(event) =>
               setBucket({ bucket: event.currentTarget.value })
@@ -463,7 +464,7 @@ function AdminConfig({
             sx={{ flex: 1 }}
           />
           <TextField
-            label="Prefix (optional)"
+            label={tr("Prefix (optional)")}
             value={form.bucket?.prefix ?? ""}
             onChange={(event) =>
               setBucket({ prefix: event.currentTarget.value })
@@ -477,14 +478,14 @@ function AdminConfig({
             disabled={busy}
             onClick={() => void save()}
           >
-            Save
+            {tr("Save")}
           </Button>
           <Button
             variant="outlined"
             disabled={busy || !form.bucket?.bucket}
             onClick={() => void test()}
           >
-            Test bucket
+            {tr("Test bucket")}
           </Button>
         </Stack>
       </Stack>
@@ -507,6 +508,7 @@ function RestoreDialog({
     message?: string
   }) => void
 }) {
+  const { tr } = useDashboardText()
   const titleId = useId()
   const admin = me.role === "admin"
   const [manifest, setManifest] = useState<ManifestBody["manifest"] | null>(
@@ -542,7 +544,7 @@ function RestoreDialog({
       .then((body) => {
         const snapshot = "run" in body ? body.run.manifest : body.manifest
         if (!snapshot)
-          throw new Error("Backup unavailable. Check its status and try again.")
+          throw new Error(tr("Backup unavailable. Check its status and try again."))
         const users = snapshot.users.filter(
           (user) => admin || user.userId === me.id,
         )
@@ -550,7 +552,7 @@ function RestoreDialog({
         if (!admin) setTarget(me.id)
       })
       .catch((caught: unknown) =>
-        setError(caught instanceof Error ? caught.message : "failed"),
+        setError(caught instanceof Error ? caught.message : tr("failed")),
       )
   }, [backupId, admin, me.id])
 
@@ -574,7 +576,7 @@ function RestoreDialog({
         onStarted({
           kind: "shared-viking",
           opIds: [],
-          message: "Shared OpenViking restored.",
+          message: tr("Shared OpenViking restored."),
         })
         onClose()
         return
@@ -609,7 +611,7 @@ function RestoreDialog({
       })
       onClose()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "restore failed")
+      setError(caught instanceof Error ? caught.message : tr("restore failed"))
     } finally {
       setBusy(false)
     }
@@ -631,7 +633,7 @@ function RestoreDialog({
       onClose={onClose}
       aria-labelledby={titleId}
     >
-      <DialogTitle id={titleId}>Restore backup</DialogTitle>
+      <DialogTitle id={titleId}>{tr("Restore backup")}</DialogTitle>
       <DialogContent>
         <Stack spacing={1} sx={{ mt: 0.5 }}>
           {error ? <Alert severity="error">{error}</Alert> : null}
@@ -640,16 +642,16 @@ function RestoreDialog({
               <Typography variant="body2">
                 {formatDate(manifest.startedAt)} ·{" "}
                 {formatBytes(manifest.totalBytes)}
-                {manifest.encrypted ? " · Encrypted" : ""}
+                {manifest.encrypted ? tr(" · Encrypted") : ""}
                 {admin
-                  ? " · Choose one target at a time."
-                  : " · Your desktop only"}
+                  ? tr(" · Choose one target at a time.")
+                  : tr(" · Your desktop only")}
               </Typography>
               {manifest.users.map((user) => {
                 const items = [
                   ...user.volumes.map((v) => v.file),
                   ...(user.pluginDbs?.length
-                    ? [`${user.pluginDbs.length} plugin DB(s)`]
+                    ? [tr("{0} plugin DB(s)", user.pluginDbs.length)]
                     : []),
                 ]
                 const restorable = items.length > 0
@@ -668,7 +670,7 @@ function RestoreDialog({
                         onChange={() => setTarget(user.userId)}
                       />
                     ) : null}{" "}
-                    {user.email} — {items.join(", ") || "No data available"}
+                    {user.email} — {items.join(", ") || tr("No data available")}
                   </label>
                 )
               })}
@@ -681,7 +683,7 @@ function RestoreDialog({
                     checked={sharedViking}
                     onChange={() => setTarget("shared-viking")}
                   />{" "}
-                  Shared OpenViking memory (
+                  {tr("Shared OpenViking memory (")}
                   {formatBytes(manifest.sharedViking.bytes)})
                 </label>
               ) : null}
@@ -695,7 +697,7 @@ function RestoreDialog({
                       checked={sharedProjectSlug === proj.slug}
                       onChange={() => setTarget(`project:${proj.slug}`)}
                     />{" "}
-                    Shared project: {proj.slug} ({formatBytes(proj.bytes)})
+                    {tr("Shared project: ")}{proj.slug} ({formatBytes(proj.bytes)})
                   </label>
                 ))}
               {admin && manifest.controlDb ? (
@@ -707,12 +709,12 @@ function RestoreDialog({
                     checked={controlDb}
                     onChange={() => setTarget("control")}
                   />{" "}
-                  Control database (all accounts
+                  {tr("Control database (all accounts")}
                   {manifest.sharedPluginDbs?.length
-                    ? `, ${manifest.sharedPluginDbs.length} shared plugin DB(s)`
+                    ? tr(", {0} shared plugin DB(s)", manifest.sharedPluginDbs.length)
                     : ""}
                   {manifest.mediaVault || manifest.workspaceMedia
-                    ? ", media"
+                    ? tr(", media")
                     : ""}
                   )
                 </label>
@@ -722,9 +724,9 @@ function RestoreDialog({
               </Alert>
               {manifest.encrypted ? (
                 <TextField
-                  label="Decryption passphrase (optional override)"
+                  label={tr("Decryption passphrase (optional override)")}
                   type="password"
-                  placeholder="Uses saved backup passphrase if blank"
+                  placeholder={tr("Uses saved backup passphrase if blank")}
                   value={passphrase}
                   disabled={busy}
                   onChange={(event) => setPassphrase(event.currentTarget.value)}
@@ -733,12 +735,10 @@ function RestoreDialog({
               {controlDb ? (
                 <>
                   <Alert severity="error">
-                    Replaces accounts, sign-in methods, settings, and shared
-                    plugin databases for everyone, stops running desktops, and
-                    restarts open-bot. Desktop volumes stay unchanged.
+                    {tr("Replaces accounts, sign-in methods, settings, and shared plugin databases for everyone, stops running desktops, and restarts open-bot. Desktop volumes stay unchanged.")}
                   </Alert>
                   <TextField
-                    label='Type "RESTORE" to confirm'
+                    label={tr("Type \"RESTORE\" to confirm")}
                     value={confirmText}
                     disabled={busy}
                     onChange={(event) =>
@@ -746,7 +746,7 @@ function RestoreDialog({
                     }
                   />
                   <TextField
-                    label="Your account password"
+                    label={tr("Your account password")}
                     type="password"
                     autoComplete="current-password"
                     value={password}
@@ -757,9 +757,7 @@ function RestoreDialog({
               ) : desktop ? (
                 <>
                   <Alert severity="warning">
-                    Overwrites the listed desktop volumes and private synced
-                    plugin databases. Newer changes will be lost. Running
-                    desktops stop and restart. Account settings stay unchanged.
+                    {tr("Overwrites the listed desktop volumes and private synced plugin databases. Newer changes will be lost. Running desktops stop and restart. Account settings stay unchanged.")}
                   </Alert>
                   <FormControlLabel
                     control={
@@ -770,42 +768,39 @@ function RestoreDialog({
                         }
                       />
                     }
-                    label="Require a desktop backup before restoring"
+                    label={tr("Require a desktop backup before restoring")}
                   />
                   {preBackup ? (
                     <Typography variant="caption">
-                      If the backup is busy or fails, the restore stops before
-                      overwriting your desktop.
+                      {tr("If the backup is busy or fails, the restore stops before overwriting your desktop.")}
                     </Typography>
                   ) : (
                     <Alert severity="error">
-                      No backup will be made before overwriting.
+                      {tr("No backup will be made before overwriting.")}
                     </Alert>
                   )}
                 </>
               ) : sharedViking ? (
                 <Alert severity="warning">
-                  Stops shared OpenViking, replaces its volume with the archived
-                  snapshot, and restarts it.
+                  {tr("Stops shared OpenViking, replaces its volume with the archived snapshot, and restarts it.")}
                 </Alert>
               ) : sharedProjectSlug ? (
                 <Alert severity="warning">
-                  Replaces the shared project volume{" "}
-                  <strong>{sharedProjectSlug}</strong> with the archived
-                  snapshot.
+                  {tr("Replaces the shared project volume")}{" "}
+                  <strong>{sharedProjectSlug}</strong>{tr(" with the archived snapshot.")}
                 </Alert>
               ) : null}
             </>
           ) : error ? null : (
             <Typography variant="body2" color="textSecondary">
-              Loading…
+              {tr("Loading…")}
             </Typography>
           )}
         </Stack>
       </DialogContent>
       <DialogActions>
         <Button variant="text" onClick={onClose}>
-          Cancel
+          {tr("Cancel")}
         </Button>
         <Button
           variant="contained"
@@ -815,12 +810,12 @@ function RestoreDialog({
           onClick={() => void restore()}
         >
           {controlDb
-            ? "Restore database and restart"
+            ? tr("Restore database and restart")
             : sharedViking
-              ? "Restore shared memory"
+              ? tr("Restore shared memory")
               : sharedProjectSlug
-                ? "Restore project"
-                : "Restore desktop"}
+                ? tr("Restore project")
+                : tr("Restore desktop")}
         </Button>
       </DialogActions>
     </AccessibleDialog>
@@ -836,6 +831,7 @@ function DeleteBackupDialog({
   onClose: () => void
   onConfirm: () => Promise<void>
 }) {
+  const { tr } = useDashboardText()
   const titleId = useId()
   const [busy, setBusy] = useState(false)
   return (
@@ -845,16 +841,15 @@ function DeleteBackupDialog({
       onClose={busy ? undefined : onClose}
       aria-labelledby={titleId}
     >
-      <DialogTitle id={titleId}>Delete backup {backupId}?</DialogTitle>
+      <DialogTitle id={titleId}>{tr("Delete backup ")}{backupId}?</DialogTitle>
       <DialogContent>
         <Typography variant="body2">
-          This permanently removes the local archive for all users it covers and
-          requests deletion from the configured S3 bucket.
+          {tr("This permanently removes the local archive for all users it covers and requests deletion from the configured S3 bucket.")}
         </Typography>
       </DialogContent>
       <DialogActions>
         <Button variant="text" disabled={busy} onClick={onClose}>
-          Cancel
+          {tr("Cancel")}
         </Button>
         <Button
           variant="contained"
@@ -865,7 +860,7 @@ function DeleteBackupDialog({
             void onConfirm().finally(() => setBusy(false))
           }}
         >
-          Delete backup
+          {tr("Delete backup")}
         </Button>
       </DialogActions>
     </AccessibleDialog>
@@ -881,6 +876,7 @@ function ResetDesktopDialog({
   onClose: () => void
   onStarted: (opId: string | null) => void
 }) {
+  const { tr } = useDashboardText()
   const titleId = useId()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -898,7 +894,7 @@ function ResetDesktopDialog({
       onStarted(res.opId ?? null)
       onClose()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "reset failed")
+      setError(caught instanceof Error ? caught.message : tr("reset failed"))
     } finally {
       setBusy(false)
     }
@@ -911,22 +907,16 @@ function ResetDesktopDialog({
       onClose={onClose}
       aria-labelledby={titleId}
     >
-      <DialogTitle id={titleId}>Reset your desktop?</DialogTitle>
+      <DialogTitle id={titleId}>{tr("Reset your desktop?")}</DialogTitle>
       <DialogContent>
         <Stack spacing={1} sx={{ mt: 0.5 }}>
           {error ? <Alert severity="error">{error}</Alert> : null}
           <Typography variant="body2">
-            This destroys every container and volume of{" "}
-            <strong>{me.email}</strong>'s desktop: chat history, installed
-            packages, browser logins, workspace files, private synced plugin
-            databases, and this desktop's memory. Sandboxes and scheduled jobs
-            are removed. Your account stays active.
+            {tr("This destroys every container and volume of")}{" "}
+            <strong>{me.email}</strong>{tr("'s desktop: chat history, installed packages, browser logins, workspace files, private synced plugin databases, and this desktop's memory. Sandboxes and scheduled jobs are removed. Your account stays active.")}
           </Typography>
           <Alert severity="warning">
-            A desktop backup saves your desktop volumes and private synced
-            plugin databases, but excludes media vault files, chat snapshots,
-            and control-plane thread/cron metadata. Save media vault files
-            separately first.
+            {tr("A desktop backup saves your desktop volumes and private synced plugin databases, but excludes media vault files, chat snapshots, and control-plane thread/cron metadata. Save media vault files separately first.")}
           </Alert>
           <FormControlLabel
             control={
@@ -935,10 +925,10 @@ function ResetDesktopDialog({
                 onChange={(event) => setPreBackup(event.currentTarget.checked)}
               />
             }
-            label="Require a desktop backup before resetting"
+            label={tr("Require a desktop backup before resetting")}
           />
           {!preBackup ? (
-            <Alert severity="error">No backup will be made before reset.</Alert>
+            <Alert severity="error">{tr("No backup will be made before reset.")}</Alert>
           ) : null}
           <FormControlLabel
             control={
@@ -947,13 +937,13 @@ function ResetDesktopDialog({
                 onChange={(event) => setConfirmed(event.currentTarget.checked)}
               />
             }
-            label="I understand that this reset cannot be undone."
+            label={tr("I understand that this reset cannot be undone.")}
           />
         </Stack>
       </DialogContent>
       <DialogActions>
         <Button variant="text" onClick={onClose}>
-          Cancel
+          {tr("Cancel")}
         </Button>
         <Button
           variant="contained"
@@ -961,7 +951,7 @@ function ResetDesktopDialog({
           disabled={busy || !confirmed}
           onClick={() => void reset()}
         >
-          Reset desktop
+          {tr("Reset desktop")}
         </Button>
       </DialogActions>
     </AccessibleDialog>
@@ -969,6 +959,8 @@ function ResetDesktopDialog({
 }
 
 export function Backup({ me }: { me: Me }) {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const admin = me.role === "admin"
   const mobile = useMobile()
   const [data, setData] = useState<ListBody | null>(null)
@@ -996,9 +988,9 @@ export function Backup({ me }: { me: Me }) {
         if (admin && body.config) setConfig(body.config as BackupConfigBody)
       })
       .catch((caught: unknown) =>
-        setError(caught instanceof Error ? caught.message : "failed"),
+        setError(caught instanceof Error ? caught.message : liveText.current.tr("failed")),
       )
-  }, [admin])
+  }, [liveText, admin])
 
   useEffect(() => {
     void load()
@@ -1039,11 +1031,11 @@ export function Backup({ me }: { me: Me }) {
           opMissesRef.current.delete(opId)
           if (op.state === "done") {
             finished.add(opId)
-            setNotice(`Finished: ${op.detail ?? "done"}`)
+            setNotice(tr("Finished: {0}", op.detail ?? (tr.base === "fr" ? "terminé" : "done")))
             void load()
           } else if (op.state === "failed") {
             finished.add(opId)
-            setError(op.error ?? "operation failed")
+            setError(op.error ?? tr("operation failed"))
           }
         } catch {
           const misses = (opMissesRef.current.get(opId) ?? 0) + 1
@@ -1076,7 +1068,7 @@ export function Backup({ me }: { me: Me }) {
       setLabel("")
       await load()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "backup failed")
+      setError(caught instanceof Error ? caught.message : tr("backup failed"))
     } finally {
       setBusy(false)
     }
@@ -1090,7 +1082,7 @@ export function Backup({ me }: { me: Me }) {
       setDeleteId(null)
       await load()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "delete failed")
+      setError(caught instanceof Error ? caught.message : tr("delete failed"))
     } finally {
       setBusy(false)
     }
@@ -1103,10 +1095,10 @@ export function Backup({ me }: { me: Me }) {
       await api(`/api/backup/${encodeURIComponent(id)}/upload`, {
         method: "POST",
       })
-      setNotice(`Uploaded ${id} to bucket.`)
+      setNotice(tr("Uploaded {0} to bucket.", id))
       await load()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "upload failed")
+      setError(caught instanceof Error ? caught.message : tr("upload failed"))
     } finally {
       setBusy(false)
     }
@@ -1120,7 +1112,7 @@ export function Backup({ me }: { me: Me }) {
     } catch (caught) {
       setRemote(null)
       setError(
-        caught instanceof Error ? caught.message : "failed to list bucket",
+        caught instanceof Error ? caught.message : tr("failed to list bucket"),
       )
     } finally {
       setRemoteBusy(false)
@@ -1134,11 +1126,11 @@ export function Backup({ me }: { me: Me }) {
       await api(`/api/backup/remote/${encodeURIComponent(id)}/pull`, {
         method: "POST",
       })
-      setNotice(`Pulled ${id} from bucket to local storage.`)
+      setNotice(tr("Pulled {0} from bucket to local storage.", id))
       await load()
       await loadRemote()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "pull failed")
+      setError(caught instanceof Error ? caught.message : tr("pull failed"))
     } finally {
       setRemoteBusy(false)
     }
@@ -1161,32 +1153,32 @@ export function Backup({ me }: { me: Me }) {
       ) : null}
       {activeOps.length > 0 ? (
         <Alert severity="info">
-          Restore/reset operation in progress… ({activeOps.length} active)
+          {tr("Restore/reset operation in progress… (")}{activeOps.length}{tr(" active)")}
         </Alert>
       ) : null}
       {status?.lastError ? (
-        <Alert severity="warning">Last backup failed: {status.lastError}</Alert>
+        <Alert severity="warning">{tr("Last backup failed: ")}{status.lastError}</Alert>
       ) : null}
       {status?.lastRemoteError ? (
         <Alert severity="warning">
-          Local backup saved, but remote S3 upload failed:{" "}
+          {tr("Local backup saved, but remote S3 upload failed:")}{" "}
           {status.lastRemoteError}
         </Alert>
       ) : null}
       <ConfigSection
         icon={<BackupIcon />}
-        title="Backups"
+        title={tr("Backups")}
         description={
           admin && full
-            ? "All desktops, synced plugin databases, shared OpenViking, shared projects, media, and the control database."
-            : "Your desktop only: home, packages, personal OpenViking memory, and private synced plugin databases."
+            ? tr("All desktops, synced plugin databases, shared OpenViking, shared projects, media, and the control database.")
+            : tr("Your desktop only: home, packages, personal OpenViking memory, and private synced plugin databases.")
         }
         status={
           status?.running
-            ? { label: "running…", color: "warning" }
+            ? { label: tr("running…"), color: "warning" }
             : backups.length > 0
-              ? { label: `${backups.length} kept`, color: "success" }
-              : { label: "no backups yet" }
+              ? { label: tr("{0} kept", backups.length), color: "success" }
+              : { label: tr("no backups yet") }
         }
       >
         <Stack spacing={1.5}>
@@ -1195,7 +1187,7 @@ export function Backup({ me }: { me: Me }) {
           </Alert>
           <Stack direction={mobile ? "column" : "row"} spacing={1}>
             <TextField
-              label="Label (optional)"
+              label={tr("Label (optional)")}
               maxLength={80}
               value={label}
               onChange={(event) => setLabel(event.currentTarget.value)}
@@ -1208,10 +1200,10 @@ export function Backup({ me }: { me: Me }) {
               onClick={() => void runBackup()}
             >
               {status?.running
-                ? "Backup running…"
+                ? tr("Backup running…")
                 : admin && full
-                  ? "Back up instance"
-                  : "Back up my desktop"}
+                  ? tr("Back up instance")
+                  : tr("Back up my desktop")}
             </Button>
           </Stack>
           {admin ? (
@@ -1222,19 +1214,18 @@ export function Backup({ me }: { me: Me }) {
                   onChange={(event) => setFull(event.currentTarget.checked)}
                 />
               }
-              label="Include all users, shared memory/projects, media, and the control-plane database"
+              label={tr("Include all users, shared memory/projects, media, and the control-plane database")}
             />
           ) : null}
           {status?.running ? (
             <Typography variant="caption" color="textSecondary">
-              Archives are being streamed to disk
-              {config?.bucket?.bucket ? " and pushed to the bucket" : ""}. Large
-              desktops take a few minutes.
+              {tr("Archives are being streamed to disk")}
+              {config?.bucket?.bucket ? tr(" and pushed to the bucket") : ""}{tr(". Large desktops take a few minutes.")}
             </Typography>
           ) : null}
           {backups.length === 0 ? (
             <Typography variant="body2" color="textSecondary">
-              No local backups yet.
+              {tr("No local backups yet.")}
             </Typography>
           ) : (
             backups.map((backup, index) => (
@@ -1258,20 +1249,20 @@ export function Backup({ me }: { me: Me }) {
                         </Typography>
                         <Chip size="small">{backup.trigger}</Chip>
                         {backup.encrypted ? (
-                          <Chip size="small">encrypted</Chip>
+                          <Chip size="small">{tr("encrypted")}</Chip>
                         ) : null}
                         {backup.hasControlDb ? (
-                          <Chip size="small">+control db</Chip>
+                          <Chip size="small">{tr("+control db")}</Chip>
                         ) : null}
                         {backup.hasSharedViking ? (
-                          <Chip size="small">+shared memory</Chip>
+                          <Chip size="small">{tr("+shared memory")}</Chip>
                         ) : null}
                         {backup.hasSharedProjects ? (
-                          <Chip size="small">+projects</Chip>
+                          <Chip size="small">{tr("+projects")}</Chip>
                         ) : null}
                         {backup.warnings?.length ? (
                           <Chip size="small" color="warning">
-                            {backup.warnings.length} warning(s)
+                            {backup.warnings.length}{tr(" warning(s)")}
                           </Chip>
                         ) : null}
                       </Stack>
@@ -1285,7 +1276,7 @@ export function Backup({ me }: { me: Me }) {
                       </Typography>
                       {backup.warnings?.length ? (
                         <Typography variant="caption" color="warning">
-                          Warnings: {backup.warnings.join("; ")}
+                          {tr("Warnings: ")}{backup.warnings.join("; ")}
                         </Typography>
                       ) : null}
                     </Stack>
@@ -1297,7 +1288,7 @@ export function Backup({ me }: { me: Me }) {
                         disabled={busy || Boolean(status?.running)}
                         onClick={() => setRestoreId(backup.id)}
                       >
-                        Restore
+                        {tr("Restore")}
                       </Button>
                       {admin &&
                       config?.bucket?.bucket &&
@@ -1308,7 +1299,7 @@ export function Backup({ me }: { me: Me }) {
                           disabled={busy}
                           onClick={() => void retryUpload(backup.id)}
                         >
-                          Push to S3
+                          {tr("Push to S3")}
                         </Button>
                       ) : null}
                       {admin ? (
@@ -1320,7 +1311,7 @@ export function Backup({ me }: { me: Me }) {
                           disabled={busy}
                           onClick={() => setDeleteId(backup.id)}
                         >
-                          Delete
+                          {tr("Delete")}
                         </Button>
                       ) : null}
                     </Stack>
@@ -1334,8 +1325,8 @@ export function Backup({ me }: { me: Me }) {
       {admin && config?.bucket?.bucket ? (
         <ConfigSection
           icon={<BackupIcon />}
-          title="Remote bucket backups (disaster recovery)"
-          description="List off-site snapshots in your S3 bucket and pull any archive back to local storage for restoration."
+          title={tr("Remote bucket backups (disaster recovery)")}
+          description={tr("List off-site snapshots in your S3 bucket and pull any archive back to local storage for restoration.")}
         >
           <Stack spacing={1.5}>
             <div>
@@ -1344,18 +1335,17 @@ export function Backup({ me }: { me: Me }) {
                 disabled={remoteBusy}
                 onClick={() => void loadRemote()}
               >
-                {remoteBusy ? "Loading bucket…" : "List bucket backups"}
+                {remoteBusy ? tr("Loading bucket…") : tr("List bucket backups")}
               </Button>
             </div>
             {remote?.unavailable ? (
               <Alert severity="warning">
-                Couldn’t read {remote.unavailable} backup
-                {remote.unavailable === 1 ? " manifest" : " manifests"}. Check
-                the bucket and try again.
+                {tr("Couldn’t read ")}{remote.unavailable}{tr(" backup")}
+                {remote.unavailable === 1 ? tr(" manifest") : tr(" manifests")}{tr(". Check the bucket and try again.")}
               </Alert>
             ) : remote?.backups.length === 0 ? (
               <Typography variant="body2" color="textSecondary">
-                No remote backups found in bucket.
+                {tr("No remote backups found in bucket.")}
               </Typography>
             ) : null}
             {remote?.backups.map((item) => (
@@ -1371,10 +1361,10 @@ export function Backup({ me }: { me: Me }) {
                         {item.id}
                       </Typography>
                       {item.encrypted ? (
-                        <Chip size="small">encrypted</Chip>
+                        <Chip size="small">{tr("encrypted")}</Chip>
                       ) : null}
                       {item.hasControlDb ? (
-                        <Chip size="small">+control db</Chip>
+                        <Chip size="small">{tr("+control db")}</Chip>
                       ) : null}
                     </Stack>
                     <Typography variant="caption" color="textSecondary">
@@ -1384,7 +1374,7 @@ export function Backup({ me }: { me: Me }) {
                     </Typography>
                   </Stack>
                   {item.presentLocally ? (
-                    <Chip size="small">Local copy exists</Chip>
+                    <Chip size="small">{tr("Local copy exists")}</Chip>
                   ) : (
                     <Button
                       size="small"
@@ -1392,7 +1382,7 @@ export function Backup({ me }: { me: Me }) {
                       disabled={remoteBusy}
                       onClick={() => void pullRemote(item.id)}
                     >
-                      Pull to local
+                      {tr("Pull to local")}
                     </Button>
                   )}
                 </Stack>
@@ -1411,15 +1401,11 @@ export function Backup({ me }: { me: Me }) {
       ) : null}
       <ConfigSection
         icon={<FactoryIcon />}
-        title="Danger zone · Reset my desktop"
-        description="Start fresh on this desktop only. Your account and other desktops are kept."
+        title={tr("Danger zone · Reset my desktop")}
+        description={tr("Start fresh on this desktop only. Your account and other desktops are kept.")}
       >
         <Alert severity="warning">
-          Reset clears your desktop volumes, private synced plugin databases,
-          media vault files, and thread/cron metadata. A pre-reset desktop
-          backup preserves volumes and private plugin databases, but media vault
-          files and control-plane metadata are not recoverable from a desktop
-          backup.
+          {tr("Reset clears your desktop volumes, private synced plugin databases, media vault files, and thread/cron metadata. A pre-reset desktop backup preserves volumes and private plugin databases, but media vault files and control-plane metadata are not recoverable from a desktop backup.")}
         </Alert>
         <Button
           variant="outlined"
@@ -1427,7 +1413,7 @@ export function Backup({ me }: { me: Me }) {
           disabled={busy || Boolean(status?.running)}
           onClick={() => setResetOpen(true)}
         >
-          Reset my desktop
+          {tr("Reset my desktop")}
         </Button>
       </ConfigSection>
       {restoreId ? (
@@ -1442,10 +1428,10 @@ export function Backup({ me }: { me: Me }) {
             setNotice(
               message ??
                 (kind === "control"
-                  ? "Database restore requested. Expect a server restart."
+                  ? tr("Database restore requested. Expect a server restart.")
                   : kind === "shared-project"
-                    ? "Shared project restore requested."
-                    : "Desktop restore requested."),
+                    ? tr("Shared project restore requested.")
+                    : tr("Desktop restore requested.")),
             )
             void load()
           }}
@@ -1465,7 +1451,7 @@ export function Backup({ me }: { me: Me }) {
           onStarted={(opId) => {
             if (opId)
               setActiveOps((prev) => Array.from(new Set([...prev, opId])))
-            setNotice("Desktop reset started.")
+            setNotice(tr("Desktop reset started."))
             void load()
           }}
         />

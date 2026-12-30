@@ -228,7 +228,7 @@ describe("SecretDock plugin card", () => {
         <SecretCard card={card} refresh={() => {}} dismiss={() => {}} />,
       )
       expect(view.textContent).toContain(
-        new Date(card.expiresAt).toLocaleTimeString(),
+        new Date(card.expiresAt).toLocaleTimeString("fr-CA"),
       )
       expect(view.textContent).toContain("Cancel key save")
       expect(view.querySelector("input")).toBeNull()

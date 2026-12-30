@@ -1,12 +1,14 @@
+import { dashboardMessages } from "../../../packages/plugin-kit/src/dashboard-languages"
+import { sourceText, translator } from "./translate"
 import {
-  CONFIG_TAB_LABELS,
+  configLabels,
   CONFIG_TABS,
   configPath,
   HELP_PATH,
   HOME_PATH,
   workspacePath,
 } from "./routes"
-import { THREADS_UI } from "./texts"
+
 
 /**
  * Global search over data the app already has:
@@ -54,22 +56,27 @@ export const SEARCH_GROUP_LABELS: Record<SearchGroupId, string> = {
 
 const GROUP_ORDER: SearchGroupId[] = ["nav", "apps", "threads", "projects"]
 
-export function searchNavEntries(role: "admin" | "user", canCreateShared = false): SearchEntry[] {
+const frenchTabs = configLabels(translator("fr")).CONFIG_TAB_LABELS
+const englishTabs = configLabels(translator("en")).CONFIG_TAB_LABELS
+
+export function searchNavEntries(role: "admin" | "user", canCreateShared = false, tr = sourceText): SearchEntry[] {
+  const { CONFIG_TAB_LABELS } = configLabels(tr)
   const entries: SearchEntry[] = [
     {
       id: "nav:home",
       group: "nav",
-      title: "Accueil",
+      title: tr.label("nav.home"),
       path: HOME_PATH,
-      keywords: ["home", "dashboard", "demarrage", "start"],
+      keywords: [...dashboardMessages["nav.home"], "home", "dashboard", "demarrage", "start"],
     },
     {
       id: "nav:new-thread",
       group: "nav",
-      title: THREADS_UI.newThread,
-      hint: "Composeur vierge",
+      title: tr.label("chat.new"),
+      hint: tr("Composeur vierge"),
       newThread: true,
       keywords: [
+        ...dashboardMessages["chat.new"],
         "new thread",
         "nouvelle discussion",
         "ecrire",
@@ -81,59 +88,59 @@ export function searchNavEntries(role: "admin" | "user", canCreateShared = false
     {
       id: "nav:chat",
       group: "nav",
-      title: "Conversations",
+      title: tr.label("nav.chat"),
       path: workspacePath("chat"),
-      keywords: ["chat", "threads", "discussions", "messages"],
+      keywords: [...dashboardMessages["nav.chat"], "chat", "threads", "discussions", "messages"],
     },
     {
       id: "nav:desktop",
       group: "nav",
-      title: "Bureau",
+      title: tr.label("nav.desktop"),
       path: workspacePath("desktop"),
-      keywords: ["desktop", "environment", "environnement", "vnc", "ecran"],
+      keywords: [...dashboardMessages["nav.desktop"], "desktop", "environment", "environnement", "vnc", "ecran"],
     },
     {
       id: "nav:projects",
       group: "nav",
-      title: "Projets",
+      title: tr.label("nav.projects"),
       path: workspacePath("projects"),
-      keywords: ["projects", "fichiers", "files", "editeur", "ide"],
+      keywords: [...dashboardMessages["nav.projects"], "projects", "fichiers", "files", "editeur", "ide"],
     },
     {
       id: "nav:media",
       group: "nav",
-      title: "Médias",
+      title: tr.label("nav.media"),
       path: workspacePath("media"),
-      keywords: ["media", "images", "videos", "3d", "coffre"],
+      keywords: [...dashboardMessages["nav.media"], "media", "images", "videos", "3d", "coffre"],
     },
     {
       id: "nav:apps",
       group: "nav",
-      title: "Applications",
+      title: tr.label("nav.apps"),
       path: "/apps",
-      keywords: ["apps", "plugins", "extensions", "tableau de bord"],
+      keywords: [...dashboardMessages["nav.apps"], "apps", "plugins", "extensions", "tableau de bord"],
     },
     {
       id: "nav:automations",
       group: "nav",
-      title: "Automatisations",
+      title: tr.label("nav.automations"),
       path: "/automations",
-      keywords: ["automations", "cron", "taches", "planifie", "rappel"],
+      keywords: [...dashboardMessages["nav.automations"], "automations", "cron", "taches", "planifie", "rappel"],
     },
     {
       id: "nav:help",
       group: "nav",
-      title: "Aide",
+      title: tr.label("nav.help"),
       path: HELP_PATH,
-      keywords: ["help", "assistance", "comment", "demarrer"],
+      keywords: [...dashboardMessages["nav.help"], "help", "assistance", "comment", "demarrer"],
     },
     {
       id: "nav:config",
       group: "nav",
-      title: "Paramètres",
-      hint: "Toutes les sections",
+      title: tr.label("nav.settings"),
+      hint: tr("Toutes les sections"),
       path: configPath(""),
-      keywords: ["settings", "reglages", "configuration", "preferences"],
+      keywords: [...dashboardMessages["nav.settings"], "settings", "reglages", "configuration", "preferences"],
     },
   ]
   for (const tab of CONFIG_TABS) {
@@ -143,9 +150,9 @@ export function searchNavEntries(role: "admin" | "user", canCreateShared = false
       id: `nav:config:${tab}`,
       group: "nav",
       title: CONFIG_TAB_LABELS[tab],
-      hint: "Paramètres",
+      hint: tr.label("nav.settings"),
       path: configPath(tab),
-      keywords: CONFIG_TAB_KEYWORDS[tab],
+      keywords: [frenchTabs[tab], englishTabs[tab], ...(CONFIG_TAB_KEYWORDS[tab] ?? [])],
     })
   }
   if (role === "admin")
@@ -202,24 +209,24 @@ export function searchAppEntries(
 
 /** Titles of visible conversations only. */
 export function searchThreadEntries(
-  sessions: { id: string; title?: string }[],
+  sessions: { id: string; title?: string }[], tr = sourceText
 ): SearchEntry[] {
   return sessions.map((session) => ({
     id: `thread:${session.id}`,
     group: "threads",
-    title: session.title?.trim() || "Nouvelle conversation",
+    title: session.title?.trim() || tr.label("chat.new"),
     sessionId: session.id,
   }))
 }
 
 export function searchProjectEntries(
-  projects: { id: string; name: string }[],
+  projects: { id: string; name: string }[], tr = sourceText
 ): SearchEntry[] {
   return projects.map((project) => ({
     id: `project:${project.id}`,
     group: "projects",
     title: project.name,
-    hint: "Projet",
+    hint: tr.label("search.project"),
     path: workspacePath("projects"),
     projectId: project.id,
   }))
@@ -271,7 +278,7 @@ export type SearchGroup = {
 export function runSearch(
   query: string,
   entries: SearchEntry[],
-  limit = 24,
+  limit = 24, tr = sourceText
 ): SearchGroup[] {
   const q = normalizeSearchText(query.trim())
   if (!q || limit <= 0) return []
@@ -298,7 +305,7 @@ export function runSearch(
     const tiers = groups.get(id)
     if (!tiers) continue
     const items = tiers.flat().slice(0, remaining)
-    out.push({ id, label: SEARCH_GROUP_LABELS[id], items })
+    out.push({ id, label: tr.label(({ nav: "search.navigation", apps: "nav.apps", threads: "nav.chat", projects: "nav.projects" } as const)[id]), items })
     remaining -= items.length
     if (remaining <= 0) break
   }
@@ -306,9 +313,9 @@ export function runSearch(
 }
 
 /** Empty-query landing state: destinations only, no noisy data dumps. */
-export function initialSearchResults(entries: SearchEntry[]): SearchGroup[] {
+export function initialSearchResults(entries: SearchEntry[], tr = sourceText): SearchGroup[] {
   const nav = entries.filter((entry) => entry.group === "nav")
-  return nav.length ? [{ id: "nav", label: "Navigation", items: nav }] : []
+  return nav.length ? [{ id: "nav", label: tr.label("search.navigation"), items: nav }] : []
 }
 
 export function flattenSearchGroups(groups: SearchGroup[]): SearchEntry[] {

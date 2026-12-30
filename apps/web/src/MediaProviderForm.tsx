@@ -1,3 +1,5 @@
+import { providerText } from "./provider-copy"
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import { MediaEndpoint } from "./MediaEndpoint"
@@ -83,6 +85,7 @@ function DesktopDraft({
   savedApplied,
   readOnly,
 }: Props & Editor<Setup>) {
+  const { tr } = useDashboardText()
   const catalog = initial.providers ?? []
   const original = specForId(catalog, initial.provider)
   const [provider, setProvider] = useState(initial.provider || catalog[0]?.id || "")
@@ -151,13 +154,13 @@ function DesktopDraft({
     saved(
       result.applied
         ? savedApplied
-        : "Saved. Desktop application was not confirmed. Start or restart the desktop to apply.",
+        : tr("Saved. Desktop application was not confirmed. Start or restart the desktop to apply."),
       !result.applied,
     )
   }
   async function remove() {
     await api(path, { method: "DELETE" })
-    saved(`Removed the ${noun} setup.`)
+    saved(tr("Removed the {0} setup.", noun))
   }
   return (
     <ConfigSection
@@ -166,22 +169,21 @@ function DesktopDraft({
       description={description}
       status={
         managed
-          ? { label: "Team managed" }
+          ? { label: tr("Team managed") }
           : configured
-            ? { label: original?.label ?? "Configured", color: "success" }
-            : { label: "Not set" }
+            ? { label: original?.label ? providerText(original.label, tr) : tr("Configured"), color: "success" }
+            : { label: tr("Not set") }
       }
     >
       <div className="ob-provider-form">
         {managed ? (
           <Alert severity="info">
-            Managed by your admin. Team settings override personal {noun}{" "}
-            settings. The saved values below may differ from the active setup.
+            {tr("Managed by your admin. Team settings override personal {0} settings. The saved values below may differ from the active setup.", noun)}
           </Alert>
         ) : null}
         <Select
           name={`${kind}-provider`}
-          label="Provider"
+          label={tr("Provider")}
           disabled={disabled || !catalog.length}
           value={provider}
           onSelect={(id) => {
@@ -197,14 +199,14 @@ function DesktopDraft({
           }}
         >
           {[
-          ...(provider && !spec ? [<option key={provider} value={provider}>{provider} (unsupported)</option>] : []),
+          ...(provider && !spec ? [<option key={provider} value={provider}>{provider}{tr(" (unsupported)")}</option>] : []),
           ...catalog.map((item) => (
             <option key={item.id} value={item.id}>
-              {item.label}
+              {providerText(item.label, tr)}
             </option>
           ))]}
         </Select>
-        {!spec && <Alert severity="warning">{catalog.length ? "Choose a supported provider." : "Provider catalog unavailable."}</Alert>}
+        {!spec && <Alert severity="warning">{catalog.length ? tr("Choose a supported provider.") : tr("Provider catalog unavailable.")}</Alert>}
         {spec && (
           <>
             <div data-ob-ui-protected="true">
@@ -238,13 +240,13 @@ function DesktopDraft({
                   data-ob-ui-protected="true"
                   onClick={() => change("endpoint", composed(provider, values, model))}
                 >
-                  Use generated endpoint
+                  {tr("Use generated endpoint")}
                 </Button>
               )}
             <InventoryPicker
               key={provider}
               inventory={inventory}
-              label="Model"
+              label={tr("Model")}
               options={spec.models}
               allowCustom={spec.allowCustomModel}
               disabled={disabled}
@@ -264,7 +266,7 @@ function DesktopDraft({
         {!managed && (
           <>
             {missing.length > 0 && (
-              <small>Required: {missing.join(", ")}</small>
+              <small>{tr("Required: ")}{missing.map((label) => providerText(label, tr)).join(", ")}</small>
             )}
             <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
               <Button
@@ -276,7 +278,7 @@ function DesktopDraft({
               </Button>
               {dirty && (
                 <Button disabled={busy} onClick={cancel}>
-                  Cancel
+                  {tr("Cancel")}
                 </Button>
               )}
               {configured && (
@@ -284,11 +286,11 @@ function DesktopDraft({
                   color="error"
                   disabled={busy || dirty}
                   onClick={() => {
-                    if (window.confirm(`Remove the saved ${noun} provider?`))
+                    if (window.confirm(tr("Remove the saved {0} provider?", noun)))
                       void run(remove)
                   }}
                 >
-                  Remove
+                  {tr("Remove")}
                 </Button>
               )}
             </Stack>

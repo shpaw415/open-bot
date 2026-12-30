@@ -1,3 +1,5 @@
+import { providerText } from "./provider-copy"
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
@@ -63,6 +65,7 @@ type VlmSource = "custom" | "opencode"
 const FALLBACK_PROVIDER = "custom-openai-compatible"
 
 export function useVikingOpenCodeModels(enabled: boolean, supported: string[]) {
+  const { tr } = useDashboardText()
   const { subscribe, reconnects } = useEventStream(enabled)
   const [revision, reload] = useReducer((n: number) => n + 1, 0)
   const [models, setModels] = useState<OpencodeModel[] | null>(null)
@@ -84,7 +87,7 @@ export function useVikingOpenCodeModels(enabled: boolean, supported: string[]) {
       .catch((caught: unknown) => {
         if (signal.aborted) return
         setModels((previous) => previous ?? [])
-        setModelsError(caught instanceof Error ? caught.message : "model list failed")
+        setModelsError(caught instanceof Error ? caught.message : tr("model list failed"))
       })
     return () => controller.abort()
   }, [enabled, revision, reconnects])
@@ -102,11 +105,12 @@ export function VikingModels({
   endpoint: string
   isAdmin?: boolean
 }) {
+  const { tr } = useDashboardText()
   return (
     <ProviderEditor<VikingForm>
       key={endpoint}
       path={endpoint}
-      title="OpenViking models"
+      title={tr("OpenViking models")}
     >
       {(editor) => (
         <VikingDraft {...editor} endpoint={endpoint} isAdmin={isAdmin} />
@@ -123,6 +127,7 @@ function VikingDraft({
   isAdmin,
   endpoint,
 }: Editor<VikingForm> & { isAdmin: boolean; endpoint: string }) {
+  const { tr } = useDashboardText()
   const { hasKey, keySource, supportedVlmProviders: supported = [] } = initial
   const savedProvider = initial.embedProvider || FALLBACK_PROVIDER
   const [embedProvider, setEmbedProvider] = useState(savedProvider)
@@ -297,15 +302,15 @@ function VikingDraft({
     if (body.rebuildRequired) {
       saved(
         body.warning ||
-          "Saved, but the existing memory index uses a different embedding model/dimension. Click Rebuild memory index below to re-embed.",
+          tr("Saved, but the existing memory index uses a different embedding model/dimension. Click Rebuild memory index below to re-embed."),
         true,
       )
       return
     }
     saved(
       body.applied
-        ? "Saved and applied to your running OpenViking instance."
-        : "Saved. Restart a running desktop to apply.",
+        ? tr("Saved and applied to your running OpenViking instance.")
+        : tr("Saved. Restart a running desktop to apply."),
       !body.applied,
     )
   }
@@ -327,7 +332,7 @@ function VikingDraft({
       setRebuildError(
         caught instanceof Error
           ? caught.message
-          : "Could not start memory index rebuild.",
+          : tr("Could not start memory index rebuild."),
       )
     } finally {
       setRebuildBusy(false)
@@ -340,41 +345,39 @@ function VikingDraft({
   const missing = [
     !spec && "Supported provider",
     missingKey && "API key",
-    (!Number.isSafeInteger(Number(embedDimension)) || Number(embedDimension) < 1) && "Positive integer dimension",
+    (!Number.isSafeInteger(Number(embedDimension)) || Number(embedDimension) < 1) && tr("Positive integer dimension"),
     accountMode === "required" && !embedAccountId.trim() && !vaultAccount && "Cloudflare account ID",
-    baseMode !== "hidden" && (baseMode === "required" || baseURL.trim()) && !validEndpoint(baseURL) && "HTTP or HTTPS base URL",
+    baseMode !== "hidden" && (baseMode === "required" || baseURL.trim()) && !validEndpoint(baseURL) && tr("HTTP or HTTPS base URL"),
     (!embedModel.trim() || embeddings.models.some(m => m.id === embedModel.trim() && m.unsupported)) && "Embed model",
     (!vlmModel.trim() || (vlmSource === "custom" && vlms.models.some(m => m.id === vlmModel.trim() && m.unsupported))) && "VLM model",
     (vlmSource === "opencode" ? !vlmProvider || (supported.length && !supported.includes(vlmProvider)) : !vlmCustomOk) && "OpenCode provider",
-  ].filter(Boolean)
+  ].filter((label): label is string => typeof label === "string" && !!label)
   const saveDisabled = busy || shared || missing.length > 0 || rebuildBusy || !!rebuild?.rebuilding
 
   return (
     <div className="ob-provider-form">
       <Typography variant="h6">
         <MemoryIcon fontSize="small" style={{ verticalAlign: "middle" }} />{" "}
-        OpenViking models
+        {tr("OpenViking models")}
       </Typography>
       <Typography variant="body2" color="textSecondary">
-        Choose an embedding model for search and a vision model for images.
-        Use the same endpoint or an OpenCode login for vision. Restart a running desktop to apply.
+        {tr("Choose an embedding model for search and a vision model for images. Use the same endpoint or an OpenCode login for vision. Restart a running desktop to apply.")}
       </Typography>
       {shared ? (
         <Alert severity="info">
           {isAdmin
-            ? "This host is in team mode — edit the shared OpenViking models on the Admin page (Team tab)."
-            : "Managed by your admin — the team's shared OpenViking models apply to everyone."}
+            ? tr("This host is in team mode — edit the shared OpenViking models on the Admin page (Team tab).")
+            : tr("Managed by your admin — the team's shared OpenViking models apply to everyone.")}
         </Alert>
       ) : null}
       {sharedInfo?.shared ? (
         <Alert severity="info">
           <Stack spacing={0.5}>
             <Typography variant="body2">
-              <strong>Company Shared OpenViking is active.</strong> Your
-              personal memories stay private under{" "}
-              <code>viking://~/memories/</code>. Company resources live under{" "}
+              <strong>{tr("Company Shared OpenViking is active.")}</strong>{tr(" Your personal memories stay private under")}{" "}
+              <code>viking://~/memories/</code>{tr(". Company resources live under")}{" "}
               <code>viking://resources/company/</code> (
-              {sharedInfo.companyWrite ? "read-write" : "read-only"}).
+              {sharedInfo.companyWrite ? tr("read-write") : tr("read-only")}).
             </Typography>
             {sharedInfo.projects.length > 0 ? (
               <Stack
@@ -385,13 +388,13 @@ function VikingDraft({
               >
                 {sharedInfo.projects.map((p) => (
                   <Chip key={p.id} size="small" variant="outlined">
-                    {`${p.name} (${p.archived ? "archived · read-only" : p.canWrite ? p.role : "read-only"})`}
+                    {`${p.name} (${p.archived ? tr("archived · read-only") : p.canWrite ? (tr.base === "fr" && p.role === "editor" ? "éditeur" : p.role) : tr("read-only")})`}
                   </Chip>
                 ))}
               </Stack>
             ) : (
               <Typography variant="caption" color="textSecondary">
-                No company projects assigned yet.
+                {tr("No company projects assigned yet.")}
               </Typography>
             )}
           </Stack>
@@ -401,16 +404,14 @@ function VikingDraft({
         <Alert severity="warning">
           <Stack spacing={0.75}>
             <Typography variant="body2">
-              <strong>Memory index rebuild required:</strong> the existing index
-              was built with{" "}
-              <code>{embeddingMismatch.existing.model || "unknown model"}</code>{" "}
-              ({embeddingMismatch.existing.dimension} dimensions), while the
-              configured embedder is{" "}
+              <strong>{tr("Memory index rebuild required:")}</strong>{tr(" the existing index was built with")}{" "}
+              <code>{embeddingMismatch.existing.model || tr("unknown model")}</code>{" "}
+              ({embeddingMismatch.existing.dimension}{tr(" dimensions), while the configured embedder is")}{" "}
               <code>{embeddingMismatch.expected.model}</code> (
-              {embeddingMismatch.expected.dimension} dimensions).
+              {embeddingMismatch.expected.dimension}{tr(" dimensions).")}
               {initial.sharedViking
-                ? " An admin can rebuild the shared memory index in Admin → Team → Shared OpenViking."
-                : " Documents, memories, and skills stay intact; rebuilding only re-embeds vectors for the configured model."}
+                ? tr(" An admin can rebuild the shared memory index in Admin → Team → Shared OpenViking.")
+                : tr(" Documents, memories, and skills stay intact; rebuilding only re-embeds vectors for the configured model.")}
             </Typography>
             {!initial.sharedViking && !dirty ? (
               <Stack direction="row" spacing={1}>
@@ -421,8 +422,8 @@ function VikingDraft({
                   onClick={() => setConfirmRebuild(true)}
                 >
                   {rebuild?.rebuilding
-                    ? "Rebuilding memory index…"
-                    : "Rebuild memory index"}
+                    ? tr("Rebuilding memory index…")
+                    : tr("Rebuild memory index")}
                 </Button>
               </Stack>
             ) : null}
@@ -432,44 +433,43 @@ function VikingDraft({
       {rebuildError ? <Alert severity="error">{rebuildError}</Alert> : null}
       {rebuild?.rebuilding ? (
         <Alert severity="info">
-          Rebuilding memory index ({rebuild.phase})…{" "}
+          {tr("Rebuilding memory index (")}{rebuild.phase})…{" "}
           {rebuild.scanned > 0
             ? `${rebuild.rebuilt}/${rebuild.scanned} record(s) re-embedded`
-            : "Documents and skills are kept intact."}
+            : tr("Documents and skills are kept intact.")}
         </Alert>
       ) : rebuild?.phase === "error" && rebuild.lastError ? (
         <Alert severity="error">
-          Memory index rebuild failed: {rebuild.lastError}
+          {tr("Memory index rebuild failed: ")}{rebuild.lastError}
         </Alert>
       ) : rebuild?.phase === "done" ? (
         <Alert severity={rebuild.failed > 0 ? "warning" : "success"}>
-          Memory index rebuilt ({rebuild.rebuilt} of {rebuild.scanned} record(s)
-          re-embedded
-          {rebuild.failed > 0 ? `, ${rebuild.failed} failed` : ""}).
+          {tr("Memory index rebuilt (")}{rebuild.rebuilt}{tr(" of ")}{rebuild.scanned}{tr(" record(s) re-embedded")}
+          {rebuild.failed > 0 ? tr(", {0} failed", rebuild.failed) : ""}).
           {rebuild.backupKept
-            ? " Previous index backup was kept because some records failed."
+            ? tr(" Previous index backup was kept because some records failed.")
             : ""}
         </Alert>
       ) : null}
       {indexEmbedding && !embeddingMismatch ? (
         <Typography variant="caption" color="textSecondary">
-          Active memory index: <code>{indexEmbedding.model || "legacy"}</code> (
+          {tr("Active memory index: ")}<code>{indexEmbedding.model || "legacy"}</code> (
           {indexEmbedding.dimension} dimensions)
         </Typography>
       ) : null}
       {error ? <Alert severity="error">{error}</Alert> : null}
       <div inert={busy} style={{ display: "contents" }}>
-        <Typography variant="subtitle2">Embedding</Typography>
+        <Typography variant="subtitle2">{tr("Embedding")}</Typography>
         <Select
           name="viking-embed-provider"
-          label="Embedding provider"
+          label={tr("Embedding provider")}
           value={embedProvider}
           disabled={shared}
           onSelect={pickEmbedProvider}
         >
           {VIKING_EMBED_SPECS.map((entry) => (
             <option key={entry.id} value={entry.id}>
-              {entry.label}
+              {providerText(entry.label, tr)}
             </option>
           ))}
         </Select>
@@ -483,8 +483,8 @@ function VikingDraft({
             <TextField
               label={
                 accountLocked
-                  ? "Cloudflare account id (from vault)"
-                  : "Cloudflare account id"
+                  ? tr("Cloudflare account id (from vault)")
+                  : tr("Cloudflare account id")
               }
               value={embedAccountId}
               disabled={shared || accountLocked}
@@ -498,8 +498,8 @@ function VikingDraft({
           <TextField
             label={
               baseMode === "required"
-                ? "Base URL"
-                : "Base URL (optional override)"
+                ? tr("Base URL")
+                : tr("Base URL (optional override)")
             }
             value={baseURL}
             disabled={shared}
@@ -515,14 +515,14 @@ function VikingDraft({
             <TextField
               label={
                 vaultLocked && vaultReady
-                  ? "Using the vault key"
+                  ? tr("Using the vault key")
                   : keyMode === "required"
                     ? keyKept
-                      ? "API key (blank keeps the saved key)"
-                      : "API key"
+                      ? tr("API key (blank keeps the saved key)")
+                      : tr("API key")
                     : keyKept
-                      ? "API key — optional (blank keeps the saved key)"
-                      : "API key — optional"
+                      ? tr("API key — optional (blank keeps the saved key)")
+                      : tr("API key — optional")
               }
               type="password"
               value={apiKey}
@@ -534,7 +534,7 @@ function VikingDraft({
               <VaultOverrideCheckbox
                 checked={vault.checked}
                 disabled={busy}
-                label={keyKept ? "Replace the saved override for the vault key" : undefined}
+                label={keyKept ? tr("Replace the saved override for the vault key") : undefined}
                 onChange={(checked) => {
                   vault.setChecked(checked)
                   if (!checked) setApiKey("")
@@ -557,7 +557,7 @@ function VikingDraft({
         <Typography variant="subtitle2">VLM</Typography>
         <Select
           name="viking-vlm-source"
-          label="VLM source"
+          label={tr("VLM source")}
           value={vlmSource}
           disabled={shared}
           onSelect={(value) => {
@@ -571,18 +571,17 @@ function VikingDraft({
           {[
             <option key="custom" value="custom" disabled={!vlmCustomOk}>
               {vlmCustomOk
-                ? "Embedding endpoint (above)"
-                : "Embedding endpoint (not a VLM endpoint)"}
+                ? tr("Embedding endpoint (above)")
+                : tr("Embedding endpoint (not a VLM endpoint)")}
             </option>,
             <option key="opencode" value="opencode">
-              OpenCode model (desktop setup)
+              {tr("OpenCode model (desktop setup)")}
             </option>,
           ]}
         </Select>
         {vlmSource === "custom" && !vlmCustomOk ? (
           <Alert severity="info">
-            This embedding provider has no VLM endpoint — pick an OpenCode model
-            for the VLM.
+            {tr("This embedding provider has no VLM endpoint — pick an OpenCode model for the VLM.")}
           </Alert>
         ) : null}
         {vlmSource === "custom" ? (
@@ -591,7 +590,7 @@ function VikingDraft({
             inventory={vlms}
             options={customVlmOptions(embedProvider)}
             allowCustom
-            label="VLM model"
+            label={tr("VLM model")}
             value={vlmModel}
             disabled={shared}
             onChange={setVlmModel}
@@ -606,13 +605,12 @@ function VikingDraft({
                   else setRequested(true)
                 }}
               >
-                {requested ? "Retry" : "Load OpenCode models"} (wakes a sleeping
-                desktop)
+                {requested ? tr("Retry") : tr("Load OpenCode models")}{tr(" (wakes a sleeping desktop)")}
               </Button>
             )}
             <Select
               name="viking-vlm-provider"
-              label="OpenCode provider"
+              label={tr("OpenCode provider")}
               value={vlmProvider}
               disabled={shared || models === null}
               onSelect={(value) => {
@@ -622,13 +620,13 @@ function VikingDraft({
               }}
             >
               {[
-                <option key="" value="">Choose a provider</option>,
+                <option key="" value="">{tr("Choose a provider")}</option>,
                 ...(vlmProvider && !providerIds.includes(vlmProvider)
                   ? [
                       <option key={vlmProvider} value={vlmProvider}>
                         {shared || !models || modelsError
                           ? vlmProvider
-                          : `${vlmProvider} (not connected)`}
+                          : tr("{0} (not connected)", vlmProvider)}
                       </option>,
                     ]
                   : []),
@@ -641,20 +639,20 @@ function VikingDraft({
             </Select>
             <Select
               name="viking-vlm-model"
-              label="VLM model"
+              label={tr("VLM model")}
               value={vlmModel}
               disabled={shared || models === null || !vlmProvider}
               onSelect={setVlmModel}
             >
               {[
-                <option key="" value="">Choose a model</option>,
+                <option key="" value="">{tr("Choose a model")}</option>,
                 ...(vlmModel &&
                 !providerModels.some((model) => model.modelID === vlmModel)
                   ? [
                       <option key={vlmModel} value={vlmModel}>
                         {shared || !models || modelsError
                           ? vlmModel
-                          : `${vlmModel} (not in OpenCode setup)`}
+                          : tr("{0} (not in OpenCode setup)", vlmModel)}
                       </option>,
                     ]
                   : []),
@@ -670,8 +668,8 @@ function VikingDraft({
             {shared ? null : (
               <Typography variant="caption" color="textSecondary">
                 {requested && models === null
-                  ? "Loading the desktop's OpenCode models — this starts the desktop if it is asleep."
-                  : "Credentials come from the desktop's existing OpenCode login for that provider — nothing to paste. A Codex subscription keeps refreshing through OpenCode."}
+                  ? tr("Loading the desktop's OpenCode models — this starts the desktop if it is asleep.")
+                  : tr("Credentials come from the desktop's existing OpenCode login for that provider — nothing to paste. A Codex subscription keeps refreshing through OpenCode.")}
               </Typography>
             )}
           </>
@@ -686,25 +684,25 @@ function VikingDraft({
               onClick={() => setConfirmRebuild(true)}
             >
               {rebuild?.rebuilding
-                ? "Rebuilding memory index…"
-                : "Rebuild memory index"}
+                ? tr("Rebuilding memory index…")
+                : tr("Rebuild memory index")}
             </Button>
           </Stack>
         ) : null
       ) : (
         <Stack direction="row" spacing={1} flexWrap="wrap">
-          {!!missing.length && <small role="status">Required: {missing.join(", ")}</small>}
+          {!!missing.length && <small role="status">{tr("Required: ")}{missing.map((label) => providerText(label, tr)).join(", ")}</small>}
           <Button
             variant="contained"
             disabled={saveDisabled}
             onClick={() => void run(save)}
             sx={{ alignSelf: "flex-start" }}
           >
-            Save OpenViking models
+            {tr("Save OpenViking models")}
           </Button>
           {dirty && (
             <Button disabled={busy} onClick={cancel}>
-              Cancel
+              {tr("Cancel")}
             </Button>
           )}
           {!initial.sharedViking && indexEmbedding && !embeddingMismatch && !dirty ? (
@@ -714,30 +712,26 @@ function VikingDraft({
               onClick={() => setConfirmRebuild(true)}
             >
               {rebuild?.rebuilding
-                ? "Rebuilding memory index…"
-                : "Rebuild memory index"}
+                ? tr("Rebuilding memory index…")
+                : tr("Rebuild memory index")}
             </Button>
           ) : null}
         </Stack>
       )}
       {confirmRebuild ? (
         <AccessibleDialog open onClose={() => setConfirmRebuild(false)}>
-          <DialogTitle>Rebuild OpenViking memory index?</DialogTitle>
+          <DialogTitle>{tr("Rebuild OpenViking memory index?")}</DialogTitle>
           <DialogContent>
-            Your OpenViking container will restart with a fresh vector
-            collection matching the configured embedding model, and re-embed all
-            existing memories, documents, and skills. All stored files stay
-            untouched, and the previous vector index is backed up until the new
-            server boots cleanly.
+            {tr("Your OpenViking container will restart with a fresh vector collection matching the configured embedding model, and re-embed all existing memories, documents, and skills. All stored files stay untouched, and the previous vector index is backed up until the new server boots cleanly.")}
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setConfirmRebuild(false)}>Cancel</Button>
+            <Button onClick={() => setConfirmRebuild(false)}>{tr("Cancel")}</Button>
             <Button
               variant="contained"
               disabled={rebuildBusy}
               onClick={() => void startRebuild()}
             >
-              Rebuild index
+              {tr("Rebuild index")}
             </Button>
           </DialogActions>
         </AccessibleDialog>

@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
@@ -15,14 +16,15 @@ import { useThemeMode } from "./theme"
 import { browserSupportsWebAuthn, startPasskeyAuthentication } from "./webauthn"
 
 function ThemeToggle() {
+  const { tr } = useDashboardText()
   const { mode, toggle } = useThemeMode()
   return (
     <Stack direction="row" justifyContent="flex-end" sx={{ mb: -1 }}>
-      <Tip title={mode === "dark" ? "Light mode" : "Dark mode"}>
+      <Tip title={mode === "dark" ? tr("Light mode") : tr("Dark mode")}>
         <IconButton
           size="small"
           aria-label={
-            mode === "dark" ? "Switch to light mode" : "Switch to dark mode"
+            mode === "dark" ? tr("Switch to light mode") : tr("Switch to dark mode")
           }
           onClick={toggle}
         >
@@ -42,6 +44,7 @@ export function LoginFrame({ children, phase, language, traveler, onCenter }: {
   traveler: RefObject<HTMLDivElement | null>
   onCenter: () => void
 }) {
+  const { tr } = useDashboardText()
   const arriving = phase === "dashboard" || phase === "centering"
   const setup = phase === "setup"
   return (
@@ -77,7 +80,7 @@ export function LoginFrame({ children, phase, language, traveler, onCenter }: {
         >
           <AgentOrb state="working" size={320} />
         </div>
-        {!setup && <p aria-hidden={arriving}>Bienvenue <span>dans votre espace de travail</span></p>}
+        {!setup && <p aria-hidden={arriving}>{tr("Bienvenue ")}<span>{tr("dans votre espace de travail")}</span></p>}
           {phase === "dashboard" && (
             <output className="ob-login-hello">
               {language === "en" ? "Glad you’re here!" : "Heureux de vous retrouver !"}
@@ -125,6 +128,7 @@ export function SetCredentials({
   me: Me
   onSaved: (me: Me) => void
 }) {
+  const { tr } = useDashboardText()
   const [email, setEmail] = useState(me.email)
   const [password, setPassword] = useState("")
   const [confirm, setConfirm] = useState("")
@@ -134,7 +138,7 @@ export function SetCredentials({
   async function submit() {
     setError("")
     if (password !== confirm) {
-      setError("passwords do not match")
+      setError(tr("passwords do not match"))
       return
     }
     setBusy(true)
@@ -147,7 +151,7 @@ export function SetCredentials({
       )
     } catch (caught) {
       setError(
-        caught instanceof Error ? caught.message : "could not save credentials",
+        caught instanceof Error ? caught.message : tr("could not save credentials"),
       )
     } finally {
       setBusy(false)
@@ -166,16 +170,15 @@ export function SetCredentials({
         <Stack spacing={2}>
           <Stack spacing={0.5}>
             <Typography variant="h5" component="h1">
-              Définir la connexion
+              {tr("Définir la connexion")}
             </Typography>
             <Typography variant="body2" color="textSecondary">
-              Choisissez l’adresse courriel et le mot de passe à conserver
-              pour votre compte.
+              {tr("Choisissez l’adresse courriel et le mot de passe à conserver pour votre compte.")}
             </Typography>
           </Stack>
           {error ? <Alert severity="error">{error}</Alert> : null}
           <TextField
-            label="Courriel"
+            label={tr("Courriel")}
             value={email}
             type="email"
             name="email"
@@ -183,7 +186,7 @@ export function SetCredentials({
             onChange={(event) => setEmail(event.currentTarget.value)}
           />
           <TextField
-            label="Mot de passe"
+            label={tr("Mot de passe")}
             type="password"
             name="password"
             autoComplete="new-password"
@@ -191,7 +194,7 @@ export function SetCredentials({
             onChange={(event) => setPassword(event.currentTarget.value)}
           />
           <TextField
-            label="Confirmer le mot de passe"
+            label={tr("Confirmer le mot de passe")}
             type="password"
             name="confirm-password"
             autoComplete="new-password"
@@ -203,7 +206,7 @@ export function SetCredentials({
             type="submit"
             disabled={busy || !email || !password}
           >
-            {busy ? "Enregistrement…" : "Enregistrer"}
+            {busy ? tr("Enregistrement…") : tr("Enregistrer")}
           </Button>
         </Stack>
       </form>
@@ -236,6 +239,7 @@ function SecondFactorStep({
   onLogin: (me: Me) => void
   onBack: (message: string) => void
 }) {
+  const { tr } = useDashboardText()
   const [code, setCode] = useState("")
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
@@ -252,11 +256,11 @@ function SecondFactorStep({
         caught instanceof ApiHttpError &&
         caught.body.reason === "challenge_expired"
       ) {
-        onBack("La vérification a expiré — reconnectez-vous.")
+        onBack(tr("La vérification a expiré — reconnectez-vous."))
         return
       }
       setError(
-        caught instanceof Error ? caught.message : "vérification impossible",
+        caught instanceof Error ? caught.message : tr("vérification impossible"),
       )
     } finally {
       setBusy(false)
@@ -299,12 +303,11 @@ function SecondFactorStep({
         <Stack spacing={2}>
           <Stack spacing={0.5}>
             <Typography variant="h5" component="h1">
-              Vérification en deux étapes
+              {tr("Vérification en deux étapes")}
             </Typography>
             <Typography variant="body2" color="textSecondary">
-              Entrez le code à six chiffres de votre application
-              d’authentification, ou un code de récupération.
-              {canPasskey ? " Vous pouvez aussi utiliser votre passkey." : ""}
+              {tr("Entrez le code à six chiffres de votre application d’authentification, ou un code de récupération.")}
+              {canPasskey ? tr(" Vous pouvez aussi utiliser votre passkey.") : ""}
             </Typography>
           </Stack>
           {error ? (
@@ -313,7 +316,7 @@ function SecondFactorStep({
             </Alert>
           ) : null}
           <TextField
-            label="Code de vérification"
+            label={tr("Code de vérification")}
             name="one-time-code"
             autoComplete="one-time-code"
             autoFocus
@@ -325,7 +328,7 @@ function SecondFactorStep({
             type="submit"
             disabled={busy || !code.trim()}
           >
-            {busy ? "Un instant…" : "Vérifier"}
+            {busy ? tr("Un instant…") : tr("Vérifier")}
           </Button>
           {canPasskey ? (
             <Button
@@ -333,11 +336,11 @@ function SecondFactorStep({
               disabled={busy}
               onClick={() => void signInWithPasskey()}
             >
-              Utiliser une passkey
+              {tr("Utiliser une passkey")}
             </Button>
           ) : null}
           <Button variant="text" disabled={busy} onClick={() => onBack("")}>
-            Retour à la connexion
+            {tr("Retour à la connexion")}
           </Button>
         </Stack>
       </form>
@@ -346,6 +349,7 @@ function SecondFactorStep({
 }
 
 export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
+  const { tr } = useDashboardText()
   const [mode, setMode] = useState<"login" | "register">("login")
   // Empty by default: the pre-filled admin/bootstrap credentials read like
   // server setup instructions and blocked password managers.
@@ -404,7 +408,7 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
       onLogin(result)
     } catch (caught) {
       setError(
-        caught instanceof Error ? caught.message : "connexion impossible",
+        caught instanceof Error ? caught.message : tr("connexion impossible"),
       )
     } finally {
       setBusy(false)
@@ -436,12 +440,12 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
             setError("")
           }}
         >
-          {mode === "login" ? "Créer un compte" : "Se connecter"}
+          {mode === "login" ? tr("Créer un compte") : tr("Se connecter")}
         </button>
       }
     >
       <form
-        aria-label={mode === "login" ? "Se connecter" : "Créer un compte"}
+        aria-label={mode === "login" ? tr("Se connecter") : tr("Créer un compte")}
         onSubmit={(event) => {
           event.preventDefault()
           void submit()
@@ -455,24 +459,23 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
           ) : null}
           {insecure ? (
             <Alert severity="error" role="alert">
-              Origine non sécurisée — ce tableau de bord utilise des cookies de
-              session « Secure », donc la connexion ne peut pas tenir ici.
+              {tr("Origine non sécurisée — ce tableau de bord utilise des cookies de session « Secure », donc la connexion ne peut pas tenir ici.")}
               {insecure.canonicalOrigin ? (
                 <>
                   {" "}
-                  Ouvrez-le plutôt à{" "}
+                  {tr("Ouvrez-le plutôt à")}{" "}
                   <a href={insecure.canonicalOrigin}>
                     {insecure.canonicalOrigin}
                   </a>
                   .
                 </>
               ) : (
-                " Ouvrez-le en https."
+                tr(" Ouvrez-le en https.")
               )}
             </Alert>
           ) : null}
           <TextField
-            label="Courriel"
+            label={tr("Courriel")}
             value={email}
             type="email"
             name="email"
@@ -481,7 +484,7 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
             onChange={(event) => setEmail(event.currentTarget.value)}
           />
           <TextField
-            label="Mot de passe"
+            label={tr("Mot de passe")}
             value={password}
             type="password"
             name="password"
@@ -493,7 +496,7 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
           />
           {mode === "register" ? (
             <TextField
-              label="Code d’invitation"
+              label={tr("Code d’invitation")}
               value={code}
               name="invitation"
               onChange={(event) => setCode(event.currentTarget.value)}
@@ -505,19 +508,18 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
             disabled={busy || insecure !== null || !email || !password}
           >
             {busy
-              ? "Un instant…"
+              ? tr("Un instant…")
               : mode === "login"
-                ? "Se connecter"
-                : "Créer le compte"}
+                ? tr("Se connecter")
+                : tr("Créer le compte")}
           </Button>
           {mode === "login" ? (
             <Typography variant="caption" color="textSecondary">
-              Mot de passe oublié? Contactez votre administrateur.
+              {tr("Mot de passe oublié? Contactez votre administrateur.")}
             </Typography>
           ) : (
             <Typography variant="caption" color="textSecondary">
-              Demandez un code d’invitation à l’administrateur de votre
-              instance.
+              {tr("Demandez un code d’invitation à l’administrateur de votre instance.")}
             </Typography>
           )}
           <details>
@@ -528,12 +530,11 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
                 color: "var(--ob-muted, #888)",
               }}
             >
-              Première installation (administrateur)
+              {tr("Première installation (administrateur)")}
             </summary>
             <Typography variant="caption" color="textSecondary" component="div">
-              Sur l’hôte Docker, exécutez <code>docker exec -it open-bot bun scripts/admin-bootstrap.ts</code>{" "}
-              dans un terminal privé. Connectez-vous avec admin@localhost et le
-              mot de passe à usage unique sous 15 minutes, puis changez-le.
+              {tr("Sur l’hôte Docker, exécutez ")}<code>docker exec -it open-bot bun scripts/admin-bootstrap.ts</code>{" "}
+              {tr("dans un terminal privé. Connectez-vous avec admin@localhost et le mot de passe à usage unique sous 15 minutes, puis changez-le.")}
             </Typography>
           </details>
         </Stack>

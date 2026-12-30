@@ -1,3 +1,4 @@
+import { useDashboardText } from "../dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
@@ -36,6 +37,7 @@ export function chatModelsForProvider(
 
 // Refresh only the choices. The parent owns the overlay draft.
 export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
+  const { tr } = useDashboardText()
   const providerId = values.provider ?? ""
   const model = values.model ?? ""
   const { models: all, loading, paused, error: modelsError, reload } = useChatModelList(true)
@@ -59,20 +61,20 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
       <div className="ob-provider-form">
         <Select
           name="team-chat-provider"
-          label="OpenCode provider"
+          label={tr("OpenCode provider")}
           value={providerId}
           disabled={!loaded}
           onSelect={pickProvider}
         >
           {[
             <option key="none" value="">
-              Not set
+              {tr("Not set")}
             </option>,
             ...(providerKnown
               ? []
               : [
                   <option disabled key={providerId} value={providerId}>
-                    {loaded && !modelsError ? `${providerId} (not connected or not shared)` : providerId}
+                    {loaded && !modelsError ? tr("{0} (not connected or not shared)", providerId) : providerId}
                   </option>,
                 ]),
             ...providerIds.map((id) => (
@@ -84,7 +86,7 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
         </Select>
         <Select
           name="team-chat-model"
-          label="Model"
+          label={tr("Model")}
           value={model}
           disabled={!loaded || !providerId}
           onSelect={(id: string) => {
@@ -94,18 +96,18 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
         >
           {[
             <option key="none" value="">
-              Not set
+              {tr("Not set")}
             </option>,
             ...(modelKnown
               ? []
               : [
                   <option disabled key={model} value={model}>
-                    {retiredChatModel(providerId, model) ? `${model} (retired)` : loaded && !modelsError ? `${model} (not in OpenCode setup)` : model}
+                    {retiredChatModel(providerId, model) ? tr("{0} (retired)", model) : loaded && !modelsError ? tr("{0} (not in OpenCode setup)", model) : model}
                   </option>,
                 ]),
             ...providerModels.map((item) => (
               <option key={item.modelID} value={item.modelID}>
-                {item.name ? `${item.name} (${item.modelID})` : item.modelID}{item.deprecated && " · Deprecated"}
+                {item.name ? `${item.name} (${item.modelID})` : item.modelID}{item.deprecated && tr(" · Deprecated")}
               </option>
             )),
           ]}
@@ -115,23 +117,22 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
           disabled={loading}
           onClick={reload}
         >
-          Reload list
+          {tr("Reload list")}
         </Button>
       </div>
       {modelsError ? (
         <Alert severity="error">
-          Could not load the OpenCode model list ({modelsError}). The selected
-          provider and model above are kept.
+          {tr("Could not load the OpenCode model list (")}{modelsError}{tr("). The selected provider and model above are kept.")}
         </Alert>
       ) : null}
       <Typography variant="caption" color="textSecondary">
         {paused
-          ? "Desktop unavailable. Reload list starts it if asleep."
+          ? tr("Desktop unavailable. Reload list starts it if asleep.")
           : !loaded
-          ? "Loading your desktop's OpenCode models…"
+          ? tr("Loading your desktop's OpenCode models…")
           : providerIds.length === 0 && !modelsError
-            ? "No shared provider is available. Check Shared Keys or synchronize OpenCode credentials, then reload the list."
-            : "Team chat uses shared credentials. CLI logins are desktop-only."}
+            ? tr("No shared provider is available. Check Shared Keys or synchronize OpenCode credentials, then reload the list.")
+            : tr("Team chat uses shared credentials. CLI logins are desktop-only.")}
       </Typography>
     </Stack>
   )

@@ -1822,6 +1822,7 @@ Manifest quick reference:
 - Workspace contributions: home.widget and status.tray take thread-independent commands; workspace.dock can also use thread actions (four per slot). Use openbot.window.status(command, label, progress?) for live summaries and openbot.window.onChange for visibility.
 - dashboard.fileHandlers: up to 16 {command, extensions: [".csv"], mode: "open" or "send"} for thread-independent commands. Register openbot.onInput for resource copies. dashboard.resources: pickFile, pickFolder and/or share for openbot.resources. Provide a click alternative to drag. See the plugin skill's dashboard-pages.md.
 - Thread actions receive reviewed message/selection or card data with openbot.onInput. With agentRequests:true they can propose an editable prompt through openbot.agent.request. For result cards set textbox.renderers[].commands to your thread command IDs (up to four).
+- dashboard.languages (API 1.10.0+): up to four {code, name, messages} translations. Use canonical codes such as es, a native name and plain text for the public keys in the schema. Settings → Language offers them per account. Missing labels use the instance language.
 - dashboard.themes: up to 4 {id, name, light, dark} color sets. See the plugin-creator pages-theme card for the live openbot.theme bridge.
 - Optional dashboard action badge: set badge: true and serve GET /api/action-badge?action=<action-id> returning {"count":3} (zero hides it). Thread actions receive x-open-bot-thread before opening; authenticate like other private page reads.
 - dashboard.actions[]: {id, label, icon?, tab, path?, context?, width?} — up to 8 chat buttons (plugin-creator skill, panels.md); each opens one of your app tabs (tab: an app tab id; path: another route of it) in the split screen beside the conversation; context: ["thread"] tells the page which conversation is open (it reads window.openbot.context, and its requests to your server carry x-open-bot-thread*); width (0.25-0.75) is the share of the window the pane asks for
@@ -1904,11 +1905,12 @@ Vault keys. Desktop tools and other authorized plugins can access saved keys.
 
 ## Language
 
-The dashboard's language (Config page → Langue) arrives automatically — the
+The instance language (Settings → Language) arrives automatically — the
 \`language\` field in \`~/.config/open-bot/plugin-$name.json\` and the
 \`x-open-bot-language\` header on every proxied request (\`?lang=\` rides the
 app frame URL for client-side reads). Localize with it; never build your own
-language selector.
+language selector. A dashboard.languages selection only affects the host
+labels listed in the schema. The instance language still drives plugin pages.
 
 ## Walkthrough
 

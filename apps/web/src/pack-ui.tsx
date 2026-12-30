@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import { useEffect, useRef, useState } from "react"
 import { normalizeSearchText } from "./search"
 export type Entry = { id: string; name: string }
@@ -44,6 +45,14 @@ export const modes = {
   required: "Obligatoire",
   recommended: "Recommandé",
   available: "À la demande",
+}
+export const englishModes = { required: "Required", recommended: "Recommended", available: "On request" }
+const tabNames: Record<string, string> = {
+  Général: "General", Contenu: "Content", Accès: "Access", Déploiement: "Deployment", Historique: "History",
+  Tous: "All", "Mes packs": "My packs", Disponibles: "Available", Gestion: "Manage", Équipe: "Team", Synchronisation: "Sync", Activité: "Activity",
+}
+export function packTabLabel(id: string, fr: boolean) {
+  return fr ? id : tabNames[id] ?? id
 }
 export type Pack = Entry & {
   description: string
@@ -148,7 +157,13 @@ export function restricted(d: Draft, admin: boolean) {
     )
   )
 }
-export function syncLabel(sync?: Sync | null) {
+export function syncLabel(sync?: Sync | null, fr = true) {
+  if (!fr) {
+    if (!sync) return "No receipt"
+    if (sync.state === "failed") return "Failed"
+    if (sync.state === "pending wake") return "Next wake"
+    return sync.state === "synced" && sync.target === sync.applied ? "Synced" : "Pending"
+  }
   if (!sync) return "Aucun reçu"
   if (sync.state === "failed") return "Échec"
   if (sync.state === "pending wake") return "Au prochain réveil"
@@ -168,7 +183,7 @@ export function revisions(value: string, packs: Entry[]) {
       .join(", ") || "aucune"
   )
 }
-export function delivery(p: Pack, sync?: Sync | null) {
+export function delivery(p: Pack, sync?: Sync | null, fr = true) {
   const revision = (value?: string) =>
     value
       ?.split(",")
@@ -182,6 +197,10 @@ export function delivery(p: Pack, sync?: Sync | null) {
     target === String(p.revision) &&
     applied === target &&
     sync?.state === "synced"
+  if (!fr) {
+    const status = installed ? "Installed" : sync?.state === "synced" ? "Pending" : syncLabel(sync, false)
+    return `${p.active ? "Assigned" : "Unassigned"} · ${status} · Target: ${target ? "v" + target : "—"} · Applied: ${applied ? "v" + applied : "—"}`
+  }
   const status = installed
     ? "Installé"
     : sync?.state === "synced"
@@ -190,12 +209,13 @@ export function delivery(p: Pack, sync?: Sync | null) {
   return `${p.active ? "Attribué" : "Non attribué"} · ${status} · Cible : ${target ? `v${target}` : "—"} · Appliquée : ${applied ? `v${applied}` : "—"}`
 }
 export function Knowledge({ p }: { p: Pack }) {
+  const { tr } = useDashboardText()
   return p.knowledge ? (
     <small className={p.knowledge.error ? "tp-danger" : "tp-warn"}>
       OpenViking v{p.knowledge.revision} ·{" "}
       {p.knowledge.error
-        ? `Échec : ${p.knowledge.error} Nouvelle tentative automatique ou via Synchroniser tout le monde.`
-        : "Écriture en attente"}
+        ? tr("Échec : {0} Nouvelle tentative automatique ou via Synchroniser tout le monde.", p.knowledge.error)
+        : tr("Écriture en attente")}
     </small>
   ) : null
 }
@@ -239,6 +259,7 @@ export function Tabs({
   value: string
   select: (v: string) => void
 }) {
+  const { tr } = useDashboardText()
   const strip = useRef<HTMLDivElement>(null)
   const selected = items.indexOf(value)
   const [edges, setEdges] = useState({ left: false, right: false })
@@ -271,7 +292,7 @@ export function Tabs({
       <button
         type="button"
         className="tp-scroll"
-        aria-label={direction < 0 ? "Onglets précédents" : "Onglets suivants"}
+        aria-label={direction < 0 ? tr("Onglets précédents") : tr("Onglets suivants")}
         disabled={!enabled}
         onClick={() => {
           const el = strip.current
@@ -293,7 +314,7 @@ export function Tabs({
             aria-pressed={value === item}
             onClick={() => select(item)}
           >
-            {item}
+            {packTabLabel(item, tr.fr)}
           </button>
         ))}
       </div>
@@ -312,6 +333,7 @@ export function Picker({
   value: string[]
   change: (v: string[]) => void
 }) {
+  const { tr } = useDashboardText()
   const [q, search] = useState("")
   const choices = [
     ...items,
@@ -327,9 +349,9 @@ export function Picker({
       {(items.length > 5 || q) && (
         <input
           type="search"
-          aria-label={`Filtrer : ${title}`}
+          aria-label={tr("Filtrer : {0}", title)}
           autoComplete="off"
-          placeholder="Rechercher…"
+          placeholder={tr("Rechercher…")}
           value={q}
           onChange={(e) => search(e.target.value)}
         />
@@ -351,12 +373,12 @@ export function Picker({
             {name}
           </label>
         ))}
-        {!choices.length && <small>Aucun résultat</small>}
+        {!choices.length && <small>{tr("Aucun résultat")}</small>}
       </div>
     </fieldset>
   )
 }
-const labels: Record<string, string> = {
+const frenchLabels: Record<string, string> = {
   name: "Nom",
   description: "Description",
   priority: "Priorité",
@@ -385,7 +407,17 @@ export function diff(
   before: Draft | undefined,
   after: Draft,
   packs: Entry[] = [],
+  fr = true,
 ) {
+  const labels: Record<string, string> = fr ? frenchLabels : {
+    name: "Name", description: "Description", priority: "Priority", essential: "Required pack",
+    allowCopies: "Copies", allowAdditions: "Personal additions", instruction: "Instructions",
+    skills: "Skills", mcp: "MCP servers", settings: "Settings", scope: "Database",
+    groupId: "Group", version: "Version", agentsMd: "Shared instructions", defaults: "Defaults",
+    documents: "Documents", projectGrants: "Project access", tours: "Guided tours",
+    databases: "Shared SQLite databases", automations: "Automations", snapshot: "Snapshot",
+    skillsNone: "Block skills", mcpNone: "Block MCP",
+  }
   const changes: string[] = []
   function compare(
     label: string,
@@ -448,8 +480,8 @@ export function diff(
     const added = after.dependencies.includes(id)
     if (added !== !!before?.dependencies.includes(id))
       changes.push(
-        `${added ? "+" : "−"} Dépendance ${packs.find((x) => x.id === id)?.name ?? id}`,
+        `${added ? "+" : "−"} ${fr ? "Dépendance" : "Dependency"} ${packs.find((x) => x.id === id)?.name ?? id}`,
       )
   }
-  return changes.join("\n") || "Contenu identique"
+  return changes.join("\n") || (fr ? "Contenu identique" : "Identical content")
 }

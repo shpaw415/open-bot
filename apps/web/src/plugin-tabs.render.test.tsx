@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { DashboardTextProvider } from "./dashboard-language"
 import { renderToStaticMarkup } from "react-dom/server"
 import {
   PluginAppsView,
@@ -85,6 +86,28 @@ describe("PluginAppsView — render", () => {
     expect(html).toContain("Retry")
     expect(html).toContain("network down")
     expect(html).not.toContain("Aucune application pour l’instant")
+  })
+
+  test("French app failures localize the heading and recovery action, retaining diagnostics", () => {
+    for (const tabs of [[], [tab("grid")]]) {
+      const html = renderToStaticMarkup(
+        <DashboardTextProvider base="fr">
+          <PluginAppsView
+            tabs={tabs}
+            status={errorStatus}
+            selectedKey=""
+            onOpen={() => {}}
+            onClose={() => {}}
+            onAddPlugin={() => {}}
+            onManagePlugins={() => {}}
+          />
+        </DashboardTextProvider>,
+      )
+      if (!tabs.length) expect(html).toContain("Impossible de charger les applications")
+      expect(html).toContain("Réessayer")
+      expect(html).toContain("network down")
+      expect(html).not.toContain("Retry")
+    }
   })
 
   test("an error after tabs loaded keeps the app list on screen", () => {

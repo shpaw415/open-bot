@@ -1335,6 +1335,7 @@ function desktopSettingKeys(userId: string) {
     `plugin_embed_layout:${userId}`,
     `plugin_names:${userId}`,
     `plugin_appearance:${userId}`,
+    `plugin_language:${userId}`,
     `plugin_stacks:${userId}`,
     `plugin_stack_installs:${userId}`,
     `plugin_stack_receipts:${userId}`,

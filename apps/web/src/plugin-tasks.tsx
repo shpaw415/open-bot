@@ -1,3 +1,5 @@
+import { sourceText } from "./translate"
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
@@ -22,13 +24,13 @@ type Runtime = Omit<Server, "name" | "tabs"> & {
   note?: string
 }
 
-function lifecycle(server: Pick<Server, "enabled" | "running" | "starting">, desktop: string) {
-  if (!server.enabled) return "Désactivé"
-  if (desktop === "sleeping") return "Bureau en veille"
-  if (desktop === "starting") return "Bureau en démarrage"
-  if (desktop !== "running") return "État inconnu"
-  if (server.starting) return "Démarrage en cours"
-  return server.running ? "En service" : "Inactif ou inaccessible"
+function lifecycle(server: Pick<Server, "enabled" | "running" | "starting">, desktop: string, tr = sourceText) {
+  if (!server.enabled) return tr("Désactivé")
+  if (desktop === "sleeping") return tr("Bureau en veille")
+  if (desktop === "starting") return tr("Bureau en démarrage")
+  if (desktop !== "running") return tr("État inconnu")
+  if (server.starting) return tr("Démarrage en cours")
+  return server.running ? tr("En service") : tr("Inactif ou inaccessible")
 }
 
 function pagePath(id: string) {
@@ -60,10 +62,11 @@ function useRuntime(server: Server | undefined) {
 }
 
 function Details({ runtime }: { runtime: Runtime }) {
+  const { tr } = useDashboardText()
   const live = runtime.enabled && runtime.desktop === "running" && runtime.running && !runtime.starting
   return (
     <div>
-      {live && `PID déclaré : ${runtime.pid ?? "—"} · Port : ${runtime.port ?? "—"}`}
+      {live && tr("PID déclaré : {0} · Port : {1}", runtime.pid ?? "—", runtime.port ?? "—")}
       {runtime.note && <div lang="en">{runtime.note}</div>}
     </div>
   )
@@ -74,6 +77,7 @@ export function PluginTasks({ revision, subscribe, onRestart }: {
   subscribe: EventStream["subscribe"]
   onRestart: () => void
 }) {
+  const { tr } = useDashboardText()
   const [status, setStatus] = useState<Status>()
   const [error, setError] = useState("")
   const [busy, setBusy] = useState("")
@@ -97,7 +101,7 @@ export function PluginTasks({ revision, subscribe, onRestart }: {
       try {
         const data = await api<Status>("/api/pages", { signal, cache: "no-store" })
         if (signal.aborted) return
-        if (!Array.isArray(data.pages)) throw new Error("Réponse invalide")
+        if (!Array.isArray(data.pages)) throw new Error(tr("Réponse invalide"))
         setStatus(data)
         setError("")
       } catch (err) {
@@ -115,15 +119,15 @@ export function PluginTasks({ revision, subscribe, onRestart }: {
 
   async function restart(server: Server) {
     const target = `${server.name} (${server.pluginId})`
-    if (!window.confirm(`Redémarrer ${target} ? Le bureau sera réveillé si nécessaire et les connexions en cours seront interrompues.`)) return
+    if (!window.confirm(tr("Redémarrer {0} ? Le bureau sera réveillé si nécessaire et les connexions en cours seront interrompues.", target))) return
     setBusy(server.pluginId)
     setReceipt(undefined)
     try {
       const result = await api<{ ok: boolean }>(`${pagePath(server.pluginId)}/restart`, { method: "POST" })
-      if (result?.ok !== true) throw new Error("Réponse invalide")
-      setReceipt({ failed: false, message: `${target} : redémarrage confirmé.` })
+      if (result?.ok !== true) throw new Error(tr("Réponse invalide"))
+      setReceipt({ failed: false, message: tr("{0} : redémarrage confirmé.", target) })
     } catch (err) {
-      setReceipt({ failed: true, message: `${target} : redémarrage non confirmé. ${String(err)}` })
+      setReceipt({ failed: true, message: tr("{0} : redémarrage non confirmé. {1}", target, String(err)) })
     } finally {
       setBusy("")
       setRefresh((n) => n + 1)
@@ -132,12 +136,12 @@ export function PluginTasks({ revision, subscribe, onRestart }: {
   }
 
   return (
-    <section aria-label="Serveurs des applications" style={{ display: "grid", gap: 8, minWidth: 0, overflowWrap: "anywhere" }}>
-      <h2 style={{ margin: 0, fontSize: "1rem" }}>Applications installées</h2>
-      <small>Un serveur par extension. Le mode « Toujours actif » maintient le serveur en service uniquement quand le bureau est actif. CPU et RAM par application non mesurés.</small>
-      {error ? <Alert severity="error">État indisponible ou périmé : {error}</Alert>
-        : !status ? <output>Lecture des serveurs…</output>
-        : !status.pages.length && <span>Aucun serveur d’application installé.</span>}
+    <section aria-label={tr("Serveurs des applications")} style={{ display: "grid", gap: 8, minWidth: 0, overflowWrap: "anywhere" }}>
+      <h2 style={{ margin: 0, fontSize: "1rem" }}>{tr("Applications installées")}</h2>
+      <small>{tr("Un serveur par extension. Le mode « Toujours actif » maintient le serveur en service uniquement quand le bureau est actif. CPU et RAM par application non mesurés.")}</small>
+      {error ? <Alert severity="error">{tr("État indisponible ou périmé : ")}{error}</Alert>
+        : !status ? <output>{tr("Lecture des serveurs…")}</output>
+        : !status.pages.length && <span>{tr("Aucun serveur d’application installé.")}</span>}
       {receipt && <Alert severity={receipt.failed ? "error" : "success"} onClose={() => setReceipt(undefined)}>{receipt.message}</Alert>}
       {status?.pages.map((server) => {
         const id = server.pluginId
@@ -151,16 +155,16 @@ export function PluginTasks({ revision, subscribe, onRestart }: {
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
               <div style={{ flex: "1 1 14rem", minWidth: 0 }}>
                 <strong>{server.name}</strong> <small>{id}</small>
-                <div aria-live="polite">{pending ? "Redémarrage…" : error ? "État inconnu" : lifecycle(current, runtime?.desktop ?? status.desktop)} · {server.alwaysOn ? "Toujours actif" : "À la demande"}</div>
+                <div aria-live="polite">{pending ? tr("Redémarrage…") : error ? tr("État inconnu") : lifecycle(current, runtime?.desktop ?? status.desktop, tr)} · {server.alwaysOn ? tr("Toujours actif") : tr("À la demande")}</div>
                 <small>{server.tabs?.map((tab) => tab.title).join(" · ")}</small>
               </div>
-              {canInspect && <Button size="small" aria-expanded={open} aria-label={`Détails de ${server.name}`} onClick={() => setExpanded(open ? "" : id)}>Détails</Button>}
-              <Button size="small" variant="outlined" aria-label={`Redémarrer ${server.name}`}
+              {canInspect && <Button size="small" aria-expanded={open} aria-label={tr("Détails de {0}", server.name)} onClick={() => setExpanded(open ? "" : id)}>{tr("Détails")}</Button>}
+              <Button size="small" variant="outlined" aria-label={tr("Redémarrer {0}", server.name)}
                 disabled={!!busy || !!error || !server.enabled || !current.enabled || server.starting || current.starting || status.desktop === "starting" || runtime?.desktop === "starting"}
-                onClick={() => void restart(server)}>Redémarrer</Button>
+                onClick={() => void restart(server)}>{tr("Redémarrer")}</Button>
             </div>
-            {canInspect && open && (details.error ? <Alert severity="error">Détails indisponibles : {details.error}</Alert>
-              : runtime ? <Details runtime={runtime} /> : <output>Lecture…</output>)}
+            {canInspect && open && (details.error ? <Alert severity="error">{tr("Détails indisponibles : ")}{details.error}</Alert>
+              : runtime ? <Details runtime={runtime} /> : <output>{tr("Lecture…")}</output>)}
           </Paper>
         )
       })}

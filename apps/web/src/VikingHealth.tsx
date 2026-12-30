@@ -1,3 +1,4 @@
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -26,33 +27,37 @@ import {
   vikingdbChartOption,
 } from "./viking-health-data"
 
-const STATUS_META: Record<
+function statusMeta(tr: ReturnType<typeof useDashboardText>["tr"]): Record<
   VikingHealthBody["status"],
   { label: string; color?: ConfigStatus["color"] }
-> = {
-  healthy: { label: "Healthy", color: "success" },
-  unhealthy: { label: "Unhealthy", color: "error" },
-  up: { label: "Running — limited", color: "warning" },
-  down: { label: "Unreachable", color: "error" },
-  asleep: { label: "Asleep" },
-  starting: { label: "Starting", color: "warning" },
+> {
+  return {
+    healthy: { label: tr("Healthy"), color: "success" },
+    unhealthy: { label: tr("Unhealthy"), color: "error" },
+    up: { label: tr("Running — limited"), color: "warning" },
+    down: { label: tr("Unreachable"), color: "error" },
+    asleep: { label: tr("Asleep") },
+    starting: { label: tr("Starting"), color: "warning" },
+  }
 }
 
 // How the one-result search probe reads. Its components can all be healthy
 // while openviking_find / openviking_search fail: that path ends at the
 // embedding provider whose credential OpenViking holds upstream (#273).
-const SEMANTIC_META: Record<
+function semanticMeta(tr: ReturnType<typeof useDashboardText>["tr"]): Record<
   VikingSemanticState,
   { label: string; severity: "success" | "error" | "warning" | "info" }
-> = {
-  ok: { label: "Working", severity: "success" },
-  auth: { label: "Key refused", severity: "error" },
-  upstream_credential: { label: "Upstream credential", severity: "error" },
-  upstream: { label: "Upstream failure", severity: "error" },
-  slow: { label: "Too slow", severity: "error" },
-  unsupported: { label: "Not probed", severity: "info" },
-  unavailable: { label: "Unreachable", severity: "error" },
-  error: { label: "Failing", severity: "error" },
+> {
+  return {
+    ok: { label: tr("Working"), severity: "success" },
+    auth: { label: tr("Key refused"), severity: "error" },
+    upstream_credential: { label: tr("Upstream credential"), severity: "error" },
+    upstream: { label: tr("Upstream failure"), severity: "error" },
+    slow: { label: tr("Too slow"), severity: "error" },
+    unsupported: { label: tr("Not probed"), severity: "info" },
+    unavailable: { label: tr("Unreachable"), severity: "error" },
+    error: { label: tr("Failing"), severity: "error" },
+  }
 }
 
 const CHIP_COLOR = {
@@ -85,6 +90,7 @@ function componentChartOption(
 }
 
 function ComponentPanel({ component }: { component: VikingComponentHealth }) {
+  const { tr } = useDashboardText()
   const rows = paddedRows(component)
   return (
     <Stack spacing={0.75}>
@@ -103,10 +109,10 @@ function ComponentPanel({ component }: { component: VikingComponentHealth }) {
           }
         >
           {component.healthy
-            ? "Healthy"
+            ? tr("Healthy")
             : component.hasErrors
-              ? "Errors"
-              : "Check"}
+              ? tr("Errors")
+              : tr("Check")}
         </Chip>
       </Stack>
       {rows.length && component.columns.length > 1 ? (
@@ -186,7 +192,7 @@ function ComponentPanel({ component }: { component: VikingComponentHealth }) {
         </Box>
       ) : (
         <Typography variant="caption" color="textSecondary">
-          no detail reported
+          {tr("no detail reported")}
         </Typography>
       )}
     </Stack>
@@ -194,25 +200,25 @@ function ComponentPanel({ component }: { component: VikingComponentHealth }) {
 }
 
 function SemanticPanel({ probe }: { probe: VikingSemanticProbe }) {
-  const meta = SEMANTIC_META[probe.state]
+  const { tr } = useDashboardText()
+  const meta = semanticMeta(tr)[probe.state]
   return (
     <Stack spacing={0.5}>
       <Stack direction="row" spacing={1} alignItems="center">
         <Typography variant="subtitle2" sx={{ flex: 1 }}>
-          Semantic search
+          {tr("Semantic search")}
         </Typography>
         <Chip size="small" color={CHIP_COLOR[meta.severity]}>
           {meta.label}
         </Chip>
       </Stack>
       <Typography variant="caption" color="textSecondary">
-        One real one-result search — the path openviking_find and
-        openviking_search take
+        {tr("One real one-result search — the path openviking_find and openviking_search take")}
         {probe.ms ? ` · ${probe.ms} ms` : ""}
       </Typography>
       {probe.state === "ok" ? (
         <Typography variant="body2" color="textSecondary">
-          The search tools can answer.
+          {tr("The search tools can answer.")}
         </Typography>
       ) : probe.detail ? (
         <Alert severity={meta.severity}>{probe.detail}</Alert>
@@ -225,12 +231,13 @@ function SemanticPanel({ probe }: { probe: VikingSemanticProbe }) {
 // the card: a 401 from the search tools is the provider's credential, while
 // ob-skill get/save never touch that provider and keep working.
 function BackendLines({ health }: { health: VikingHealthBody }) {
+  const { tr } = useDashboardText()
   if (!health.embeddingProvider && !health.vlmBackend) return null
   return (
     <Stack spacing={0.25}>
       {health.embeddingProvider ? (
         <Typography variant="body2">
-          <strong>Embedding:</strong> {health.embeddingProvider}
+          <strong>{tr("Embedding:")}</strong> {health.embeddingProvider}
           {health.embeddingModel ? ` · ${health.embeddingModel}` : ""}
         </Typography>
       ) : null}
@@ -238,22 +245,23 @@ function BackendLines({ health }: { health: VikingHealthBody }) {
         <Typography variant="body2">
           <strong>VLM:</strong> {health.vlmBackend} (
           {health.vlmSource === "opencode"
-            ? `OpenCode ${health.vlmProvider || "provider"}`
+            ? tr("OpenCode {0}", health.vlmProvider || "provider")
             : health.vlmProvider
-              ? `the ${health.vlmProvider} endpoint`
-              : "the embedding endpoint"}
+              ? tr("the {0} endpoint", health.vlmProvider)
+              : tr("the embedding endpoint")}
           ){health.vlmModel ? ` · ${health.vlmModel}` : ""}
         </Typography>
       ) : null}
       <Typography variant="caption" color="textSecondary">
-        find/search need the upstream embedding credential (and the VLM's for
-        expanded recall); ob-skill get/save need neither.
+        {tr("find/search need the upstream embedding credential (and the VLM's for expanded recall); ob-skill get/save need neither.")}
       </Typography>
     </Stack>
   )
 }
 
 export function VikingHealth() {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [health, setHealth] = useState<VikingHealthBody | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
@@ -279,13 +287,13 @@ export function VikingHealth() {
     } catch (caught: unknown) {
       if (alive.current) {
         setError(
-          caught instanceof Error ? caught.message : "health check failed",
+          caught instanceof Error ? caught.message : liveText.current.tr("health check failed"),
         )
       }
     } finally {
       if (alive.current) setLoading(false)
     }
-  }, [])
+  }, [liveText])
 
   useEffect(() => {
     alive.current = true
@@ -308,10 +316,10 @@ export function VikingHealth() {
   // green "Healthy" over a dead upstream credential is the #273 confusion.
   const meta = health
     ? searchHeadline(health.semantic) === "failing"
-      ? { label: "Search failing", color: "error" as const }
+      ? { label: tr("Search failing"), color: "error" as const }
       : searchHeadline(health.semantic) === "degraded"
-        ? { label: "Search slow", color: "warning" as const }
-        : STATUS_META[health.status]
+        ? { label: tr("Search slow"), color: "warning" as const }
+        : statusMeta(tr)[health.status]
     : null
   const healthyCount = health
     ? health.components.filter((component) => component.healthy).length
@@ -335,8 +343,8 @@ export function VikingHealth() {
   return (
     <ConfigSection
       icon={<MemoryIcon fontSize="small" />}
-      title="OpenViking health"
-      description="Checks your running OpenViking instance without waking a sleeping desktop. Each check runs a semantic search and may incur an embedding provider charge. An empty collection can pass without testing the provider credential."
+      title={tr("OpenViking health")}
+      description={tr("Checks your running OpenViking instance without waking a sleeping desktop. Each check runs a semantic search and may incur an embedding provider charge. An empty collection can pass without testing the provider credential.")}
       status={
         loading && !health
           ? null
@@ -361,11 +369,11 @@ export function VikingHealth() {
             flexWrap="wrap"
           >
             <Chip size="small" color="secondary">
-              {`Shared OpenViking · ${health.deployment ?? "managed"}`}
+              {tr("Shared OpenViking · {0}", health.deployment ?? "managed")}
             </Chip>
             {typeof health.projectsCount === "number" ? (
               <Typography variant="caption" color="textSecondary">
-                {`${health.projectsCount} accessible project${health.projectsCount === 1 ? "" : "s"}`}
+                {tr("{0} accessible project{1}", health.projectsCount, health.projectsCount === 1 ? "" : "s")}
               </Typography>
             ) : null}
           </Stack>
@@ -391,7 +399,7 @@ export function VikingHealth() {
         ) : null}
         {health && health.components.length > 1 ? (
           <Typography variant="body2" color="textSecondary">
-            {healthyCount}/{health.components.length} components healthy
+            {healthyCount}/{health.components.length}{tr(" components healthy")}
           </Typography>
         ) : null}
         {charted.length ? (
@@ -426,16 +434,16 @@ export function VikingHealth() {
             startIcon={<RefreshIcon />}
           >
             {loading
-              ? "Checking…"
+              ? tr("Checking…")
               : error
-                ? "Retry"
+                ? tr("Retry")
                 : health
-                  ? "Check again"
-                  : "Check health"}
+                  ? tr("Check again")
+                  : tr("Check health")}
           </Button>
           {health ? (
             <Typography variant="caption" color="textSecondary">
-              checked at {formatTime(health.checkedAt)}
+              {tr("checked at ")}{formatTime(health.checkedAt)}
             </Typography>
           ) : null}
         </Stack>

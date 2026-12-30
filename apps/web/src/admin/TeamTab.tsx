@@ -1,3 +1,5 @@
+import { localizeVaultEntry } from "../provider-copy"
+import { useDashboardText } from "../dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
@@ -28,6 +30,7 @@ import {
   overlayPatch,
   resetTeamModeCache,
   TEAM_OVERLAY_SECTIONS,
+  teamOverlaySections,
   teamKeysPayload,
 } from "../team"
 import { VoiceTests } from "../VoiceProvider"
@@ -65,6 +68,7 @@ const loadTeam = fetchTeamAdmin as () => Promise<
 >
 
 export function TeamTab(props: Props) {
+  const { tr } = useDashboardText()
   const { data, setData, fallback } = useLoad(loadTeam)
   const receipt = data?.receipt
   const attention = !!(
@@ -130,7 +134,7 @@ export function TeamTab(props: Props) {
   useDirtyFlag(dirty || op.busy)
   const busy = op.busy || props.adminBusy
   const team = config?.mode === "team"
-  const next = team ? "Personal" : "Team"
+  const next = team ? tr("Personal") : tr("Team")
   function clearProvider(id: string) {
     setEdits((prev) => ({ ...prev, [id]: {} }))
     setRevision((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }))
@@ -161,8 +165,8 @@ export function TeamTab(props: Props) {
               counts.failed > 0 || !!(result as ApplyBody).receipt?.pending,
             message:
               confirm === "sync"
-                ? "Provider snapshot saved. See desktop results above."
-                : "Shared OpenAI OAuth disconnected. See desktop results above.",
+                ? tr("Provider snapshot saved. See desktop results above.")
+                : tr("Shared OpenAI OAuth disconnected. See desktop results above."),
           }
         }
         const body =
@@ -188,11 +192,11 @@ export function TeamTab(props: Props) {
           return {
             warning: true,
             message:
-              "Team mode is on. Desktop provider logins could not be imported. Check your logins and select Synchronize providers.",
+              tr("Team mode is on. Desktop provider logins could not be imported. Check your logins and select Synchronize providers."),
           }
         return confirm === "import"
-          ? "Imported your settings. Team mode saved."
-          : `${next} mode saved.`
+          ? tr("Imported your settings. Team mode saved.")
+          : tr.base === "fr" ? `Mode ${next} enregistré.` : `${next} mode saved.`
       },
     )
   }
@@ -200,15 +204,16 @@ export function TeamTab(props: Props) {
   const oauth = data?.openaiOauth
   const captured = Math.max(auth?.capturedAt ?? 0, oauth?.capturedAt ?? 0)
   const action = {
-    mode: `Switch to ${next}`,
-    import: "Import and enable Team mode",
-    sync: "Synchronize providers",
-    disconnect: "Disconnect OpenAI OAuth",
+    mode: tr.base === "fr" ? `Passer en mode ${next}` : `Switch to ${next}`,
+    import: tr("Import and enable Team mode"),
+    sync: tr("Synchronize providers"),
+    disconnect: tr("Disconnect OpenAI OAuth"),
   }
   return (
     <Stack spacing={1.5} sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
       {config && (
         <TeamProjects
+          fr={tr.base === "fr"}
           compact
           busy={busy}
           sharedActive={team && Boolean(config.sharedViking?.enabled)}
@@ -221,15 +226,15 @@ export function TeamTab(props: Props) {
             <Alert severity={attention || unreachable ? "warning" : "info"}>
               <div aria-live="polite">
                 {unreachable
-                  ? "Apply status unavailable. Checking again…"
+                  ? tr("Apply status unavailable. Checking again…")
                   : receipt.applying
-                    ? "Saved. Applying desktop changes…"
+                    ? tr("Saved. Applying desktop changes…")
                     : receipt.interrupted
-                      ? "Desktop apply interrupted."
-                      : `Last desktop apply: ${receipt.applied} applied, ${receipt.unchanged} unchanged, ${receipt.pending} pending, ${receipt.failed} failed.`}
-                {receipt.sharedFailed && " Shared OpenViking sync failed."}
+                      ? tr("Desktop apply interrupted.")
+                      : tr("Last desktop apply: {0} applied, {1} unchanged, {2} pending, {3} failed.", receipt.applied, receipt.unchanged, receipt.pending, receipt.failed)}
+                {receipt.sharedFailed && tr(" Shared OpenViking sync failed.")}
                 {receipt.pending > 0 &&
-                  " Retry after desktops wake or finish active work. Sleeping desktops stay asleep."}
+                  tr(" Retry after desktops wake or finish active work. Sleeping desktops stay asleep.")}
               </div>
               {!receipt.applying && attention && (
                 <Button
@@ -241,11 +246,11 @@ export function TeamTab(props: Props) {
                         { method: "POST" },
                       )
                       setData((prev) => (prev ? { ...prev, ...result } : prev))
-                      return "Retried saved settings."
+                      return tr("Retried saved settings.")
                     })
                   }
                 >
-                  Retry apply
+                  {tr("Retry apply")}
                 </Button>
               )}
             </Alert>
@@ -254,12 +259,12 @@ export function TeamTab(props: Props) {
           <Paper variant="outlined" sx={{ p: 1.5 }}>
             <Stack spacing={1}>
               <Typography variant="subtitle1">
-                Application mode · {team ? "Team" : "Personal"}
+                {tr("Application mode · ")}{team ? tr("Team") : tr("Personal")}
               </Typography>
               <Typography variant="body2">
                 {team
-                  ? "Everyone uses the shared keys and provider settings below. Personal keys are kept but ignored."
-                  : "Everyone uses their own keys and providers. You can prepare shared settings before switching to Team mode."}
+                  ? tr("Everyone uses the shared keys and provider settings below. Personal keys are kept but ignored.")
+                  : tr("Everyone uses their own keys and providers. You can prepare shared settings before switching to Team mode.")}
               </Typography>
               <Stack direction="row" spacing={1} flexWrap="wrap">
                 <Button
@@ -274,30 +279,30 @@ export function TeamTab(props: Props) {
                   disabled={busy || dirty}
                   onClick={() => setConfirm("import")}
                 >
-                  Import my keys and settings
+                  {tr("Import my keys and settings")}
                 </Button>
               </Stack>
               {dirty && (
                 <Alert severity="info">
-                  Save or cancel unsaved shared settings before switching modes
-                  or importing.
+                  {tr("Save or cancel unsaved shared settings before switching modes or importing.")}
                 </Alert>
               )}
               {op.feedback("mode")}
             </Stack>
           </Paper>
           <Panel
-            title="Shared keys"
-            hint={`${data.keys.filter((k) => k.hasKey).length} saved · Team mode only`}
+            title={tr("Shared keys")}
+            hint={tr("{0} saved · Team mode only", data.keys.filter((k) => k.hasKey).length)}
             dirty={dirtyKeys}
           >
             <Typography variant="body2">
-              Blank fields keep their saved values. Plugin keys stay personal.
+              {tr("Blank fields keep their saved values. Plugin keys stay personal.")}
             </Typography>
             {!data.catalog.length && (
-              <Alert severity="info">No built-in keys available.</Alert>
+              <Alert severity="info">{tr("No built-in keys available.")}</Alert>
             )}
-            {data.catalog.map((entry) => {
+            {data.catalog.map((spec) => {
+              const entry = localizeVaultEntry(spec, tr)
               const id = entry.id,
                 scope = `key:${id}`,
                 values = keys[id] ?? {}
@@ -312,15 +317,15 @@ export function TeamTab(props: Props) {
                   title={entry.label}
                   hint={
                     data.keys.some((k) => k.slug === id && k.hasKey)
-                      ? "Key saved"
-                      : "Not set"
+                      ? tr("Key saved")
+                      : tr("Not set")
                   }
                   dirty={changed}
                 >
                   <Typography variant="body2">
                     {entry.description}{" "}
                     {entry.usedBy.length
-                      ? `Used by ${entry.usedBy.join(", ")}.`
+                      ? tr("Used by {0}.", entry.usedBy.join(", "))
                       : ""}
                   </Typography>
                   <div className="ob-provider-form">
@@ -348,7 +353,7 @@ export function TeamTab(props: Props) {
                     ))}
                   </div>
                   <Actions
-                    label={`Save ${entry.label} key`}
+                    label={tr("Save {0} key", entry.label)}
                     busy={busy}
                     dirty={changed}
                     cancel={() => {
@@ -358,7 +363,7 @@ export function TeamTab(props: Props) {
                     save={() =>
                       op.run(scope, async () => {
                         if (!Object.values(values).some((v) => v.trim()))
-                          throw new Error("Enter at least one non-blank value.")
+                          throw new Error(tr("Enter at least one non-blank value."))
                         const result = await saveTeamAdminKey(
                           teamKeysPayload(id, entry.fields, values),
                         )
@@ -366,7 +371,7 @@ export function TeamTab(props: Props) {
                           prev ? { ...prev, ...result } : prev,
                         )
                         clear()
-                        return `Shared ${entry.label} key saved.`
+                        return tr.base === "fr" ? `Clé partagée ${entry.label} enregistrée.` : `Shared ${entry.label} key saved.`
                       })
                     }
                   />
@@ -377,7 +382,7 @@ export function TeamTab(props: Props) {
                       onClick={() => {
                         if (
                           !window.confirm(
-                            `Remove all shared ${entry.label} key fields and its synchronized API key? Personal keys are kept.`,
+                            tr("Remove all shared {0} key fields and its synchronized API key? Personal keys are kept.", entry.label),
                           )
                         )
                           return
@@ -392,11 +397,11 @@ export function TeamTab(props: Props) {
                           setData((prev) =>
                             prev ? { ...prev, ...result } : prev,
                           )
-                          return `Shared ${entry.label} key removed.`
+                          return tr.base === "fr" ? `Clé partagée ${entry.label} retirée.` : `Shared ${entry.label} key removed.`
                         })
                       }}
                     >
-                      Remove shared {entry.label} key
+                      {tr("Remove shared {0} key", entry.label)}
                     </Button>
                   )}
                   {op.feedback(scope)}
@@ -405,20 +410,17 @@ export function TeamTab(props: Props) {
             })}
           </Panel>
           <Panel
-            title="OpenCode providers"
-            hint={`${auth?.providers.length ?? 0} API providers · ${oauth?.connected ? "OpenAI OAuth connected" : "No shared OpenAI OAuth"}`}
+            title={tr("OpenCode providers")}
+            hint={tr("{0} API providers · {1}", auth?.providers.length ?? 0, oauth?.connected ? (tr.base === "fr" ? "OpenAI OAuth connecté" : "OpenAI OAuth connected") : (tr.base === "fr" ? "Aucune connexion OAuth OpenAI partagée" : "No shared OpenAI OAuth"))}
           >
             <Typography variant="body2">
-              Team desktops share your OpenCode API providers and centrally
-              managed OpenAI login. Other OAuth and CLI logins stay on each
-              desktop. Admin provider sign-ins and sign-outs also refresh
-              sharing.
+              {tr("Team desktops share your OpenCode API providers and centrally managed OpenAI login. Other OAuth and CLI logins stay on each desktop. Admin provider sign-ins and sign-outs also refresh sharing.")}
             </Typography>
             {auth?.providers.length ? (
               <strong>{auth.providers.join(", ")}</strong>
             ) : null}
             {captured > 0 && (
-              <small>Captured {new Date(captured).toLocaleString()}</small>
+              <small>{tr("Captured ")}{new Date(captured).toLocaleString(tr.locale)}</small>
             )}
             <Stack direction="row" spacing={1} flexWrap="wrap">
               <Button
@@ -426,7 +428,7 @@ export function TeamTab(props: Props) {
                 disabled={busy}
                 onClick={() => setConfirm("sync")}
               >
-                Synchronize
+                {tr("Synchronize")}
               </Button>
               {oauth?.connected && (
                 <Button
@@ -434,29 +436,27 @@ export function TeamTab(props: Props) {
                   disabled={busy}
                   onClick={() => setConfirm("disconnect")}
                 >
-                  Disconnect OpenAI OAuth
+                  {tr("Disconnect OpenAI OAuth")}
                 </Button>
               )}
             </Stack>
             {op.feedback("auth")}
           </Panel>
           <Panel
-            title="Shared provider settings"
-            hint="Models, credentials and locks · Team mode only"
+            title={tr("Shared provider settings")}
+            hint={tr("Models, credentials and locks · Team mode only")}
             dirty={dirtyProviders || dirtyLocks}
           >
             <Typography variant="body2">
-              Save each section separately. Blank secrets keep credentials only
-              for the same provider. Switching or removing a provider clears its
-              credentials on save. Shared vault keys are kept.
+              {tr("Save each section separately. Blank secrets keep credentials only for the same provider. Switching or removing a provider clears its credentials on save. Shared vault keys are kept.")}
             </Typography>
             {(["lockModelPicker", "lockWatchdog"] as const).map((field) => (
               <FormControlLabel
                 key={field}
                 label={
                   field === "lockModelPicker"
-                    ? "Require the shared chat model for non-admins"
-                    : "Lock watchdog controls for non-admins"
+                    ? tr("Require the shared chat model for non-admins")
+                    : tr("Lock watchdog controls for non-admins")
                 }
                 control={
                   <CheckBox
@@ -476,7 +476,7 @@ export function TeamTab(props: Props) {
               />
             ))}
             <Actions
-              label="Save locks"
+              label={tr("Save locks")}
               busy={busy}
               dirty={dirtyLocks}
               cancel={() => {
@@ -485,16 +485,16 @@ export function TeamTab(props: Props) {
               }}
               save={() =>
                 op.run("locks", async () => {
-                  if (!locks) throw new Error("No changes.")
+                  if (!locks) throw new Error(tr("No changes."))
                   setData({ ...data, ...(await saveTeamAdminConfig(locks)) })
                   resetTeamModeCache()
                   setLocks(null)
-                  return "Team locks saved."
+                  return tr("Team locks saved.")
                 })
               }
             />
             {op.feedback("locks")}
-            {TEAM_OVERLAY_SECTIONS.map(
+            {teamOverlaySections(tr).map(
               ({ section: id, title, description }) => {
                 const markers = data.secrets?.[id],
                   changes = edits[id] ?? {},
@@ -540,9 +540,9 @@ export function TeamTab(props: Props) {
                     key={id}
                     title={title}
                     hint={[
-                      provider || "Not set",
-                      markers?.hasKey && "Key stored",
-                      markers?.hasGatewayToken && "Token stored",
+                      provider || tr("Not set"),
+                      markers?.hasKey && tr("Key stored"),
+                      markers?.hasGatewayToken && tr("Token stored"),
                     ]
                       .filter(Boolean)
                       .join(" · ")}
@@ -577,7 +577,7 @@ export function TeamTab(props: Props) {
                       )}
                     </div>
                     <Actions
-                      label={`Save ${title}`}
+                      label={tr("Save {0}", title)}
                       busy={busy}
                       dirty={changed && !invalid}
                       cancel={() => {
@@ -607,7 +607,7 @@ export function TeamTab(props: Props) {
                           const providers = overlayPatch({ [id]: patch })
                           if (!Object.keys(providers[id] ?? {}).length)
                             throw new Error(
-                              "Enter a non-blank value or cancel the edit.",
+                              tr("Enter a non-blank value or cancel the edit."),
                             )
                           const updated = await saveTeamAdminConfig({
                             providers,
@@ -619,16 +619,16 @@ export function TeamTab(props: Props) {
                           if (updated.sharedVikingError) {
                             return {
                               warning: true,
-                              message: `${title} settings saved, but syncing Shared OpenViking failed: ${updated.sharedVikingError}`,
+                              message: tr("{0} settings saved, but syncing Shared OpenViking failed: {1}", title, updated.sharedVikingError),
                             }
                           }
                           if (
                             updated.applying ||
                             updated.sharedVikingApplying
                           ) {
-                            return `${title} settings saved. Applying container changes in the background…`
+                            return tr.base === "fr" ? `Paramètres de ${title} enregistrés. Application des changements du conteneur en arrière-plan…` : `${title} settings saved. Applying container changes in the background…`
                           }
-                          return `${title} settings saved.`
+                          return tr.base === "fr" ? `Paramètres de ${title} enregistrés.` : `${title} settings saved.`
                         })
                       }
                     />
@@ -640,7 +640,7 @@ export function TeamTab(props: Props) {
                           op.clear(id)
                         }}
                       >
-                        Cancel
+                        {tr("Cancel")}
                       </Button>
                     )}
                     {op.feedback(id)}
@@ -658,7 +658,7 @@ export function TeamTab(props: Props) {
                             (saved.voice?.sttProvider ||
                               saved.voice?.ttsProvider) ? (
                             <small>
-                              Save or cancel changes before testing.
+                              {tr("Save or cancel changes before testing.")}
                             </small>
                           ) : null
                         }
@@ -667,8 +667,7 @@ export function TeamTab(props: Props) {
                           <VoiceTests stt={sttReady} tts={ttsReady} />
                         ) : (
                           <small>
-                            Saved for Team mode. Switch to Team mode above to
-                            activate and test these shared providers.
+                            {tr("Saved for Team mode. Switch to Team mode above to activate and test these shared providers.")}
                           </small>
                         )
                       })()}
@@ -676,17 +675,17 @@ export function TeamTab(props: Props) {
                       data.sharedVikingStatus?.embeddingMismatch &&
                       !data.sharedVikingStatus.rebuild?.rebuilding && (
                         <Alert severity="warning">
-                          Shared memory index built with{" "}
+                          {tr("Shared memory index built with")}{" "}
                           <code>
                             {data.sharedVikingStatus.embeddingMismatch.existing
-                              .model || "unknown"}
+                              .model || tr("unknown")}
                           </code>{" "}
                           (
                           {
                             data.sharedVikingStatus.embeddingMismatch.existing
                               .dimension
                           }{" "}
-                          dim), configured{" "}
+                          {tr("dim), configured")}{" "}
                           <code>
                             {
                               data.sharedVikingStatus.embeddingMismatch.expected
@@ -698,25 +697,25 @@ export function TeamTab(props: Props) {
                             data.sharedVikingStatus.embeddingMismatch.expected
                               .dimension
                           }{" "}
-                          dim). Open{" "}
-                          <strong>Shared OpenViking (Company memory)</strong>{" "}
-                          below and click <strong>Rebuild memory index</strong>.
+                          {tr("dim). Open")}{" "}
+                          <strong>{tr("Shared OpenViking (Company memory)")}</strong>{" "}
+                          {tr("below and click ")}<strong>{tr("Rebuild memory index")}</strong>.
                         </Alert>
                       )}
                     {id === "viking" && data.sharedVikingStatus?.applying && (
                       <Alert severity="info">
                         {data.sharedVikingStatus.rebuild?.rebuilding
-                          ? `Rebuilding shared memory index (${data.sharedVikingStatus.rebuild.phase})…`
+                          ? tr("Rebuilding shared memory index ({0})…", data.sharedVikingStatus.rebuild.phase)
                           : data.sharedVikingStatus.phase === "restarting"
-                            ? "Restarting ob-vk-team in the background…"
-                            : "Applying OpenViking container changes in the background…"}
+                            ? tr("Restarting ob-vk-team in the background…")
+                            : tr("Applying OpenViking container changes in the background…")}
                       </Alert>
                     )}
                     {id === "viking" &&
                       !data.sharedVikingStatus?.applying &&
                       data.sharedVikingStatus?.lastError && (
                         <Alert severity="error">
-                          Shared OpenViking sync failed:{" "}
+                          {tr("Shared OpenViking sync failed:")}{" "}
                           {data.sharedVikingStatus.lastError}
                         </Alert>
                       )}
@@ -745,17 +744,17 @@ export function TeamTab(props: Props) {
           <DialogTitle>{action[confirm]}?</DialogTitle>
           <DialogContent>
             {confirm === "import"
-              ? "This immediately enables Team mode for everyone. Your built-in keys and provider settings overwrite matching shared values. OpenCode API providers and your OpenAI login may also be shared if your desktop is available. Your personal keys are kept."
+              ? tr("This immediately enables Team mode for everyone. Your built-in keys and provider settings overwrite matching shared values. OpenCode API providers and your OpenAI login may also be shared if your desktop is available. Your personal keys are kept.")
               : confirm === "sync"
-                ? "Replace the shared API provider list from your desktop and capture your OpenAI login if available. This affects everyone in Team mode."
+                ? tr("Replace the shared API provider list from your desktop and capture your OpenAI login if available. This affects everyone in Team mode.")
                 : confirm === "disconnect"
-                  ? "Everyone using the shared OpenAI login will lose access through it. You may need to sign in again."
+                  ? tr("Everyone using the shared OpenAI login will lose access through it. You may need to sign in again.")
                   : team
-                    ? "Everyone returns to their personal keys and providers. Shared settings are kept for later."
-                    : "All users will use the saved shared keys and providers. Missing credentials can interrupt service. Personal keys are kept but ignored."}
+                    ? tr("Everyone returns to their personal keys and providers. Shared settings are kept for later.")
+                    : tr("All users will use the saved shared keys and providers. Missing credentials can interrupt service. Personal keys are kept but ignored.")}
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setConfirm(null)}>Cancel</Button>
+            <Button onClick={() => setConfirm(null)}>{tr("Cancel")}</Button>
             <Button
               variant="contained"
               color={confirm === "disconnect" ? "error" : "primary"}
@@ -772,6 +771,7 @@ export function TeamTab(props: Props) {
 }
 
 function Reset({ adminBusy, onFactoryReset }: Props) {
+  const { tr } = useDashboardText()
   const [open, setOpen] = useState(false)
   const [confirm, setConfirm] = useState("")
   const [password, setPassword] = useState("")
@@ -785,12 +785,12 @@ function Reset({ adminBusy, onFactoryReset }: Props) {
     setOpen(false)
   }
   const consequences =
-    "This permanently deletes every desktop, sandbox, shared project volume, all users, control and plugin databases, protected secret vault entries, chat snapshots and the media vault. Existing backups remain. The control service restarts with a new default admin."
+    tr("This permanently deletes every desktop, sandbox, shared project volume, all users, control and plugin databases, protected secret vault entries, chat snapshots and the media vault. Existing backups remain. The control service restarts with a new default admin.")
   return (
     <Paper variant="outlined" sx={{ p: 1.5, borderColor: "error.main" }}>
       <details>
         <summary style={{ cursor: "pointer" }}>
-          <strong>Danger zone · Factory reset</strong>
+          <strong>{tr("Danger zone · Factory reset")}</strong>
         </summary>
         <Stack spacing={1} sx={{ mt: 1 }}>
           <Typography variant="body2">{consequences}</Typography>
@@ -804,7 +804,7 @@ function Reset({ adminBusy, onFactoryReset }: Props) {
                 setOpen(true)
               }}
             >
-              Factory reset open-bot
+              {tr("Factory reset open-bot")}
             </Button>
           </div>
           {!open && op.feedback("reset")}
@@ -817,14 +817,14 @@ function Reset({ adminBusy, onFactoryReset }: Props) {
             if (!busy) close()
           }}
         >
-          <DialogTitle>Factory reset open-bot?</DialogTitle>
+          <DialogTitle>{tr("Factory reset open-bot?")}</DialogTitle>
           <DialogContent>
             <Stack spacing={1}>
               <Typography variant="body2">
-                {consequences} This cannot be undone.
+                {consequences}{tr(" This cannot be undone.")}
               </Typography>
               <FormControlLabel
-                label="Back up desktops and the control database first"
+                label={tr("Back up desktops and the control database first")}
                 control={
                   <CheckBox
                     checked={backup}
@@ -835,11 +835,11 @@ function Reset({ adminBusy, onFactoryReset }: Props) {
               />
               <Alert severity="warning">
                 {backup
-                  ? "If backup creation fails, the reset stops. The full backup includes desktops, synced plugin databases, shared OpenViking, shared projects, media, and the control database; protected secret vault entries and host .env files are excluded."
-                  : "No new backup will be created."}
+                  ? tr("If backup creation fails, the reset stops. The full backup includes desktops, synced plugin databases, shared OpenViking, shared projects, media, and the control database; protected secret vault entries and host .env files are excluded.")
+                  : tr("No new backup will be created.")}
               </Alert>
               <TextField
-                label='Type "RESET" to confirm'
+                label={tr("Type \"RESET\" to confirm")}
                 value={confirm}
                 disabled={busy}
                 onChange={(e) => setConfirm(e.currentTarget.value)}
@@ -847,7 +847,7 @@ function Reset({ adminBusy, onFactoryReset }: Props) {
               <TextField
                 type="password"
                 autoComplete="current-password"
-                label="Your password"
+                label={tr("Your password")}
                 value={password}
                 disabled={busy}
                 onChange={(e) => setPassword(e.currentTarget.value)}
@@ -857,7 +857,7 @@ function Reset({ adminBusy, onFactoryReset }: Props) {
           </DialogContent>
           <DialogActions>
             <Button disabled={busy} onClick={close}>
-              Cancel
+              {tr("Cancel")}
             </Button>
             <Button
               variant="contained"
@@ -868,11 +868,11 @@ function Reset({ adminBusy, onFactoryReset }: Props) {
                   setPassword("")
                   await onFactoryReset({ confirm, password, backup })
                   close()
-                  return "Factory reset requested. Completion is not yet confirmed."
+                  return tr("Factory reset requested. Completion is not yet confirmed.")
                 })
               }
             >
-              Factory reset
+              {tr("Factory reset")}
             </Button>
           </DialogActions>
         </AccessibleDialog>

@@ -56,18 +56,23 @@ export function useCollapsedDirs(storageKey: string) {
 // (Ungrouped, plugin sections) by their stable label.
 export function DirectorySection({
   group,
+  sectionKey,
   collapsed,
   onToggle,
   emptyText,
   children,
 }: {
   group: DirectoryGroup
+  sectionKey?: string
   collapsed: Set<string>
   onToggle: (id: string) => void
   emptyText: string
   children: ReactNode
 }) {
-  const collapseKey = group.id ?? `auto:${group.label}`
+  // Keep the original keys for existing built-in buckets when their captions change.
+  const stable = sectionKey === "ungrouped" ? "Ungrouped"
+    : sectionKey === "builtin" ? "Built-in" : sectionKey
+  const collapseKey = group.id ?? `auto:${stable ?? group.label}`
   const open = !collapsed.has(collapseKey)
   const regionId = `dir-region-${collapseKey}`
   const toggle = () => onToggle(collapseKey)

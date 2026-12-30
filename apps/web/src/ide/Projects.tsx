@@ -1,3 +1,5 @@
+import { sourceText } from "../translate"
+import { useDashboardText, useDashboardTextRef } from "../dashboard-language"
 import { SelectedDestination } from "../dashboard-arrival"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
@@ -43,17 +45,16 @@ const labels = {
   rename: "Renommer le projet",
   remove: "Retirer de la liste",
 }
-const categories = {
+const frenchCategories = {
   all: "Tous",
   shared: "Partagés",
   general: "Généraux",
   plugins: "Extensions",
 }
-const collator = new Intl.Collator("fr", { numeric: true, sensitivity: "base" })
-const date = new Intl.DateTimeFormat("fr", { dateStyle: "medium" })
+
 
 // Mirror the control plane's projectName, slugifyName and resolveCustomProjectPath.
-export function projectDraft(name: string, folder: string) {
+export function projectDraft(name: string, folder: string, tr = sourceText) {
   const path = folder
     .trim()
     .replace(/^~\//, "/home/agent/")
@@ -81,11 +82,11 @@ export function projectDraft(name: string, folder: string) {
     path,
     slug,
     error: invalid
-      ? "Indiquez un dossier sous /home/agent, par exemple ~/workspace/site."
+      ? tr("Indiquez un dossier sous /home/agent, par exemple ~/workspace/site.")
       : effective.length > 80
-        ? "Choisissez un nom de 80 caractères maximum."
+        ? tr("Choisissez un nom de 80 caractères maximum.")
         : effective && !slug
-          ? "Le nom doit contenir une lettre de A à Z ou un chiffre."
+          ? tr("Le nom doit contenir une lettre de A à Z ou un chiffre.")
           : "",
   }
 }
@@ -103,6 +104,7 @@ function ProjectDialog({
   close: () => void
   commit: (project: ProjectInfo, action: Action) => void
 }) {
+  const { tr } = useDashboardText()
   const target = "project" in action ? action.project : null
   const link = action.kind === "link"
   const remove = action.kind === "remove"
@@ -116,7 +118,7 @@ function ProjectDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const heading = useId()
-  const draft = projectDraft(name, folder)
+  const draft = projectDraft(name, folder, tr)
   const path =
     target?.path ??
     (link
@@ -133,18 +135,18 @@ function ProjectDialog({
         p.id === target.id && p.name === target.name && p.path === target.path,
     )
   const problem = stale
-    ? "Ce projet a changé. Fermez cette fenêtre et vérifiez la liste."
+    ? tr("Ce projet a changé. Fermez cette fenêtre et vérifiez la liste.")
     : remove
       ? ""
       : draft.error ||
         (projects.some((p) => p.id !== target?.id && p.path === path)
-          ? "Ce dossier est déjà lié."
+          ? tr("Ce dossier est déjà lié.")
           : !shared &&
               projects.some(
                 (p) =>
                   !p.shared && p.id !== target?.id && p.name === draft.name,
               )
-            ? "Ce nom est déjà utilisé."
+            ? tr("Ce nom est déjà utilisé.")
             : "")
   const disabled =
     busy ||
@@ -178,7 +180,7 @@ function ProjectDialog({
       setError(
         e instanceof Error
           ? e.message
-          : "Opération non confirmée. Vérifiez la liste avant de réessayer.",
+          : tr("Opération non confirmée. Vérifiez la liste avant de réessayer."),
       )
       setBusy(false)
     }
@@ -190,7 +192,7 @@ function ProjectDialog({
       suspendEscape={busy}
       onClose={() => !busy && close()}
     >
-      <DialogTitle id={heading}>{labels[action.kind]}</DialogTitle>
+      <DialogTitle id={heading}>{tr.fr ? labels[action.kind] : ({ create: "New project", link: "Link a folder", rename: "Rename project", remove: "Remove from list" })[action.kind]}</DialogTitle>
       <DialogContent>
         <form
           className="project-fields"
@@ -201,7 +203,7 @@ function ProjectDialog({
         >
           {link && (
             <label>
-              Dossier existant sur le bureau Open-bot
+              {tr("Dossier existant sur le bureau Open-bot")}
               <input
                 required
                 disabled={busy}
@@ -217,7 +219,7 @@ function ProjectDialog({
           )}
           {!remove && (
             <label>
-              {link ? "Nom du projet (facultatif)" : "Nom du projet"}
+              {link ? tr("Nom du projet (facultatif)") : tr("Nom du projet")}
               <input
                 required={!link}
                 disabled={busy}
@@ -225,8 +227,8 @@ function ProjectDialog({
                 autoComplete="off"
                 placeholder={
                   link
-                    ? draft.path.split("/").pop() || "Nom du dossier"
-                    : "Mon application"
+                    ? draft.path.split("/").pop() || tr("Nom du dossier")
+                    : tr("Mon application")
                 }
                 onChange={(e) => {
                   setName(e.currentTarget.value)
@@ -244,11 +246,11 @@ function ProjectDialog({
                   checked={shared}
                   onChange={(e) => setShared(e.currentTarget.checked)}
                 />
-                Partager avec l’équipe (dossier synchronisé sur les bureaux)
+                {tr("Partager avec l’équipe (dossier synchronisé sur les bureaux)")}
               </label>
               {shared && (
                 <label>
-                  Accès par défaut
+                  {tr("Accès par défaut")}
                   <select
                     disabled={busy}
                     value={visibility}
@@ -261,10 +263,10 @@ function ProjectDialog({
                     }
                   >
                     <option value="restricted">
-                      Restreint aux membres du projet
+                      {tr("Restreint aux membres du projet")}
                     </option>
                     <option value="company">
-                      Lecture pour toute l’entreprise
+                      {tr("Lecture pour toute l’entreprise")}
                     </option>
                   </select>
                 </label>
@@ -273,24 +275,22 @@ function ProjectDialog({
           )}
           {remove ? (
             <p>
-              « {target?.name} » disparaîtra de la liste et des mentions
-              @projects. Les fichiers restent dans ce dossier. Vous pourrez le
-              lier à nouveau.
+              {tr("« {0} » disparaîtra de la liste et des mentions @projects. Les fichiers restent dans ce dossier. Vous pourrez le lier à nouveau.", target?.name)}
             </p>
           ) : (
             <p>
               {target
-                ? "Seul le nom affiché change. Le dossier reste à son emplacement actuel."
+                ? tr("Seul le nom affiché change. Le dossier reste à son emplacement actuel.")
                 : link
-                  ? "Le dossier doit déjà exister sous /home/agent. Sans nom, le projet reprend celui du dossier."
+                  ? tr("Le dossier doit déjà exister sous /home/agent. Sans nom, le projet reprend celui du dossier.")
                   : shared
-                    ? "Crée un volume partagé synchronisé automatiquement sur le bureau de chaque utilisateur ayant accès (gérez les membres dans Paramètres → Projets d’équipe)."
-                    : "Open-bot crée ce dossier sur le bureau ou utilise son contenu s’il existe déjà."}
+                    ? tr("Crée un volume partagé synchronisé automatiquement sur le bureau de chaque utilisateur ayant accès (gérez les membres dans Paramètres → Projets d’équipe).")
+                    : tr("Open-bot crée ce dossier sur le bureau ou utilise son contenu s’il existe déjà.")}
             </p>
           )}
           {!remove && (
             <button hidden type="submit" disabled={disabled}>
-              Enregistrer
+              {tr("Enregistrer")}
             </button>
           )}
           {path && <code>{path}</code>}
@@ -301,7 +301,7 @@ function ProjectDialog({
       </DialogContent>
       <DialogActions>
         <Button disabled={busy} onClick={close}>
-          Annuler
+          {tr("Annuler")}
         </Button>
         <Button
           disabled={disabled}
@@ -310,14 +310,14 @@ function ProjectDialog({
           onClick={() => void submit()}
         >
           {busy
-            ? "En cours…"
+            ? tr("En cours…")
             : remove
-              ? labels.remove
+              ? tr.fr ? labels.remove : "Remove from list"
               : target
-                ? "Enregistrer"
+                ? tr("Enregistrer")
                 : link
-                  ? "Lier et ouvrir"
-                  : "Créer et ouvrir"}
+                  ? tr("Lier et ouvrir")
+                  : tr("Créer et ouvrir")}
         </Button>
       </DialogActions>
     </AccessibleDialog>
@@ -333,6 +333,7 @@ function ProjectDesktop({
   name: string
   onBack: () => void
 }) {
+  const { tr } = useDashboardText()
   const [attempt, retry] = useState(0)
   const [ready, setReady] = useState(false)
   const [error, setError] = useState("")
@@ -350,20 +351,20 @@ function ProjectDesktop({
   }, [attempt])
   if (ready) return children
   return (
-    <div className="ob-scroll project-shelf" lang="fr">
+    <div className="ob-scroll project-shelf">
       <h2>{name}</h2>
       {error ? (
         <>
-          <p role="alert">Impossible de démarrer le bureau : {error}</p>
+          <p role="alert">{tr("Impossible de démarrer le bureau : ")}{error}</p>
           <Button onClick={() => {
             setError("")
             retry((n) => n + 1)
-          }}>Réessayer</Button>
+          }}>{tr("Réessayer")}</Button>
         </>
       ) : (
-        <output>Démarrage du bureau pour ouvrir le projet…</output>
+        <output>{tr("Démarrage du bureau pour ouvrir le projet…")}</output>
       )}
-      <Button onClick={onBack}>Retour aux projets</Button>
+      <Button onClick={onBack}>{tr("Retour aux projets")}</Button>
     </div>
   )
 }
@@ -377,6 +378,8 @@ export function Projects({
   threadBar?: ReactNode
   onThreadDock?: (el: HTMLDivElement | null) => void
 }) {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const nav = usePaneNav()
   const { pushSearch, active, pathname } = nav
   const visible = pathname === workspacePath("projects")
@@ -390,6 +393,9 @@ export function Projects({
   useEffect(() => {
     if (!visible || id) setAction(null)
   }, [visible, id])
+  const categories = tr.fr ? frenchCategories : { all: "All", shared: "Shared", general: "General", plugins: "Plugins" }
+  const collator = useMemo(() => new Intl.Collator(tr.locale, { numeric: true, sensitivity: "base" }), [tr.locale])
+  const date = new Intl.DateTimeFormat(tr.locale, { dateStyle: "medium" })
   const [query, setQuery] = useState("")
   const [category, setCategory] = useState<keyof typeof categories>("all")
   const [sort, setSort] = useState("recent")
@@ -405,7 +411,7 @@ export function Projects({
         canCreateShared?: boolean
       }>("/api/projects")
       if (request !== generation.current) return
-      if (!Array.isArray(body.projects)) throw new Error("Invalid project list")
+      if (!Array.isArray(body.projects)) throw new Error(liveText.current.tr("Invalid project list"))
       setProjects(body.projects)
       setCanCreateShared(Boolean(body.canCreateShared))
       setFailed(false)
@@ -414,7 +420,7 @@ export function Projects({
     } finally {
       if (request === generation.current) setLoading(false)
     }
-  }, [])
+  }, [liveText])
   useEffect(() => {
     if (!visible) return
     void load()
@@ -465,7 +471,7 @@ export function Projects({
         : (a.createdAt - b.createdAt) * (sort === "recent" ? -1 : 1),
     )
     return groupProjects(filtered)
-  }, [projects, sort, deferred])
+  }, [projects, sort, deferred, collator])
   const count =
     groups.shared.length + groups.general.length + groups.plugins.length
   function commit(project: ProjectInfo, change: Action) {
@@ -478,10 +484,10 @@ export function Projects({
     void load()
     if (change.kind === "remove")
       setNotice(
-        `« ${project.name} » retiré. Fichiers conservés dans ${project.path}.`,
+        tr("« {0} » retiré. Fichiers conservés dans {1}.", project.name, project.path),
       )
     else if (change.kind === "rename")
-      setNotice(`Projet renommé : ${project.name}.`)
+      setNotice(tr("Projet renommé : {0}.", project.name))
     else if (
       latest.current.pathname === workspacePath("projects") &&
       latest.current.search === nav.search
@@ -491,9 +497,9 @@ export function Projects({
   async function copy(project: ProjectInfo) {
     try {
       await navigator.clipboard.writeText(project.path)
-      setNotice(`Chemin de « ${project.name} » copié.`)
+      setNotice(tr("Chemin de « {0} » copié.", project.name))
     } catch {
-      setNotice(`Chemin à copier : ${project.path}`)
+      setNotice(tr("Chemin à copier : {0}", project.path))
     }
   }
   function backToProjects() {
@@ -518,11 +524,11 @@ export function Projects({
       </div>
     )
   return (
-    <div className="ob-scroll project-shelf" lang="fr">
+    <div className="ob-scroll project-shelf">
       {visible && projects && !loading && !failed && <SelectedDestination page="projects" />}
       <div className="project-inner">
         <header>
-          <h1>Projets</h1>
+          <h1>{tr("Projets")}</h1>
           {canCreateShared && (
             <button
               type="button"
@@ -532,11 +538,11 @@ export function Projects({
                 { pathname: configPath("team-projects") },
               )}
             >
-              Gérer les projets d’équipe
+              {tr("Gérer les projets d’équipe")}
             </button>
           )}
           <button type="button" onClick={() => setAction({ kind: "link" })}>
-            Lier un dossier
+            {tr("Lier un dossier")}
           </button>
           <button
             type="button"
@@ -544,12 +550,11 @@ export function Projects({
             data-ob-tour="projects.add"
             onClick={() => setAction({ kind: "create" })}
           >
-            <AddIcon /> Nouveau projet
+            <AddIcon />{tr(" Nouveau projet")}
           </button>
         </header>
         <p>
-          Ouvrez un dossier dans l’éditeur ou tapez <code>@projects/</code> dans
-          une conversation pour le joindre au contexte.
+          {tr("Ouvrez un dossier dans l’éditeur ou tapez ")}<code>@projects/</code>{tr(" dans une conversation pour le joindre au contexte.")}
         </p>
         {notice && (
           <Alert severity="info" onClose={() => setNotice("")}>
@@ -561,12 +566,12 @@ export function Projects({
             severity="error"
             action={
               <Button disabled={loading} onClick={load}>
-                Réessayer
+                {tr("Réessayer")}
               </Button>
             }
           >
-            Impossible de charger les projets.{" "}
-            {projects ? "Dernière liste connue." : ""}
+            {tr("Impossible de charger les projets.")}{" "}
+            {projects ? tr("Dernière liste connue.") : ""}
           </Alert>
         )}
         {id && projects && !failed && !loading && (
@@ -579,12 +584,12 @@ export function Projects({
               )
             }
           >
-            Ce projet ne figure plus dans la liste.
+            {tr("Ce projet ne figure plus dans la liste.")}
           </Alert>
         )}
         {!projects && !failed && (
           <>
-            <output className="ob-sr-status">Chargement des projets</output>
+            <output className="ob-sr-status">{tr("Chargement des projets")}</output>
             {[1, 2, 3].map((i) => (
               <div className="ob-skeleton project-placeholder" key={i} />
             ))}
@@ -593,8 +598,7 @@ export function Projects({
         {projects?.length === 0 && (
           <div className="project-empty">
             <FolderIcon width={40} height={40} />
-            <h2>Aucun projet</h2>Créez un espace de travail ou liez un dossier
-            existant du bureau Open-bot.
+            <h2>{tr("Aucun projet")}</h2>{tr("Créez un espace de travail ou liez un dossier existant du bureau Open-bot.")}
           </div>
         )}
         {!!projects?.length && (
@@ -603,9 +607,9 @@ export function Projects({
               <input
                 type="search"
                 autoComplete="off"
-                aria-label="Rechercher un projet"
+                aria-label={tr("Rechercher un projet")}
                 data-ob-tour="projects.search"
-                placeholder="Nom ou chemin du dossier…"
+                placeholder={tr("Nom ou chemin du dossier…")}
                 value={query}
                 onChange={(e) => setQuery(e.currentTarget.value)}
                 onKeyDown={(e) => {
@@ -616,18 +620,18 @@ export function Projects({
                 }}
               />
               <select
-                aria-label="Trier les projets"
+                aria-label={tr("Trier les projets")}
                 value={sort}
                 onChange={(e) => setSort(e.currentTarget.value)}
               >
-                <option value="recent">Plus récents</option>
-                <option value="old">Plus anciens</option>
-                <option value="name">Nom A–Z</option>
+                <option value="recent">{tr("Plus récents")}</option>
+                <option value="old">{tr("Plus anciens")}</option>
+                <option value="name">{tr("Nom A–Z")}</option>
               </select>
               <button
                 type="button"
                 disabled={loading}
-                aria-label="Actualiser les projets"
+                aria-label={tr("Actualiser les projets")}
                 onClick={load}
               >
                 <RefreshIcon />
@@ -650,7 +654,7 @@ export function Projects({
             </div>
             {!(category === "all" ? count : groups[category].length) && (
               <div className="project-empty">
-                Aucun résultat.{" "}
+                {tr("Aucun résultat.")}{" "}
                 <button
                   type="button"
                   onClick={() => {
@@ -658,7 +662,7 @@ export function Projects({
                     setCategory("all")
                   }}
                 >
-                  Effacer les filtres
+                  {tr("Effacer les filtres")}
                 </button>
               </div>
             )}
@@ -675,7 +679,7 @@ export function Projects({
                         <button
                           type="button"
                           className="project-open"
-                          aria-label={`Ouvrir ${p.name}`}
+                          aria-label={tr("Ouvrir {0}", p.name)}
                           onClick={() => open(p.id)}
                         >
                           <span aria-hidden="true">
@@ -690,25 +694,25 @@ export function Projects({
                           {p.shared
                             ? [
                                 p.archived
-                                  ? "Archivé · lecture seule"
+                                  ? tr("Archivé · lecture seule")
                                   : p.readOnly
-                                    ? "Lecture seule"
+                                    ? tr("Lecture seule")
                                     : p.role === "admin"
-                                      ? "Admin"
-                                      : "Éditeur",
+                                      ? tr("Admin")
+                                      : tr("Éditeur"),
                                 p.mountPending
-                                  ? "Montage en attente (tour actif)"
+                                  ? tr("Montage en attente (tour actif)")
                                   : null,
                               ]
                                 .filter(Boolean)
                                 .join(" · ")
-                            : `Créé le ${date.format(p.createdAt)}`}
+                            : tr("Créé le {0}", date.format(p.createdAt))}
                         </small>
                         <div className="project-actions">
                           <button
                             type="button"
-                            title="Copier le chemin"
-                            aria-label={`Copier le chemin de ${p.name}`}
+                            title={tr("Copier le chemin")}
+                            aria-label={tr("Copier le chemin de {0}", p.name)}
                             onClick={() => void copy(p)}
                           >
                             <ContentCopyIcon />
@@ -717,8 +721,8 @@ export function Projects({
                             <>
                               <button
                                 type="button"
-                                title="Renommer"
-                                aria-label={`Renommer ${p.name}`}
+                                title={tr("Renommer")}
+                                aria-label={tr("Renommer {0}", p.name)}
                                 onClick={() =>
                                   setAction({ kind: "rename", project: p })
                                 }
@@ -727,12 +731,12 @@ export function Projects({
                               </button>
                               <button
                                 type="button"
-                                aria-label={`Retirer ${p.name} de la liste`}
+                                aria-label={tr("Retirer {0} de la liste", p.name)}
                                 onClick={() =>
                                   setAction({ kind: "remove", project: p })
                                 }
                               >
-                                Retirer
+                                {tr("Retirer")}
                               </button>
                             </>
                           )}

@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useState } from "react"
@@ -76,6 +77,7 @@ function DomainEntry({
   busy,
   run,
 }: OwnerControls & { domain: SiteDomain }) {
+  const { tr } = useDashboardText()
   const { host, status, checkedAt, expiresAt } = domain
   const url = `https://${host}`
   const verify = t("Verify domain", "Vérifier le domaine")
@@ -123,14 +125,14 @@ function DomainEntry({
         {checkedAt !== null && (
           <>
             {t("Last check", "Dernière vérification")} ·{" "}
-            {new Date(checkedAt).toLocaleString()}
+            {new Date(checkedAt).toLocaleString(tr.locale)}
             <br />
           </>
         )}
         {expiresAt !== null && (
           <>
             {t("Certificate expiry", "Expiration du certificat")} ·{" "}
-            {new Date(expiresAt).toLocaleString()}
+            {new Date(expiresAt).toLocaleString(tr.locale)}
           </>
         )}
       </Typography>
@@ -265,6 +267,7 @@ function AddEntry({
 }
 
 export function SiteSharing(props: OwnerControls) {
+  const { tr } = useDashboardText()
   const { site, busy, t, run } = props
   const { domains, viewers, audit } = site
   const remove = t("Remove access", "Retirer l’accès")
@@ -364,7 +367,7 @@ export function SiteSharing(props: OwnerControls) {
           <ul style={{ maxHeight: 200, overflowY: "auto" }}>
             {audit.map(({ at, event, detail }, ordinal) => (
               <li key={JSON.stringify([at, event, detail, ordinal])}>
-                {new Date(at).toLocaleString()} · {eventLabel(event, t)}{" "}
+                {new Date(at).toLocaleString(tr.locale)} · {eventLabel(event, t)}{" "}
                 {detail}
               </li>
             ))}

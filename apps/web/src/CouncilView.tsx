@@ -691,7 +691,7 @@ const CouncilBubble = memo(function CouncilBubble({
       className="ob-bubble-time"
       dateTime={new Date(message.sentAt).toISOString()}
     >
-      {formatWhen(message.sentAt)}
+      {formatWhen(message.sentAt, lang === "fr" ? "fr-CA" : "en-CA")}
     </time>
   ) : null
   return (

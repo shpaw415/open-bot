@@ -1,3 +1,4 @@
+import { sourceText } from "./translate"
 /**
  * Session-scoped notification center behind the header bell.
  *
@@ -208,20 +209,21 @@ export type SecurityNoticeProps = {
 export function noticeFromSecurityEvent(
   props: SecurityNoticeProps | undefined,
   id: string,
+  tr = sourceText,
 ): NoticeInput {
   const severity =
     typeof props?.severity === "string" ? props.severity : "finding"
   const title =
     typeof props?.title === "string" && props.title.trim()
       ? props.title.trim().slice(0, 160)
-      : "suspicious activity detected"
+      : tr("suspicious activity detected")
   const stopped = props?.action === "stopped"
   const findingId = String(props?.findingId ?? "x")
   return {
     id,
     kind: "security",
     channel: "security",
-    title: `Watchdog (${severity})${stopped ? " — turn stopped" : ""}`,
+    title: tr.base === "fr" ? `Surveillance (${severity})${stopped ? " — tour arrêté" : ""}` : `Watchdog (${severity})${stopped ? " — turn stopped" : ""}`,
     body: title,
     dedupeKey: `security:${findingId}`,
     href: "/config/security",
@@ -297,11 +299,12 @@ export type HardwareNoticeProps = {
 export function noticeFromHardwareEvent(
   props: HardwareNoticeProps | undefined,
   id: string,
+  tr = sourceText,
 ): NoticeInput {
   const heading =
     typeof props?.title === "string" && props.title.trim()
       ? props.title.trim().slice(0, 120)
-      : "hardware notice"
+      : tr("hardware notice")
   const detail =
     typeof props?.body === "string" && props.body.trim()
       ? props.body.trim().slice(0, 500)
@@ -333,11 +336,12 @@ export type PermissionNoticeProps = {
 export function noticeFromPermissionEvent(
   props: PermissionNoticeProps | undefined,
   id: string,
+  tr = sourceText,
 ): NoticeInput {
   const heading =
     typeof props?.title === "string" && props.title.trim()
       ? props.title.trim().slice(0, 120)
-      : "permission request"
+      : tr("permission request")
   const detail =
     typeof props?.body === "string" && props.body.trim()
       ? props.body.trim().slice(0, 500)
@@ -373,11 +377,12 @@ export type QuestionNoticeProps = {
 export function noticeFromQuestionEvent(
   props: QuestionNoticeProps | undefined,
   id: string,
+  tr = sourceText,
 ): NoticeInput {
   const heading =
     typeof props?.title === "string" && props.title.trim()
       ? props.title.trim().slice(0, 120)
-      : "une demande"
+      : tr("une demande")
   const own =
     typeof props?.threadId === "string" && props.threadId
       ? props.threadId
@@ -391,8 +396,8 @@ export function noticeFromQuestionEvent(
     id,
     kind: "question",
     channel: "reminder",
-    title: `L’agent attend toujours votre réponse : ${heading}`,
-    body: "Répondez à la demande pour reprendre le travail — dans la conversation, ou sous la cloche (À traiter).",
+    title: tr.fr ? `L’agent attend toujours votre réponse : ${heading}` : `The agent is still waiting for your response: ${heading}`,
+    body: tr("Répondez à la demande pour reprendre le travail — dans la conversation, ou sous la cloche (À traiter)."),
     sessionId,
     ...(qid ? { dedupeKey: `question-reminder:${qid}` } : {}),
   }
@@ -401,11 +406,12 @@ export function noticeFromQuestionEvent(
 export function noticeFromNewQuestionEvent(
   props: QuestionNoticeProps | undefined,
   id: string,
+  tr = sourceText,
 ): NoticeInput {
   const heading =
     typeof props?.title === "string" && props.title.trim()
       ? props.title.trim().slice(0, 120)
-      : "une demande"
+      : tr("une demande")
   const own =
     typeof props?.threadId === "string" && props.threadId
       ? props.threadId
@@ -419,8 +425,8 @@ export function noticeFromNewQuestionEvent(
     id: `question:${qid}`,
     kind: "question",
     channel: "question",
-    title: `Votre réponse est nécessaire : ${heading}`,
-    body: "L’agent attend votre réponse pour continuer.",
+    title: tr.fr ? `Votre réponse est nécessaire : ${heading}` : `Your response is required: ${heading}`,
+    body: tr("L’agent attend votre réponse pour continuer."),
     sessionId,
     dedupeKey: `question:${qid}`,
   }
@@ -437,15 +443,16 @@ export type CronNoticeEventProps = {
 export function noticeFromCronEvent(
   props: CronNoticeEventProps | undefined,
   id: string,
+  tr = sourceText,
 ): NoticeInput {
   const jobName =
     typeof props?.jobName === "string" && props.jobName.trim()
       ? props.jobName.trim().slice(0, 100)
-      : "Automatisation"
+      : tr("Automatisation")
   const rawSummary =
     typeof props?.summary === "string" && props.summary.trim()
       ? props.summary.replace(/\s+/g, " ").trim()
-      : "Nouveau résultat disponible."
+      : tr("Nouveau résultat disponible.")
   const body =
     rawSummary.length <= 180
       ? rawSummary
@@ -487,6 +494,7 @@ export function noticeFromSubscriptionEvent(
   props: SubscriptionNoticeProps | undefined,
   id: string,
   now = Date.now(),
+  tr = sourceText,
 ): NoticeInput {
   const provider =
     typeof props?.provider === "string" && props.provider.trim()
@@ -498,8 +506,8 @@ export function noticeFromSubscriptionEvent(
       : provider
   const scope = props?.scope === "team" ? "team" : "personal"
   const win = props?.window === "weekly" ? "weekly" : "five_hour"
-  const winShort = win === "weekly" ? "7 j" : "5 h"
-  const winLabel = win === "weekly" ? "hebdomadaire (7 j)" : "de 5 heures"
+  const winShort = win === "weekly" ? (tr.fr ? "7 j" : "7 d") : "5 h"
+  const winLabel = win === "weekly" ? tr("hebdomadaire (7 j)") : tr("de 5 heures")
   const remaining =
     typeof props?.remainingPercent === "number" &&
     Number.isFinite(props.remainingPercent)
@@ -515,11 +523,13 @@ export function noticeFromSubscriptionEvent(
     remaining === null
       ? null
       : remaining > 0 && remaining < 5 && Math.abs(remaining % 1) >= 0.05
-        ? `${remaining.toFixed(1).replace(".", ",")} %`
+        ? `${remaining.toFixed(1).replace(".", tr.fr ? "," : ".")} %`
         : `${Math.round(remaining)} %`
-  const scopePrefix = scope === "team" ? "Abonnement d’équipe · " : ""
+  const scopePrefix = scope === "team" ? tr("Abonnement d’équipe · ") : ""
   const exhausted = remaining !== null && remaining <= 0
-  const title = exhausted
+  const title = !tr.fr
+    ? exhausted ? `Limit reached · ${label} (${winShort})` : `Subscription alert · ${label} (${winShort}) — ${remLabel ? remLabel + " remaining" : "near limit"}`
+    : exhausted
     ? `Limite atteinte · ${label} (${winShort})`
     : remLabel
       ? `Alerte abonnement · ${label} (${winShort}) — ${remLabel} restant`
@@ -528,7 +538,7 @@ export function noticeFromSubscriptionEvent(
   if (resetsAt) {
     const resetDate = new Date(resetsAt)
     const sameDay = resetDate.toDateString() === new Date(now).toDateString()
-    resetText = sameDay
+    resetText = !tr.fr ? ` Resets ${resetDate.toLocaleString(tr.locale, { dateStyle: "medium", timeStyle: "short" })}.` : sameDay
       ? ` Réinitialisation prévue à ${resetDate.toLocaleTimeString("fr-CA", {
           hour: "2-digit",
           minute: "2-digit",
@@ -540,7 +550,11 @@ export function noticeFromSubscriptionEvent(
           minute: "2-digit",
         })}.`
   }
-  const body = exhausted
+  const body = !tr.fr
+    ? exhausted
+      ? `${scopePrefix}You’ve reached the ${winLabel} limit for ${label}.${resetText} Switch models or wait for the reset.`
+      : `${scopePrefix}You’re near the ${winLabel} limit for ${label}${remLabel ? " — " + remLabel + " remaining" : ""}.${resetText}`
+    : exhausted
     ? `${scopePrefix}Votre limite ${winLabel} pour ${label} est épuisée.${resetText} Changez de modèle ou attendez la réinitialisation.`
     : remLabel
       ? `${scopePrefix}Il reste ${remLabel} sur votre limite ${winLabel} pour ${label}.${resetText}`

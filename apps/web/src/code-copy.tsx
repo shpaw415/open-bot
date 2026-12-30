@@ -1,7 +1,7 @@
+import { useDashboardText } from "./dashboard-language"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { useAppearance } from "./appearance-context"
 import { CheckIcon, ContentCopyIcon } from "./icons"
-import { CODE_COPY } from "./texts"
 
 type HastNode = {
   type?: string
@@ -24,6 +24,7 @@ export function nodeText(node: unknown): string {
 }
 
 export function CodeCopyButton({ text }: { text: string }) {
+  const { CODE_COPY } = useDashboardText()
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(

@@ -1,3 +1,4 @@
+import { useDashboardText } from './dashboard-language'
 import { coordinatedCapture } from "./dashboard-microphone"
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import Markdown from 'react-markdown'
@@ -19,6 +20,7 @@ import {tourText} from './tour-text'
 type Props={tour:Tour;steps:Step[];step?:string;origin?:string;tabs?:PluginTab[];uiFr?:boolean;mode:Progress['mode'];fr:boolean;highlight?:boolean;pluginControls?:Record<string,PluginControlMeta>;go:(s:string)=>void;end:(done:boolean)=>void;browse:()=>void;save:(t:Tour,p:Progress)=>void}
 type CompanionProps={controls?:{current:TourControls|null};live?:boolean;companion?:boolean}
 export function Player({tour,steps,step,origin,tabs,uiFr,mode,fr,highlight,pluginControls,go,end,browse,save,guide='Laya',assistant,controls,live,companion}:Props & CompanionProps & {guide?:string;assistant?:GuideChoice}){
+  const dashboard=useDashboardText()
   const showcase=tour.id==='openbot.floating-voice'&&!highlight
   const scene=useRef<HTMLDivElement>(null)
   const t=(en:string,f:string)=>fr?f:en
@@ -65,7 +67,7 @@ export function Player({tour,steps,step,origin,tabs,uiFr,mode,fr,highlight,plugi
   const reviewing=builtin?practiced.size>0&&current.id!=='result':current.page==='/automations?job=new'&&practiced.has(automationGroup(steps,index))
   const control=!appOwner&&current.target?dashboardMap.get(current.target):undefined
   const wideNow=size[0]>=TOUR_WIDE_BREAKPOINT
-  const currentLocation=resolveTourLocation(current.page,fr,{tabs,appOwner,mobile:!wideNow,uiFr})
+  const currentLocation=resolveTourLocation(current.page,fr,{tabs,appOwner,mobile:!wideNow,uiFr,dashboard})
   const exploring=mode==='explore'&&!highlight&&!showcase
   const showNavOrientation=!showcase&&!highlight&&!exploring
   const pageSwitched=!showcase&&!highlight&&!(exploring&&following.current)&&currentLocation.pageKey!==previousPageKey
@@ -624,7 +626,7 @@ export function Player({tour,steps,step,origin,tabs,uiFr,mode,fr,highlight,plugi
       {!more&&asking&&<Questions fr={fr} step={s.id} tour={tour} live={live}/>}
       {more&&<nav className="tour-options" aria-label={local(tour.title,fr)}><h3>{local(tour.title,fr)}</h3><button onClick={()=>move(0,'restart')}>{t('Start over','Recommencer')}</button>{steps.map((a,i)=>{
         const stepOwner=tour.plugin??(crossPlugin?/^\/([a-z0-9-]+):/.exec(a.page)?.[1]:undefined)
-        const stepTrail=multiPage?formatTrail(resolveTourLocation(a.page,fr,{tabs,appOwner:stepOwner,mobile:!wide,uiFr}).trail):''
+        const stepTrail=multiPage?formatTrail(resolveTourLocation(a.page,fr,{tabs,appOwner:stepOwner,mobile:!wide,uiFr,dashboard}).trail):''
         return <button key={a.id} autoFocus={index===i} aria-current={index===i?'step':undefined} onClick={()=>move(i)}><span>{i+1}. {local(a.title,fr)}</span>{stepTrail&&<small className="tour-option-page">{stepTrail}</small>}</button>
       })}</nav>}
       </div>

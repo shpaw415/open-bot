@@ -3,6 +3,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { type Data, delivery, diff, mergeReceipts } from "./pack-ui"
+import { DashboardTextProvider } from "./dashboard-language"
 import { TeamPacks } from "./TeamPacks"
 import { PERSONAL_TEAM, resetTeamModeCache } from "./team"
 
@@ -287,6 +288,13 @@ function editor(admin: boolean, net: { failReleases?: boolean } = {}) {
     confirms,
     flush,
     click,
+    overview: async (base: string) => {
+      await act(async () => root.render(
+        <DashboardTextProvider base={base}>
+          <TeamPacks />
+        </DashboardTextProvider>,
+      ))
+    },
     start: async () => {
       resetTeamModeCache()
       await act(async () => root.render(<TeamPacks />))
@@ -305,6 +313,30 @@ function editor(admin: boolean, net: { failReleases?: boolean } = {}) {
     },
   }
 }
+
+test("English admin tabs retain stable Team Pack panel IDs across language changes", async () => {
+  const fx = editor(true)
+  try {
+    resetTeamModeCache()
+    await fx.overview("en")
+    for (const [tab, panel] of [
+      ["Team", "Pack builders"],
+      ["Sync", "Synchronize everyone"],
+      ["Activity", "No activity"],
+    ] as const) {
+      const button = [...fx.host.querySelectorAll<HTMLButtonElement>(".tp-tabs button")]
+        .find((b) => b.textContent?.trim() === tab)
+      expect(button).toBeDefined()
+      await act(async () => button!.click())
+      expect(fx.host.textContent).toContain(panel)
+    }
+    await fx.overview("fr")
+    expect(fx.host.textContent).toContain("Aucune activité")
+    expect(fx.posts).toHaveLength(0)
+  } finally {
+    await fx.end()
+  }
+})
 
 test("an administrator sees the releases of a pack plugin and moves it for everyone", async () => {
   const fx = editor(true)

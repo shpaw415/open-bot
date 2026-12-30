@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import { type ReactNode, useEffect, useState } from "react"
@@ -23,6 +24,7 @@ export function ProviderEditor<T>({
   title: string
   children: (editor: Editor<T>) => ReactNode
 }) {
+  const { tr } = useDashboardText()
   const [record, setRecord] = useState<{
     initial: T
     shared: boolean
@@ -47,11 +49,11 @@ export function ProviderEditor<T>({
     void Promise.all([api<T>(path), api<{ team?: TeamInfo }>("/api/keys")])
       .then(([initial, { team }]) => {
         if (team?.mode !== "personal" && team?.mode !== "team")
-          throw new Error("Could not verify whether team settings apply.")
+          throw new Error(tr("Could not verify whether team settings apply."))
         if (live) setRecord({ initial, shared: team.mode === "team", path })
       })
       .catch((e: unknown) => {
-        if (live) setError(e instanceof Error ? e.message : "Load failed")
+        if (live) setError(e instanceof Error ? e.message : tr("Load failed"))
       })
     return () => {
       live = false
@@ -77,16 +79,17 @@ export function ProviderEditor<T>({
         </div>
       ) : error ? (
         <Alert severity="error">
-          {title}: {error} <Button onClick={retry}>Retry</Button>
+          {title}: {error} <Button onClick={retry}>{tr("Retry")}</Button>
         </Alert>
       ) : (
-        <output>Loading {title}…</output>
+        <output>{tr("Loading ")}{title}…</output>
       )}
     </Stack>
   )
 }
 
 export function useProviderDraft(values: unknown) {
+  const { tr } = useDashboardText()
   const [initial] = useState(() => JSON.stringify(values))
   const dirty = initial !== JSON.stringify(values)
   useDirtyFlag(dirty)
@@ -100,10 +103,10 @@ export function useProviderDraft(values: unknown) {
     } catch (e) {
       setError(
         isTeamLockedError(e)
-          ? "Managed by your admin. Reload to see current team settings."
+          ? tr("Managed by your admin. Reload to see current team settings.")
           : e instanceof Error
             ? e.message
-            : "Request failed",
+            : tr("Request failed"),
       )
     } finally {
       setBusy(false)

@@ -1,3 +1,5 @@
+import { sourceText, type Translate } from "./translate"
+import { useDashboardText } from "./dashboard-language"
 import { isBlockedDashboardRoute } from "@open-bot/nav-dom/routes"
 import { flushSync } from "react-dom"
 import type { DashboardSearchEntry } from "./dashboard-placements"
@@ -73,7 +75,6 @@ import {
 } from "./search"
 import Stack from "./stack"
 import { Tip } from "./Tip"
-import { BRAND, NAV, noMatchText, SEARCH, STATES } from "./texts"
 import { formatAgo } from "./time"
 
 // Each open panel owns both requests. Fetch independently so a slow desktop
@@ -90,7 +91,7 @@ type SourceState =
   | { status: "loading" | "error" | "waking" | "unavailable" | "wake-error" }
   | ({ status: "ready" } & SearchSource)
 
-async function readSessions(signal: AbortSignal): Promise<SearchSource> {
+async function readSessions(signal: AbortSignal, tr = sourceText): Promise<SearchSource> {
   const rows = await api<SearchSession[]>(SESSION_PATH, {
     signal,
     cache: "no-store",
@@ -107,12 +108,12 @@ async function readSessions(signal: AbortSignal): Promise<SearchSource> {
             (typeof row.title === "string" &&
               !row.title.startsWith("cron-run:") &&
               !row.title.startsWith("worker:"))),
-      ),
+      ), tr
     ),
   }
 }
 
-async function readProjects(signal: AbortSignal): Promise<SearchSource> {
+async function readProjects(signal: AbortSignal, tr = sourceText): Promise<SearchSource> {
   const { projects, canCreateShared } = await api<{
     projects: SearchProject[]
     canCreateShared?: boolean
@@ -123,7 +124,7 @@ async function readProjects(signal: AbortSignal): Promise<SearchSource> {
       projects.filter(
         (row) =>
           typeof row?.id === "string" && row.id && typeof row.name === "string",
-      ),
+      ), tr
     ),
     canCreateShared: canCreateShared === true,
   }
@@ -133,9 +134,10 @@ const loading: SourceState = { status: "loading" }
 
 function useSearchSource(
   open: boolean,
-  read: (signal: AbortSignal) => Promise<SearchSource>,
+  read: (signal: AbortSignal, tr: Translate) => Promise<SearchSource>,
   close: () => void,
 ) {
+  const { tr } = useDashboardText()
   const [state, setState] = useState<SourceState>(loading)
   const active = useRef<AbortController | null>(null)
 
@@ -158,7 +160,7 @@ function useSearchSource(
           stop.signal,
           AbortSignal.timeout(15_000),
         ])
-        const data = await read(signal)
+        const data = await read(signal, tr)
         signal.throwIfAborted()
         setState({ status: "ready", ...data })
       } catch (error) {
@@ -179,7 +181,7 @@ function useSearchSource(
         setState({ status: asleep ? "unavailable" : "error" })
       }
     },
-    [read, close],
+    [tr, read, close],
   )
 
   useEffect(() => {
@@ -223,6 +225,7 @@ function NoticeRow({
   notice: NoticeItem
   onOpen: (notice: NoticeItem) => void
 }) {
+  const { tr } = useDashboardText()
   return (
     <button
       type="button"
@@ -235,14 +238,14 @@ function NoticeRow({
       <span className="ob-notice-main">
         <span className="ob-notice-title">
           {!notice.read ? (
-            <span className="ob-unread-dot" role="img" aria-label="Unread" />
+            <span className="ob-unread-dot" role="img" aria-label={tr("Unread")} />
           ) : null}
           <span className="ob-notice-title-text">{notice.title}</span>
         </span>
         {notice.body ? (
           <span className="ob-notice-body">{notice.body}</span>
         ) : null}
-        <span className="ob-notice-time">{formatAgo(notice.at)}</span>
+        <span className="ob-notice-time">{formatAgo(notice.at, Date.now(), tr.base === "fr")}</span>
         {notice.progress !== undefined && (
           <span>
             <progress
@@ -276,6 +279,7 @@ function NoticeBellButton({
   /** Config → Notifications: which kinds may alert, per type and per conversation. */
   onSettings?: () => void
 }) {
+  const { tr } = useDashboardText()
   const items = useNoticesSnapshot()
   const unread = useUnreadNoticeCount()
   const questions = useQuestions()
@@ -323,9 +327,9 @@ function NoticeBellButton({
           pluginInbox.length || hasViews
             ? `Notifications, ${total}`
             : questions.pending.length
-              ? `Notifications, ${questions.pending.length} en attente de réponse`
+              ? tr("Notifications, {0} en attente de réponse", questions.pending.length)
               : unread > 0
-                ? `Notifications, ${unread} non lues`
+                ? tr("Notifications, {0} non lues", unread)
                 : "Notifications"
         }
         aria-haspopup="dialog"
@@ -392,11 +396,11 @@ function NoticeBellButton({
                 disabled={unread === 0}
                 onClick={markAllNoticesRead}
               >
-                Tout marquer comme lu
+                {tr("Tout marquer comme lu")}
               </Button>
               <IconButton
                 size="small"
-                aria-label="Fermer les notifications"
+                aria-label={tr("Fermer les notifications")}
                 onClick={close}
               >
                 <CloseIcon width={16} height={16} />
@@ -435,12 +439,12 @@ function NoticeBellButton({
               ))}
               {questions.pending.length > 0 && (
                 <Button onClick={() => openRequests("pending")}>
-                  {questionListLabel(questions.pending, "À traiter")}{" "}
+                  {questionListLabel(questions.pending, tr("À traiter"), tr)}{" "}
                   ({questions.pending.length})
                 </Button>
               )}
               <Button onClick={() => openRequests("history")}>
-                Demandes des agents
+                {tr("Demandes des agents")}
               </Button>
               {items.length === 0 &&
               !questions.pending.length &&
@@ -450,8 +454,7 @@ function NoticeBellButton({
                   color="textSecondary"
                   sx={{ p: 2, textAlign: "center" }}
                 >
-                  Rien pour l’instant — les réponses et alertes d’extensions
-                  arrivent ici.
+                  {tr("Rien pour l’instant — les réponses et alertes d’extensions arrivent ici.")}
                 </Typography>
               ) : (
                 items.map((notice) => (
@@ -476,7 +479,7 @@ function NoticeBellButton({
                   }}
                   sx={{ justifyContent: "flex-start", textTransform: "none" }}
                 >
-                  Réglages des notifications…
+                  {tr("Réglages des notifications…")}
                 </Button>
               ) : null}
               <NativeNoticeToggle fr={fr} />
@@ -486,8 +489,7 @@ function NoticeBellButton({
                 color="textSecondary"
                 sx={{ px: 1 }}
               >
-                L’historique couvre cette session seulement et s’efface à la
-                déconnexion.
+                {tr("L’historique couvre cette session seulement et s’efface à la déconnexion.")}
               </Typography>
             </Stack>
           </Paper>
@@ -518,6 +520,7 @@ function ProfileButton({
   go: (path: string) => void
   onLogout: () => void
 }) {
+  const { NAV, tr } = useDashboardText()
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const closeProfile = useCallback(() => {
@@ -528,11 +531,11 @@ function ProfileButton({
   const initials = useMemo(() => initialsOf(me.email), [me.email])
   return (
     <>
-      <Tip title="Compte">
+      <Tip title={tr("Compte")}>
         <IconButton
           ref={buttonRef}
           size="medium"
-          aria-label={`Compte — ${me.email}`}
+          aria-label={tr("Compte — {0}", me.email)}
           data-ob-tour="account"
           aria-haspopup="menu"
           aria-expanded={open}
@@ -616,7 +619,7 @@ function ProfileButton({
           }}
           sx={{ width: "100%", justifyContent: "flex-start" }}
         >
-          Se déconnecter
+          {tr("Se déconnecter")}
         </Button>
       </Menu>
     </>
@@ -661,6 +664,7 @@ function SearchResults({
   listboxId: string
   fr: boolean
 }) {
+  const { SEARCH, STATES, noMatchText, tr } = useDashboardText()
   let flatIndex = -1
   const loading =
     data.sessionsStatus === "loading" || data.projectsStatus === "loading"
@@ -669,7 +673,7 @@ function SearchResults({
       className="ob-search-results"
       role="listbox"
       id={listboxId}
-      aria-label="Résultats de recherche"
+      aria-label={tr("Résultats de recherche")}
     >
       {loading ? (
         <Typography
@@ -754,7 +758,7 @@ function SearchResults({
       ) : null}
       {data.sessionsStatus === "waking" ? (
         <Typography variant="caption" role="status" sx={{ p: 1.5 }}>
-          Démarrage de l’environnement…
+          {tr("Démarrage de l’environnement…")}
         </Typography>
       ) : null}
       {data.sessionsStatus === "unavailable" || data.sessionsStatus === "wake-error" ? (
@@ -769,7 +773,7 @@ function SearchResults({
         >
           <Typography variant="caption" color="textSecondary">
             {data.sessionsStatus === "wake-error" ? (
-              <span role="alert">Impossible de démarrer l’environnement.</span>
+              <span role="alert">{tr("Impossible de démarrer l’environnement.")}</span>
             ) : (
               SEARCH.conversationsAsleep
             )}
@@ -832,6 +836,7 @@ function SearchControl({
   mobile: boolean
   allowSearchModal?: boolean
 }) {
+  const { SEARCH, tr } = useDashboardText()
   const embeds = usePluginEmbedsOptional()
   const [query, setQuery] = useState("")
   const [open, setOpen] = useState(false)
@@ -875,21 +880,21 @@ function SearchControl({
   const canCreateShared =
     projects.state.status === "ready" && projects.state.canCreateShared
   const nav = useMemo(
-    () => searchNavEntries(me.role, canCreateShared),
-    [me.role, canCreateShared],
+    () => searchNavEntries(me.role, canCreateShared, tr),
+    [tr, me.role, canCreateShared],
   )
   const trimmed = useDeferredValue(query).trim()
   const groups = useMemo(() => {
     if (!open) return []
-    if (!trimmed) return initialSearchResults(nav)
+    if (!trimmed) return initialSearchResults(nav, tr)
     return runSearch(trimmed, [
       ...nav,
       ...(commands ?? []),
       ...searchAppEntries(appTabs),
       ...(sessions.state.status === "ready" ? sessions.state.entries : []),
       ...(projects.state.status === "ready" ? projects.state.entries : []),
-    ])
-  }, [open, trimmed, nav, commands, appTabs, sessions.state, projects.state])
+    ], undefined, tr)
+  }, [tr, open, trimmed, nav, commands, appTabs, sessions.state, projects.state])
   const flat = useMemo(() => flattenSearchGroups(groups), [groups])
 
   // A newly arrived group can shift the highlighted result. Never select a
@@ -1037,11 +1042,11 @@ function SearchControl({
   if (mobile) {
     return (
       <>
-        <Tip title="Recherche">
+        <Tip title={tr.label("search.title")}>
           <IconButton
             ref={triggerRef}
             size="medium"
-            aria-label="Recherche"
+            aria-label={tr.label("search.title")}
             aria-haspopup="dialog"
             aria-expanded={open}
             onClick={() => setOpen(true)}
@@ -1055,7 +1060,7 @@ function SearchControl({
             tabIndex={-1}
             role="dialog"
             aria-modal="true"
-            aria-label="Recherche"
+            aria-label={tr.label("search.title")}
             className="ob-search-sheet"
           >
             <Stack
@@ -1067,7 +1072,7 @@ function SearchControl({
               {searchInput}
               <IconButton
                 size="small"
-                aria-label="Fermer la recherche"
+                aria-label={tr("Fermer la recherche")}
                 onClick={close}
               >
                 <CloseIcon width={18} height={18} />
@@ -1145,6 +1150,7 @@ export function AppHeader({
   allowDock,
   allowSearchModal,
 }: AppHeaderProps) {
+  const { BRAND, tr } = useDashboardText()
   const embeds = usePluginEmbedsOptional()
   const fr = me.language !== "en"
   const [localNotice, setLocalNotice] = useState<NoticeItem | null>(null)
@@ -1172,7 +1178,7 @@ export function AppHeader({
   )
 
   const themeLabel =
-    themeMode === "dark" ? "Passer en mode clair" : "Passer en mode sombre"
+    themeMode === "dark" ? tr("Passer en mode clair") : tr("Passer en mode sombre")
 
   return (
     <>
@@ -1182,7 +1188,7 @@ export function AppHeader({
             <IconButton
               size="medium"
               data-ob-nav-trigger="true"
-              aria-label="Ouvrir la navigation"
+              aria-label={tr.label("nav.open")}
               aria-haspopup="dialog"
               onClick={onToggleNav}
             >
@@ -1191,7 +1197,7 @@ export function AppHeader({
           ) : (
             <Tip
               title={
-                navCollapsed ? "Déplier la navigation" : "Replier la navigation"
+                navCollapsed ? tr.label("nav.expand") : tr.label("nav.collapse")
               }
               placement="bottom"
             >
@@ -1199,8 +1205,8 @@ export function AppHeader({
                 size="medium"
                 aria-label={
                   navCollapsed
-                    ? "Déplier la navigation"
-                    : "Replier la navigation"
+                    ? tr.label("nav.expand")
+                    : tr.label("nav.collapse")
                 }
                 aria-expanded={!navCollapsed}
                 onClick={onToggleNav}
@@ -1233,15 +1239,15 @@ export function AppHeader({
             <Tip
               title={
                 splitOpen
-                  ? "Quitter l'écran partagé"
-                  : "Écran partagé — deux pages côte à côte"
+                  ? tr("Quitter l'écran partagé")
+                  : tr("Écran partagé — deux pages côte à côte")
               }
               placement="bottom"
             >
               <IconButton
                 size="medium"
                 aria-label={
-                  splitOpen ? "Quitter l'écran partagé" : "Écran partagé"
+                  splitOpen ? tr("Quitter l'écran partagé") : tr("Écran partagé")
                 }
                 aria-pressed={Boolean(splitOpen)}
                 data-ob-tour="split"

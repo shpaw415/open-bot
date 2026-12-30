@@ -72,17 +72,31 @@ export type SandboxThreadInfo = {
   lastActiveAt: number
 }
 
-export const SANDBOX_TOOL_LABELS: { key: keyof SandboxToolsState; label: string; hint: string }[] = [
-  { key: "bash", label: "Terminal (bash)", hint: "Commandes shell dans le conteneur jetable." },
-  { key: "read", label: "Lecture de fichiers", hint: "Lire dans /workspace et les compétences autorisées." },
-  { key: "write", label: "Écriture de fichiers", hint: "Créer des fichiers dans /workspace." },
-  { key: "edit", label: "Modification de fichiers", hint: "Modifier des fichiers dans /workspace." },
-  { key: "glob", label: "Recherche de fichiers", hint: "Lister les fichiers par motif." },
-  { key: "grep", label: "Recherche de texte", hint: "Chercher du texte dans /workspace." },
-  { key: "list", label: "Listage", hint: "Lister un dossier." },
-  { key: "webfetch", label: "Récupération web", hint: "Lire une URL (réseau requis)." },
-  { key: "task", label: "Sous-agents", hint: "Désactivé : non pris en charge dans un bac à sable." },
-]
+export function sandboxTools(fr: boolean): { key: keyof SandboxToolsState; label: string; hint: string }[] {
+  if (!fr) return [
+    { key: "bash", label: "Terminal (bash)", hint: "Run shell commands inside the disposable container." },
+    { key: "read", label: "Read files", hint: "Read files in /workspace and allowed skills." },
+    { key: "write", label: "Write files", hint: "Create files in /workspace." },
+    { key: "edit", label: "Edit files", hint: "Edit files in /workspace." },
+    { key: "glob", label: "Find files", hint: "List files matching a pattern." },
+    { key: "grep", label: "Search text", hint: "Search text in /workspace." },
+    { key: "list", label: "List files", hint: "List a folder." },
+    { key: "webfetch", label: "Fetch web pages", hint: "Read a URL (requires network access)." },
+    { key: "task", label: "Subagents", hint: "Disabled in sandboxes." },
+  ]
+  return [
+    { key: "bash", label: "Terminal (bash)", hint: "Commandes shell dans le conteneur jetable." },
+    { key: "read", label: "Lecture de fichiers", hint: "Lire dans /workspace et les compétences autorisées." },
+    { key: "write", label: "Écriture de fichiers", hint: "Créer des fichiers dans /workspace." },
+    { key: "edit", label: "Modification de fichiers", hint: "Modifier des fichiers dans /workspace." },
+    { key: "glob", label: "Recherche de fichiers", hint: "Lister les fichiers par motif." },
+    { key: "grep", label: "Recherche de texte", hint: "Chercher du texte dans /workspace." },
+    { key: "list", label: "Listage", hint: "Lister un dossier." },
+    { key: "webfetch", label: "Récupération web", hint: "Lire une URL (réseau requis)." },
+    { key: "task", label: "Sous-agents", hint: "Désactivé : non pris en charge dans un bac à sable." },
+  ]
+}
+export const SANDBOX_TOOL_LABELS = sandboxTools(true)
 
 export function emptySandboxProfile(name = ""): SandboxProfile {
   return {
@@ -110,8 +124,14 @@ export function emptySandboxProfile(name = ""): SandboxProfile {
   }
 }
 
-/** One-line French summary of what a profile grants, for cards/pickers. */
-export function sandboxProfileSummary(profile: SandboxProfile): string {
+/** One-line summary of what a profile grants, for cards/pickers. */
+export function sandboxProfileSummary(profile: SandboxProfile, fr = true): string {
+  if (!fr) return [
+    profile.skills.length === 1 ? "1 skill" : `${profile.skills.length} skills`,
+    profile.mcp.length ? `${profile.mcp.length} MCP` : "no MCP",
+    profile.tools.bash ? "terminal" : "no terminal",
+    profile.network === "on" ? "internet" : "offline",
+  ].join(" · ")
   const parts: string[] = []
   parts.push(
     profile.skills.length
@@ -128,18 +148,20 @@ export function sandboxProfileSummary(profile: SandboxProfile): string {
 
 /** Short label for a profile's model ref ("Modèle de l'instance" for
  * chat/small, the ref itself when brokered). */
-export function sandboxModelLabel(model: string | undefined): string {
+export function sandboxModelLabel(model: string | undefined, fr = true): string {
   const ref = model?.trim() || "chat"
+  if (!fr) return ref === "chat" || ref === "small" ? `Instance model (${ref})` : `Vault key · ${ref}`
   if (ref === "chat") return "Modèle de l'instance (chat)"
   if (ref === "small") return "Modèle de l'instance (small)"
   return `Clé du coffre · ${ref}`
 }
 
 /** Remaining lifetime label ("expire dans 1 h 05"), or "expiré". */
-export function sandboxExpiryLabel(expiresAt: number, now: number): string {
+export function sandboxExpiryLabel(expiresAt: number, now: number, fr = true): string {
   const ms = expiresAt - now
-  if (ms <= 0) return "expiré"
+  if (ms <= 0) return fr ? "expiré" : "expired"
   const minutes = Math.max(1, Math.round(ms / 60_000))
+  if (!fr) return `expires in ${minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h " + String(minutes % 60).padStart(2, "0")}`
   if (minutes < 60) return `expire dans ${minutes} min`
   const hours = Math.floor(minutes / 60)
   const rest = minutes % 60

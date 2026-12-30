@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ensureDesktopReady } from "./api"
@@ -61,18 +62,19 @@ export function CatalogRecovery({
   retry: () => void
   subject: string
 }) {
+  const { tr } = useDashboardText()
   if (status === "ready") return null
   if (status === "loading" || status === "waking")
-    return <output>{status === "waking" ? "Démarrage de l’environnement…" : `Chargement ${subject}…`}</output>
+    return <output>{status === "waking" ? tr("Démarrage de l’environnement…") : tr("Chargement {0}…", subject)}</output>
   return (
     <div>
       <span role={status === "asleep" ? "status" : "alert"}>
-        {status === "asleep" ? "L’environnement est en veille."
-          : status === "wakeError" ? "Impossible de démarrer l’environnement."
-          : `Échec du chargement ${subject}.`}
+        {status === "asleep" ? tr("L’environnement est en veille.")
+          : status === "wakeError" ? tr("Impossible de démarrer l’environnement.")
+          : tr("Échec du chargement {0}.", subject)}
       </span>{" "}
       <Button type="button" size="small" variant="outlined" onClick={retry}>
-        {status === "asleep" ? "Démarrer l’environnement" : "Réessayer"}
+        {status === "asleep" ? tr("Démarrer l’environnement") : tr("Réessayer")}
       </Button>
     </div>
   )

@@ -7,6 +7,7 @@ if (!GlobalRegistrator.isRegistered)
 import { describe, expect, test } from "bun:test"
 import { act, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
+import { DashboardTextProvider } from "./dashboard-language"
 import { Personalities, type ScopeEntry, type ScopeGroup, ScopePicker } from "./Personalities"
 
 // The picker is controlled: the harness holds the selection the way the
@@ -211,6 +212,32 @@ describe("ScopePicker (advanced allowlist)", () => {
       // every group — Ungrouped included — carries a batch chip
       expect(groupAllChip(container, "Ungrouped")).toBeTruthy()
       expect(groupAllChip(container, "Built-in")).toBeTruthy()
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
+  })
+
+  test("a French ungrouped selection stays separate from a same-named folder and survives switching to English", async () => {
+    const render = (base: string) => (
+      <DashboardTextProvider base={base}>
+        <Harness entries={entries} dirs={[{ id: "d1", label: "Ungrouped" }]} />
+      </DashboardTextProvider>
+    )
+    const { container, root } = await mount(render("fr"))
+    try {
+      expect(container.textContent).toContain("De writer-tools · Writing")
+      expect(container.textContent).toContain("Intégré")
+      expect(container.textContent).toContain("loose-skill")
+      const ungrouped = groupAllChip(container, "Non groupé")
+      await click(ungrouped)
+      expect(container.textContent).toContain("1 / 64")
+      expect(ungrouped.getAttribute("aria-pressed")).toBe("true")
+      expect(groupAllChip(container, "Ungrouped").getAttribute("aria-pressed")).toBe("false")
+      await act(async () => root.render(render("en")))
+      expect(container.textContent).toContain("1 / 64")
+      expect(container.textContent).not.toContain("Non groupé")
+      expect(container.textContent?.match(/loose-skill/g)).toHaveLength(1)
     } finally {
       await act(async () => root.unmount())
       container.remove()

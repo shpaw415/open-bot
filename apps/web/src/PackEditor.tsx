@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import { type Ref, useEffect, useImperativeHandle, useState } from "react"
 import { api } from "./api"
 import { ArrowBackIcon } from "./icons"
@@ -9,7 +10,8 @@ import {
   download,
   Knowledge,
   members,
-  modes,
+  modes as frenchModes,
+  englishModes,
   movableTo,
   restricted as needsAdmin,
   type Pack,
@@ -41,6 +43,8 @@ export function PackEditor({
   exportPack: () => void
   backup?: Ref<() => void>
 }) {
+  const { tr } = useDashboardText()
+  const modes = tr.fr ? frenchModes : englishModes
   const [tab, select] = useState(initial),
     [draft, set] = useState<Draft>(),
     [access, update] = useState<Policy & { mode: Pack["mode"] }>(),
@@ -84,11 +88,11 @@ export function PackEditor({
     if (a) update({ ...a, ...patch })
   }
   const audience = p.reach
-    ? `${p.reach.direct} comptes ciblés · ${p.reach.active} attribués dont ${p.reach.inherited} hors ciblage direct`
-    : "Audience indisponible"
+    ? !tr.fr ? `${p.reach.direct} targeted accounts · ${p.reach.active} assigned, including ${p.reach.inherited} indirectly` : `${p.reach.direct} comptes ciblés · ${p.reach.active} attribués dont ${p.reach.inherited} hors ciblage direct`
+    : tr("Audience indisponible")
   const destination = trial
-    ? `Test · ${data.groups.find((g) => g.id === trial)?.name} (${p.reach?.trials[trial] ?? 0} destinataires effectifs sur ${p.reach?.eligibleTrials?.[trial] ?? 0} éligibles)`
-    : "Tous les destinataires"
+    ? tr("Test · {0} ({1} destinataires effectifs sur {2} éligibles)", data.groups.find((g) => g.id === trial)?.name, p.reach?.trials[trial] ?? 0, p.reach?.eligibleTrials?.[trial] ?? 0)
+    : tr("Tous les destinataires")
   const packDatabases = Array.isArray(d.resources.databases)
     ? (d.resources.databases as PackDbDraft[])
     : []
@@ -99,7 +103,7 @@ export function PackEditor({
       if (!value || typeof value !== "object" || Array.isArray(value))
         throw Error()
     } catch {
-      invalid = "Contenu : un objet JSON valide est requis."
+      invalid = tr("Contenu : un objet JSON valide est requis.")
     }
   if (
     !invalid &&
@@ -120,12 +124,12 @@ export function PackEditor({
     })
   )
     invalid =
-      "Contenu : vérifiez l’identifiant, le groupe et le schéma JSON de chaque base SQLite partagée."
+      tr("Contenu : vérifiez l’identifiant, le groupe et le schéma JSON de chaque base SQLite partagée.")
   if (!d.name.trim() || !Number.isSafeInteger(d.priority))
-    invalid = "Général : nom et priorité entière requis."
+    invalid = tr("Général : nom et priorité entière requis.")
   if (d.personas.some((x) => !x.name.trim() || !x.instruction.trim()))
     invalid =
-      "Contenu : complétez le nom et les instructions de chaque assistant."
+      tr("Contenu : complétez le nom et les instructions de chaque assistant.")
   if (
     d.plugins.some(
       (x) =>
@@ -133,7 +137,7 @@ export function PackEditor({
         Object.keys(x.settings ?? {}).some((k) => !k.trim()),
     )
   )
-    invalid = "Contenu : précisez le groupe et les clés des paramètres."
+    invalid = tr("Contenu : précisez le groupe et les clés des paramètres.")
   const content =
     json !== undefined && !invalid ? { ...d, resources: JSON.parse(json) } : d
   useImperativeHandle(
@@ -162,7 +166,7 @@ export function PackEditor({
     if (
       publish &&
       !confirm(
-        `Publier « ${d.name} » en v${next} ?\n${destination} · ${modes[p.mode]}\n${audience}\n${p.policy?.trial ? "Le test en cours sera remplacé.\n" : ""}${diff(baseline, content, data.packs)}`,
+        tr("Publier « {0} » en v{1} ?\n{2} · {3}\n{4}\n{5}{6}", d.name, next, destination, modes[p.mode], audience, p.policy?.trial ? (tr.fr ? "Le test en cours sera remplacé.\n" : "This replaces the current test.\n") : "", diff(baseline, content, data.packs, tr.fr)),
       )
     )
       return
@@ -186,7 +190,7 @@ export function PackEditor({
     const newer = compareVersions(version, x.version) > 0
     if (
       !confirm(
-        `${newer ? "Mettre à jour" : "Revenir à"} ${x.id} · v${x.version} → v${version} et publier « ${d.name} » en v${next} ?\n${destination} · ${modes[p.mode]}\n${audience}\n${p.policy?.trial ? "Le test en cours sera remplacé.\n" : ""}Chaque destinataire reçoit cette version : les bureaux en activité tout de suite, les autres au prochain réveil.`,
+        tr("{0} {1} · v{2} → v{3} et publier « {4} » en v{5} ?\n{6} · {7}\n{8}\n{9}Chaque destinataire reçoit cette version : les bureaux en activité tout de suite, les autres au prochain réveil.", newer ? tr("Mettre à jour") : tr.fr ? "Revenir à" : "Roll back to", x.id, x.version, version, d.name, next, destination, modes[p.mode], audience, p.policy?.trial ? (tr.fr ? "Le test en cours sera remplacé.\n" : "This replaces the current test.\n") : ""),
       )
     )
       return
@@ -205,7 +209,7 @@ export function PackEditor({
     if (
       !dirty &&
       confirm(
-        `${label} ?${a?.auto ? ` Publication immédiate pour tous les destinataires. ${audience}` : " Le brouillon enregistré sera mis à jour."}`,
+        `${label} ?${a?.auto ? tr(" Publication immédiate pour tous les destinataires. {0}", audience) : tr(" Le brouillon enregistré sera mis à jour.")}`,
       )
     )
       void run(op, { id: p.id, source: id })
@@ -215,16 +219,16 @@ export function PackEditor({
       <div className="tp-row">
         <button type="button" onClick={close}>
           <ArrowBackIcon />
-          Retour à la liste des packs
+          {tr("Retour à la liste des packs")}
         </button>
         <h2 tabIndex={-1} className="tp-grow">
-          {d.name || "Sans nom"}
+          {d.name || tr("Sans nom")}
         </h2>
-        {dirty && <span className="tp-warn">Non enregistré</span>}
+        {dirty && <span className="tp-warn">{tr("Non enregistré")}</span>}
         <button type="button" disabled={modified} onClick={exportPack}>
           {data.admin
-            ? "Exporter l’archive portable"
-            : "Exporter le brouillon sans instantanés"}
+            ? tr("Exporter l’archive portable")
+            : tr("Exporter le brouillon sans instantanés")}
         </button>
       </div>
       <Knowledge p={p} />
@@ -240,7 +244,7 @@ export function PackEditor({
       {tab === "Général" && (
         <div className="tp-card">
           <label>
-            Nom du pack
+            {tr("Nom du pack")}
             <input
               required
               maxLength={80}
@@ -250,7 +254,7 @@ export function PackEditor({
             />
           </label>
           <label>
-            Description
+            {tr("Description")}
             <textarea
               rows={3}
               maxLength={1000}
@@ -259,7 +263,7 @@ export function PackEditor({
             />
           </label>
           <label>
-            Priorité
+            {tr("Priorité")}
             <input
               type="number"
               value={Number.isNaN(d.priority) ? "" : d.priority}
@@ -268,11 +272,11 @@ export function PackEditor({
           </label>
           {(
             [
-              ["essential", "Pack essentiel"],
-              ["allowCopies", "Autoriser les copies"],
+              ["essential", tr("Pack essentiel")],
+              ["allowCopies", tr("Autoriser les copies")],
               [
                 "allowAdditions",
-                "Autoriser les compétences et serveurs MCP supplémentaires",
+                tr("Autoriser les compétences et serveurs MCP supplémentaires"),
               ],
             ] as const
           ).map(([k, title]) => (
@@ -290,7 +294,7 @@ export function PackEditor({
       {tab === "Contenu" && (
         <>
           <div className="tp-row">
-            <h3 className="tp-grow">Assistants · {d.personas.length}</h3>
+            <h3 className="tp-grow">{tr("Assistants · ")}{d.personas.length}</h3>
             <button
               type="button"
               onClick={() =>
@@ -313,7 +317,7 @@ export function PackEditor({
             return (
               <div className="tp-card" key={x.id}>
                 <label>
-                  Nom de l’assistant
+                  {tr("Nom de l’assistant")}
                   <input
                     value={x.name}
                     autoComplete="off"
@@ -335,7 +339,7 @@ export function PackEditor({
                     edit({ personas: d.personas.filter((y) => y !== x) })
                   }
                 >
-                  Retirer l’assistant
+                  {tr("Retirer l’assistant")}
                 </button>
               </div>
             )
@@ -377,7 +381,7 @@ export function PackEditor({
           ))}
           <div className="tp-row">
             <h3 className="tp-grow">
-              Bases SQLite partagées · {packDatabases.length}
+              {tr("Bases SQLite partagées · ")}{packDatabases.length}
             </h3>
             <button
               type="button"
@@ -409,7 +413,7 @@ export function PackEditor({
                 })
               }}
             >
-              + Base SQLite partagée
+              {tr("+ Base SQLite partagée")}
             </button>
           </div>
           {packDatabases.map((dbItem, idx) => {
@@ -430,7 +434,7 @@ export function PackEditor({
             return (
               <div className="tp-card" key={`${dbItem.id}-${idx}`}>
                 <label>
-                  Identifiant (a-z, 0-9, tirets)
+                  {tr("Identifiant (a-z, 0-9, tirets)")}
                   <input
                     value={dbItem.id}
                     autoComplete="off"
@@ -438,7 +442,7 @@ export function PackEditor({
                   />
                 </label>
                 <label>
-                  Nom
+                  {tr("Nom")}
                   <input
                     value={dbItem.name ?? ""}
                     autoComplete="off"
@@ -448,7 +452,7 @@ export function PackEditor({
                   />
                 </label>
                 <label>
-                  Portée de partage
+                  {tr("Portée de partage")}
                   <select
                     value={dbItem.scope ?? "pack"}
                     onChange={(e) =>
@@ -462,18 +466,18 @@ export function PackEditor({
                     }
                   >
                     <option value="pack">Pack</option>
-                    <option value="group">Groupe</option>
-                    <option value="organization">Organisation</option>
+                    <option value="group">{tr("Groupe")}</option>
+                    <option value="organization">{tr("Organisation")}</option>
                   </select>
                 </label>
                 {dbItem.scope === "group" && (
                   <label>
-                    Groupe
+                    {tr("Groupe")}
                     <select
                       value={dbItem.groupId ?? ""}
                       onChange={(e) => patchDb({ groupId: e.target.value })}
                     >
-                      <option value="">Choisir…</option>
+                      <option value="">{tr("Choisir…")}</option>
                       {data.groups.map((g) => (
                         <option key={g.id} value={g.id}>
                           {g.name}
@@ -483,8 +487,7 @@ export function PackEditor({
                   </label>
                 )}
                 <label>
-                  Plugins autorisés (vide = tous les plugins du pack, séparés
-                  par virgules)
+                  {tr("Plugins autorisés (vide = tous les plugins du pack, séparés par virgules)")}
                   <input
                     value={(dbItem.plugins ?? []).join(", ")}
                     autoComplete="off"
@@ -499,7 +502,7 @@ export function PackEditor({
                   />
                 </label>
                 <label>
-                  Schéma SQLite (JSON)
+                  {tr("Schéma SQLite (JSON)")}
                   <textarea
                     rows={6}
                     value={schemaText}
@@ -529,17 +532,17 @@ export function PackEditor({
                     setDatabases(packDatabases.filter((_, i) => i !== idx))
                   }}
                 >
-                  Retirer la base partagée
+                  {tr("Retirer la base partagée")}
                 </button>
               </div>
             )
           })}
           {data.sources && (
             <div className="tp-card">
-              <h3>Ajouter depuis mon bureau</h3>
+              <h3>{tr("Ajouter depuis mon bureau")}</h3>
               {dirty && (
                 <small>
-                  Enregistrez vos modifications avant de transférer un élément.
+                  {tr("Enregistrez vos modifications avant de transférer un élément.")}
                 </small>
               )}
               <div className="tp-row">
@@ -552,7 +555,7 @@ export function PackEditor({
                       source("transfer", x.id, `Transférer ${x.name}`)
                     }
                   >
-                    Transférer {x.name}
+                    {tr("Transférer ")}{x.name}
                   </button>
                 ))}
                 {data.sources.plugins.map((id) => (
@@ -564,24 +567,24 @@ export function PackEditor({
                       source("snapshot", id, `Ajouter ou remplacer ${id}`)
                     }
                   >
-                    Ajouter {id}
+                    {tr("Ajouter ")}{id}
                   </button>
                 ))}
               </div>
             </div>
           )}
           <Picker
-            title="Dépendances"
+            title={tr("Dépendances")}
             items={data.packs.filter((x) => x.id !== p.id)}
             value={d.dependencies}
             change={(dependencies) => edit({ dependencies })}
           />
           <div className="tp-card">
-            <h3>Ressources · sans secrets</h3>
+            <h3>{tr("Ressources · sans secrets")}</h3>
             {json === undefined ? (
               <>
                 <label>
-                  Instructions communes (AGENTS.md)
+                  {tr("Instructions communes (AGENTS.md)")}
                   <textarea
                     value={String(d.resources.agentsMd ?? "")}
                     onChange={(e) =>
@@ -604,9 +607,9 @@ export function PackEditor({
                       <label key={key}>
                         {
                           [
-                            "Modèle (fournisseur/modèle)",
-                            "Voix",
-                            "Langue vocale",
+                            tr("Modèle (fournisseur/modèle)"),
+                            tr("Voix"),
+                            tr("Langue vocale"),
                           ][i]
                         }
                         <input
@@ -636,13 +639,13 @@ export function PackEditor({
                   type="button"
                   onClick={() => raw(JSON.stringify(d.resources, null, 2))}
                 >
-                  Toutes les ressources · JSON avancé
+                  {tr("Toutes les ressources · JSON avancé")}
                 </button>
               </>
             ) : (
               <>
                 <label>
-                  Ressources JSON
+                  {tr("Ressources JSON")}
                   <textarea
                     rows={12}
                     value={json}
@@ -657,7 +660,7 @@ export function PackEditor({
                     raw(undefined)
                   }}
                 >
-                  Revenir aux champs
+                  {tr("Revenir aux champs")}
                 </button>
               </>
             )}
@@ -669,7 +672,7 @@ export function PackEditor({
           <p>{audience}</p>
           {!!a.requests.length && (
             <div className="tp-card">
-              <h3>Demandes en attente</h3>
+              <h3>{tr("Demandes en attente")}</h3>
               {a.requests.map((id) => (
                 <label key={id}>
                   <input
@@ -689,9 +692,9 @@ export function PackEditor({
             </div>
           )}
           <Picker
-            title="Destinataires"
+            title={tr("Destinataires")}
             items={[
-              { id: "*", name: "Tout le monde" },
+              { id: "*", name: tr.fr ? "Tout le monde" : "Everyone" },
               ...users.map((x) => ({ ...x, id: `user:${x.id}` })),
               ...data.groups.map((x) => ({
                 id: `group:${x.id}`,
@@ -713,16 +716,16 @@ export function PackEditor({
                   checked={a.discoverable}
                   onChange={(e) => policy({ discoverable: e.target.checked })}
                 />
-                Autoriser les demandes
+                {tr("Autoriser les demandes")}
               </label>
               {(["editors", "managers", "inherit"] as const).map((k, i) => (
                 <Picker
                   key={k}
                   title={
                     [
-                      "Éditeurs",
-                      "Responsables",
-                      "Autoriser l’accès hérité aux dépendances enregistrées",
+                      tr("Éditeurs"),
+                      tr("Responsables"),
+                      tr("Autoriser l’accès hérité aux dépendances enregistrées"),
                     ][i] ?? k
                   }
                   items={
@@ -763,16 +766,14 @@ export function PackEditor({
                 checked={a.auto}
                 onChange={(e) => policy({ auto: e.target.checked })}
               />
-              Publier automatiquement les transferts et ajouts depuis le bureau
-              et les enregistrements standard des responsables via l’API. «
-              Enregistrer le brouillon » ne publie jamais.
+              {tr("Publier automatiquement les transferts et ajouts depuis le bureau et les enregistrements standard des responsables via l’API. « Enregistrer le brouillon » ne publie jamais.")}
             </label>
           )}
           {data.admin && (
             <label>
-              Déploiement
+              {tr("Déploiement")}
               <select value={trial} onChange={(e) => target(e.target.value)}>
-                <option value="">Tous les destinataires</option>
+                <option value="">{tr("Tous les destinataires")}</option>
                 {data.groups.map((g) => (
                   <option key={g.id} value={g.id}>
                     Test · {g.name}
@@ -793,34 +794,34 @@ export function PackEditor({
               disabled={dirty}
               onClick={() =>
                 confirm(
-                  `Généraliser le test v${history.length} à tous les destinataires ? ${audience}`,
+                  tr("Généraliser le test v{0} à tous les destinataires ? {1}", history.length, audience),
                 ) && run("promote", { id: p.id })
               }
             >
-              Généraliser le test
+              {tr("Généraliser le test")}
             </button>
           )}
-          <h3>Changements depuis {live ? `v${live}` : "la création"}</h3>
-          <p>{diff(baseline, content, data.packs)}</p>
+          <h3>{tr("Changements depuis ")}{live ? `v${live}` : tr("la création")}</h3>
+          <p>{diff(baseline, content, data.packs, tr.fr)}</p>
           <small>{destination}</small>
         </div>
       )}
       {tab === "Historique" && (
         <>
-          {!history.length && <p>Aucune version publiée.</p>}
+          {!history.length && <p>{tr("Aucune version publiée.")}</p>}
           {history
             .map((r, i) => (
               <div className="tp-card" key={r.at}>
                 <strong>
-                  v{i + 1} {live === i + 1 ? "· En production" : ""}
+                  v{i + 1} {live === i + 1 ? tr("· En production") : ""}
                 </strong>
                 <small>
-                  {new Date(r.at).toLocaleString()} ·{" "}
+                  {new Date(r.at).toLocaleString(tr.locale)} ·{" "}
                   {users.find((u) => u.id === r.actor)?.name ?? r.actor}
                 </small>
                 <p>
-                  Comparaison avec le brouillon :
-                  {`\n${diff(r.content, content, data.packs)}`}
+                  {tr("Comparaison avec le brouillon :")}
+                  {`\n${diff(r.content, content, data.packs, tr.fr)}`}
                 </p>
                 <div className="tp-row">
                   <button
@@ -831,21 +832,21 @@ export function PackEditor({
                       select("Général")
                     }}
                   >
-                    Charger comme brouillon
+                    {tr("Charger comme brouillon")}
                   </button>
                   {needsAdmin(r.content, data.admin) ? (
-                    <small>Restauration réservée aux administrateurs.</small>
+                    <small>{tr("Restauration réservée aux administrateurs.")}</small>
                   ) : (
                     <button
                       type="button"
                       disabled={dirty}
                       onClick={() =>
                         confirm(
-                          `Remplacer le brouillon et publier immédiatement v${i + 1} en v${next} pour tous les destinataires ?\n${audience}\nLes accès actuels sont conservés. Tout test en cours prendra fin.`,
+                          tr("Remplacer le brouillon et publier immédiatement v{0} en v{1} pour tous les destinataires ?\n{2}\nLes accès actuels sont conservés. Tout test en cours prendra fin.", i + 1, next, audience),
                         ) && run("rollback", { id: p.id, revision: i + 1 })
                       }
                     >
-                      Restaurer et publier
+                      {tr("Restaurer et publier")}
                     </button>
                   )}
                 </div>
@@ -861,7 +862,7 @@ export function PackEditor({
             type="button"
             onClick={() => {
               if (
-                confirm("Annuler les modifications du contenu et des accès ?")
+                confirm(tr("Annuler les modifications du contenu et des accès ?"))
               ) {
                 set(undefined)
                 raw(undefined)
@@ -869,7 +870,7 @@ export function PackEditor({
               }
             }}
           >
-            Annuler
+            {tr("Annuler")}
           </button>
         )}
         {access && (
@@ -879,14 +880,14 @@ export function PackEditor({
             onClick={async () => {
               if (
                 confirm(
-                  "Appliquer immédiatement les accès et les règles de déploiement ?",
+                  tr("Appliquer immédiatement les accès et les règles de déploiement ?"),
                 ) &&
                 (await run("assign", { ...access, id: p.id }))
               )
                 update(undefined)
             }}
           >
-            Appliquer les accès
+            {tr("Appliquer les accès")}
           </button>
         )}
         {modified && (
@@ -895,14 +896,14 @@ export function PackEditor({
             disabled={!modified || !!invalid}
             onClick={() => save(false)}
           >
-            Enregistrer sans publier
+            {tr("Enregistrer sans publier")}
           </button>
         )}
         {a && (
           <>
             {restricted && (
               <small>
-                Publication réservée aux administrateurs pour ce contenu.
+                {tr("Publication réservée aux administrateurs pour ce contenu.")}
               </small>
             )}
             <button
@@ -912,10 +913,10 @@ export function PackEditor({
               onClick={() => save(true)}
             >
               {trial
-                ? "Publier le test"
+                ? tr("Publier le test")
                 : modified
-                  ? "Enregistrer et publier"
-                  : "Publier"}
+                  ? tr("Enregistrer et publier")
+                  : tr("Publier")}
             </button>
           </>
         )}
@@ -964,6 +965,7 @@ function Plugin({
   remove: () => void
   updates?: PluginUpdates
 }) {
+  const { tr } = useDashboardText()
   const entries = Object.entries(x.settings ?? {})
   function replace(i: number, key: string, rule: (typeof entries)[number][1]) {
     entries[i] = [key, rule]
@@ -979,28 +981,28 @@ function Plugin({
   const status: [string, string] | null = !updates
     ? null
     : state === "loading"
-      ? ["Vérification des mises à jour…", ""]
+      ? [tr("Vérification des mises à jour…"), ""]
       : state === "idle"
         ? null
         : !release
           ? [
-              "Impossible de lire les versions au marketplace. Réessayez.",
+              tr("Impossible de lire les versions au marketplace. Réessayez."),
               "tp-warn",
             ]
           : release.error
             ? [
-                `Impossible de lire les versions au marketplace : ${release.error}`,
+                tr("Impossible de lire les versions au marketplace : {0}", release.error),
                 "tp-warn",
               ]
             : release.latest && release.latest !== x.version
-              ? [`Mise à jour disponible · v${release.latest}`, "tp-warn"]
+              ? [tr("Mise à jour disponible · v{0}", release.latest), "tp-warn"]
               : release.latest
                 ? [
-                    `À jour · v${x.version} est la dernière version approuvée`,
+                    tr("À jour · v{0} est la dernière version approuvée", x.version),
                     "tp-ok",
                   ]
                 : [
-                    "Aucune version de ce plugin n’est approuvée au marketplace",
+                    tr("Aucune version de ce plugin n’est approuvée au marketplace"),
                     "tp-warn",
                   ]
   return (
@@ -1010,8 +1012,7 @@ function Plugin({
       </strong>
       {data.admin && x.snapshot && (
         <small>
-          Instantané local figé : pour une autre version, remplacez-le avec «
-          Ajouter {x.id} » depuis votre bureau, plus bas.
+          {tr("Instantané local figé : pour une autre version, remplacez-le avec « Ajouter ")}{x.id}{tr(" » depuis votre bureau, plus bas.")}
         </small>
       )}
       {updates && (status || state === "idle") && (
@@ -1023,7 +1024,7 @@ function Plugin({
           )}
           {state !== "loading" && (
             <button type="button" onClick={check}>
-              {state === "idle" ? "Vérifier les mises à jour" : "Revérifier"}
+              {state === "idle" ? tr("Vérifier les mises à jour") : tr("Revérifier")}
             </button>
           )}
         </div>
@@ -1031,13 +1032,13 @@ function Plugin({
       {updates && choices.length > 1 && (
         <div className="tp-row">
           <select
-            aria-label={`Version cible de ${x.id}`}
+            aria-label={tr("Version cible de {0}", x.id)}
             value={goal}
             onChange={(e) => choose(e.target.value)}
           >
             {choices.map((v) => {
               const marks = [
-                ...(v === release?.latest ? ["dernière"] : []),
+                ...(v === release?.latest ? [tr("dernière")] : []),
                 ...(v === x.version ? ["actuelle"] : []),
               ]
               return (
@@ -1055,9 +1056,9 @@ function Plugin({
             onClick={() => update?.(goal)}
           >
             {compareVersions(goal, x.version) < 0
-              ? "Revenir à"
-              : "Mettre à jour"}{" "}
-            et publier
+              ? tr("Revenir à")
+              : tr("Mettre à jour")}{" "}
+            {tr("et publier")}
           </button>
         </div>
       )}
@@ -1066,13 +1067,11 @@ function Plugin({
         pins.some((p) => p.id !== x.id && !p.snapshot) && (
           <details>
             <summary>
-              Dérogations de compatibilité (
+              {tr("Dérogations de compatibilité (")}
               {Object.keys(x.dependencyOverrides ?? {}).length})
             </summary>
             <small>
-              Autoriser {x.id} v{x.version} à utiliser ces versions même si
-              elles sont incompatibles. Cette extension pourrait cesser de
-              fonctionner.
+              {tr("Autoriser ")}{x.id} v{x.version}{tr(" à utiliser ces versions même si elles sont incompatibles. Cette extension pourrait cesser de fonctionner.")}
             </small>
             {pins
               .filter((p) => p.id !== x.id && !p.snapshot)
@@ -1099,31 +1098,31 @@ function Plugin({
         )}
       {updates && locked && choices.length > 1 && (
         <small>
-          Enregistrez vos modifications avant de mettre à jour un plugin.
+          {tr("Enregistrez vos modifications avant de mettre à jour un plugin.")}
         </small>
       )}
       <label>
-        Base de données
+        {tr("Base de données")}
         <select
           value={x.scope ?? "personal"}
           onChange={(e) =>
             change({ scope: e.target.value, groupId: undefined })
           }
         >
-          <option value="personal">Personnelle</option>
-          <option value="group">Groupe</option>
+          <option value="personal">{tr("Personnelle")}</option>
+          <option value="group">{tr("Groupe")}</option>
           <option value="pack">Pack</option>
-          <option value="organization">Organisation</option>
+          <option value="organization">{tr("Organisation")}</option>
         </select>
       </label>
       {x.scope === "group" && (
         <label>
-          Groupe
+          {tr("Groupe")}
           <select
             value={x.groupId ?? ""}
             onChange={(e) => change({ groupId: e.target.value })}
           >
-            <option value="">Choisir…</option>
+            <option value="">{tr("Choisir…")}</option>
             {data.groups.map((g) => (
               <option key={g.id} value={g.id}>
                 {g.name}
@@ -1136,7 +1135,7 @@ function Plugin({
         // biome-ignore lint/suspicious/noArrayIndexKey: controlled fields must keep focus while the key changes
         <div className="tp-row" key={i}>
           <input
-            aria-label="Clé"
+            aria-label={tr("Clé")}
             autoComplete="off"
             value={key}
             onChange={(e) => {
@@ -1145,18 +1144,18 @@ function Plugin({
             }}
           />
           <input
-            aria-label="Valeur"
+            aria-label={tr("Valeur")}
             autoComplete="off"
             value={r.value}
             onChange={(e) => replace(i, key, { ...r, value: e.target.value })}
           />
           <select
-            aria-label="Règle"
+            aria-label={tr("Règle")}
             value={r.mode}
             onChange={(e) => replace(i, key, { ...r, mode: e.target.value })}
           >
-            <option value="default">Par défaut</option>
-            <option value="enforced">Imposé</option>
+            <option value="default">{tr("Par défaut")}</option>
+            <option value="enforced">{tr("Imposé")}</option>
           </select>
           <button
             type="button"
@@ -1168,7 +1167,7 @@ function Plugin({
               })
             }
           >
-            Retirer
+            {tr("Retirer")}
           </button>
         </div>
       ))}
@@ -1180,10 +1179,10 @@ function Plugin({
             replace(entries.length, "", { mode: "default", value: "" })
           }
         >
-          + Paramètre non secret
+          {tr("+ Paramètre non secret")}
         </button>
         <button type="button" className="tp-danger" onClick={remove}>
-          Retirer le plugin
+          {tr("Retirer le plugin")}
         </button>
       </div>
     </div>

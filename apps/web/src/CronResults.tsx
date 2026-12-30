@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useId, useRef, useState } from "react"
@@ -34,6 +35,7 @@ export function CronResultsDialog({
   onOpenThread?: (id: string) => void
   latest?: boolean
 }) {
+  const { tr } = useDashboardText()
   const titleId = useId()
   const inbox = useQuestions()
   const questions = latest ? inbox.visible : []
@@ -51,10 +53,10 @@ export function CronResultsDialog({
     >
       <DialogTitle id={titleId}>
         {questions.length
-          ? questionListLabel(questions, "Votre réponse est nécessaire")
+          ? questionListLabel(questions, tr("Votre réponse est nécessaire"), tr)
           : latest
-            ? "Nouveaux résultats des automatisations"
-            : "Résultat"}
+            ? tr("Nouveaux résultats des automatisations")
+            : tr("Résultat")}
       </DialogTitle>
       <DialogContent>
         {questions.map((item) => (
@@ -74,9 +76,9 @@ export function CronResultsDialog({
         {latest && results.length ? (
           <Typography variant="body2" color="textSecondary" aria-live="polite">
             {results.length === 1
-              ? "1 résultat"
-              : `${results.length} résultats`}
-            {" · Historique : Automatisations → Résultats récents"}
+              ? tr("1 résultat")
+              : tr("{0} résultats", results.length)}
+            {tr(" · Historique : Automatisations → Résultats récents")}
           </Typography>
         ) : null}
         {results.map((result) => (
@@ -87,7 +89,7 @@ export function CronResultsDialog({
                   {result.jobName}
                 </Typography>
                 <Typography variant="caption" color="textSecondary">
-                  {formatFrWhen(result.createdAt)}
+                  {formatFrWhen(result.createdAt, tr)}
                 </Typography>
               </div>
               {result.deliverySessionId && onOpenThread ? (
@@ -101,7 +103,7 @@ export function CronResultsDialog({
                       onOpenThread(result.deliverySessionId)
                   }}
                 >
-                  Ouvrir le fil
+                  {tr("Ouvrir le fil")}
                 </Button>
               ) : null}
             </header>
@@ -117,7 +119,7 @@ export function CronResultsDialog({
           disabled={inbox.inFlight > 0}
           onClick={handleClose}
         >
-          {questions.some((q) => q.source !== "display") ? "Décider plus tard" : "Fermer"}
+          {questions.some((q) => q.source !== "display") ? tr("Décider plus tard") : tr("Fermer")}
         </Button>
       </DialogActions>
     </AccessibleDialog>

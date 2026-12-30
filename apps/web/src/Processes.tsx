@@ -1,3 +1,4 @@
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -37,27 +38,28 @@ type Finished = Pick<DesktopProcess, "id" | "name"> & {
 }
 
 // History and logs predate passive list reads and call ensure on the server.
-async function desktopRead<T>(path: string) {
+async function desktopRead<T>(path: string, fr: boolean) {
   const { phase } = await api<{ phase: string }>("/api/desktop", { cache: "no-store" })
-  if (phase !== "running") throw new Error("Lecture disponible quand le bureau est actif.")
+  if (phase !== "running") throw new Error(fr ? "Lecture disponible quand le bureau est actif." : "Reading is available when the desktop is active.")
   return api<T>(path)
 }
 
 function ProcessLog({ id }: { id: string }) {
+  const { tr } = useDashboardText()
   const [text, setText] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   async function read() {
     setLoading(true)
     try {
       const body = await desktopRead<{ log: string; truncated: boolean }>(
-        `/api/processes/${encodeURIComponent(id)}/log`,
+        `/api/processes/${encodeURIComponent(id)}/log`, tr.fr,
       )
       setText(
-        (body.truncated ? "… extrait tronqué\n" : "") +
-          (body.log || "Journal vide"),
+        (body.truncated ? tr("… extrait tronqué\n") : "") +
+          (body.log || tr("Journal vide")),
       )
     } catch (error) {
-      setText(error instanceof Error ? error.message : "Journal indisponible")
+      setText(error instanceof Error ? error.message : tr("Journal indisponible"))
     } finally {
       setLoading(false)
     }
@@ -66,15 +68,15 @@ function ProcessLog({ id }: { id: string }) {
     <div>
       <Button size="small" disabled={loading} onClick={() => void read()}>
         {loading
-          ? "Lecture…"
+          ? tr("Lecture…")
           : text === null
-            ? "Journal · 100 dernières lignes"
-            : "Actualiser le journal"}
+            ? tr("Journal · 100 dernières lignes")
+            : tr("Actualiser le journal")}
       </Button>
       {text !== null && (
         <>
           <Button size="small" disabled={loading} onClick={() => setText(null)}>
-            Masquer
+            {tr("Masquer")}
           </Button>
           <pre
             style={{
@@ -93,11 +95,13 @@ function ProcessLog({ id }: { id: string }) {
 }
 
 function History() {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [rows, setRows] = useState<Finished[] | null>(null)
   const [error, setError] = useState("")
   useEffect(() => {
     let active = true
-    desktopRead<{ history: Finished[] }>("/api/processes/history")
+    desktopRead<{ history: Finished[] }>("/api/processes/history", liveText.current.tr.fr)
       .then((body) => {
         if (active) setRows(body.history)
       })
@@ -107,15 +111,15 @@ function History() {
     return () => {
       active = false
     }
-  }, [])
+  }, [liveText])
   if (error) return <Alert severity="error">{error}</Alert>
   if (!rows) return <CircularProgress size={1.5} />
   return (
     <>
       <Typography variant="caption">
         {rows.length
-          ? "Les 30 dernières tâches terminées, au maximum."
-          : "Aucune tâche terminée enregistrée."}
+          ? tr("Les 30 dernières tâches terminées, au maximum.")
+          : tr("Aucune tâche terminée enregistrée.")}
       </Typography>
       {rows.map((row) => (
         <Paper
@@ -126,18 +130,18 @@ function History() {
           <Typography variant="body2">
             {row.name} ·{" "}
             {row.lost
-              ? "Interrompu par un redémarrage"
+              ? tr("Interrompu par un redémarrage")
               : row.signal ||
                 (row.exitCode === null
-                  ? "Sortie inconnue"
-                  : `Code de sortie : ${row.exitCode}`)}
+                  ? tr("Sortie inconnue")
+                  : tr("Code de sortie : {0}", row.exitCode))}
           </Typography>
           <Typography variant="caption">
             {row.id} ·{" "}
             {row.finishedAt
-              ? new Date(row.finishedAt * 1000).toLocaleString()
-              : "Date inconnue"}
-            {row.estimated ? " (estimation)" : ""}
+              ? new Date(row.finishedAt * 1000).toLocaleString(tr.locale)
+              : tr("Date inconnue")}
+            {row.estimated ? tr(" (estimation)") : ""}
           </Typography>
           <ProcessLog id={row.id} />
         </Paper>
@@ -179,6 +183,8 @@ export function Processes({
 }: {
   subscribe?: EventStream["subscribe"]
 }) {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [processes, setProcesses] = useState<DesktopProcess[] | null>(null)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
@@ -209,13 +215,13 @@ export function Processes({
         if (generation !== request.current) return
         setProcesses(null)
         setError(caught instanceof ApiHttpError && caught.status === 503
-          ? "Les tâches de fond seront visibles quand le bureau sera actif."
-          : caught instanceof Error ? caught.message : "Lecture impossible")
+          ? liveText.current.tr("Les tâches de fond seront visibles quand le bureau sera actif.")
+          : caught instanceof Error ? caught.message : liveText.current.tr("Lecture impossible"))
       })
       .finally(() => {
         if (generation === request.current) refreshing.current = false
       })
-  }, [])
+  }, [liveText])
 
   useEffect(() => {
     load()
@@ -256,7 +262,7 @@ export function Processes({
       const path = `/api/processes/${encodeURIComponent(process.id)}`
       if (action === "kill") {
         await api(path, { method: "DELETE" })
-        setNotice(`${process.name} : demande d’arrêt forcé transmise.`)
+        setNotice(tr("{0} : demande d’arrêt forcé transmise.", process.name))
       } else {
         const result = await api<{
           stopped: boolean
@@ -264,11 +270,11 @@ export function Processes({
           lost: boolean
         }>(`${path}/stop`, { method: "POST" })
         setNotice(
-          `${process.name} : ${result.lost ? "interrompu par un redémarrage" : !result.stopped ? "déjà terminé" : result.escalated ? "arrêt forcé après 10 s" : "arrêt normal"}.`,
+          `${process.name} : ${result.lost ? tr("interrompu par un redémarrage") : !result.stopped ? tr("déjà terminé") : result.escalated ? tr("arrêt forcé après 10 s") : tr("arrêt normal")}.`,
         )
       }
     } catch (caught) {
-      setNotice(`${process.name} : arrêt non confirmé. ${String(caught)}`)
+      setNotice(tr("{0} : arrêt non confirmé. {1}", process.name, String(caught)))
     } finally {
       load()
       setBusyId("")
@@ -280,7 +286,7 @@ export function Processes({
       <Stack direction="row" spacing={1} alignItems="center">
         <ProcessesIcon />
         <Typography variant="subtitle1" sx={{ flex: 1 }}>
-          Processus
+          {tr("Processus")}
         </Typography>
         <IconButton
           size="small"
@@ -288,17 +294,15 @@ export function Processes({
             setRevision((n) => n + 1)
             load()
           }}
-          aria-label="Actualiser"
+          aria-label={tr("Actualiser")}
         >
           <RefreshIcon />
         </IconButton>
       </Stack>
       <PluginTasks revision={revision} subscribe={stream} onRestart={load} />
-      <h2 style={{ margin: 0, fontSize: "1rem" }}>Tâches de fond</h2>
+      <h2 style={{ margin: 0, fontSize: "1rem" }}>{tr("Tâches de fond")}</h2>
       <Typography variant="caption" color="textSecondary">
-        Tâches de fond lancées par l’assistant avec ob-process — serveurs,
-        veilles, travaux longs. Arrêter laisse au groupe 10 s pour terminer
-        avant de forcer l’arrêt. Tuer écourte ce délai.
+        {tr("Tâches de fond lancées par l’assistant avec ob-process — serveurs, veilles, travaux longs. Arrêter laisse au groupe 10 s pour terminer avant de forcer l’arrêt. Tuer écourte ce délai.")}
       </Typography>
       <Stack direction="row" spacing={1}>
         <Button
@@ -306,7 +310,7 @@ export function Processes({
           variant={history ? "outlined" : "contained"}
           onClick={() => setHistory(false)}
         >
-          En cours {processes && !error ? `(${processes.length})` : ""}
+          {tr("En cours ")}{processes && !error ? `(${processes.length})` : ""}
         </Button>
         <Button
           size="small"
@@ -317,7 +321,7 @@ export function Processes({
             setConfirmId("")
           }}
         >
-          Historique
+          {tr("Historique")}
         </Button>
       </Stack>
       {notice && (
@@ -331,7 +335,7 @@ export function Processes({
         <>
           {error ? (
             <Alert severity="error">
-              Données indisponibles ou périmées : {error}
+              {tr("Données indisponibles ou périmées : ")}{error}
             </Alert>
           ) : null}
           {error && !processes?.length ? null : processes === null ? (
@@ -340,9 +344,7 @@ export function Processes({
             </Box>
           ) : processes.length === 0 ? (
             <Typography variant="body2" color="textSecondary" sx={{ p: 2 }}>
-              Aucun processus géré pour l’instant. Quand l’assistant lance une
-              tâche de fond avec ob-process, elle apparaît ici avec sa
-              consommation et un bouton d’arrêt.
+              {tr("Aucun processus géré pour l’instant. Quand l’assistant lance une tâche de fond avec ob-process, elle apparaît ici avec sa consommation et un bouton d’arrêt.")}
             </Typography>
           ) : (
             processes.map((process) => (
@@ -376,12 +378,12 @@ export function Processes({
                   />
                 </Stack>
                 <Typography variant="caption" color="textSecondary">
-                  pid {process.pid} · thread {shortSession(process.session)} ·{" "}
+                  pid {process.pid}{tr(" · thread ")}{shortSession(process.session)} ·{" "}
                   {process.id}
                 </Typography>
                 <Stack direction="row" sx={{ flexWrap: "wrap", gap: 1 }}>
                   {busyId === process.id
-                    ? "Arrêt en cours…"
+                    ? tr("Arrêt en cours…")
                     : (["stop", "kill"] as const).map((action) => (
                         <Button
                           key={action}
@@ -392,9 +394,9 @@ export function Processes({
                         >
                           {confirmId ===
                           `${action}:${process.id}:${process.startedAt}`
-                            ? "Confirmer : "
+                            ? tr("Confirmer : ")
                             : ""}
-                          {action === "kill" ? "Tuer" : "Arrêter"}
+                          {action === "kill" ? tr("Tuer") : tr("Arrêter")}
                         </Button>
                       ))}
                 </Stack>

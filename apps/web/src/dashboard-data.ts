@@ -1,3 +1,4 @@
+import { sourceText } from "./translate"
 import type { QuotaState, SubscriptionUsageSnapshot } from "./api"
 import {
   DEFAULT_ALERT_THRESHOLD,
@@ -301,8 +302,8 @@ export function jobIdFromSearch(search: string): string {
 }
 
 /** Time-of-day label used inside alert texts. */
-function frClock(ts: number): string {
-  return new Date(ts).toLocaleTimeString("fr-CA", {
+function frClock(ts: number, tr = sourceText): string {
+  return new Date(ts).toLocaleTimeString(tr.locale, {
     hour: "2-digit",
     minute: "2-digit",
   })
@@ -327,15 +328,15 @@ export function buildAlerts(input: {
     enabled: boolean
   }[]
   overdueJobs?: { id: string; name: string; nextRunAt: number }[]
-}): HomeAlert[] {
+}, tr = sourceText): HomeAlert[] {
   const alerts: HomeAlert[] = []
   const now = input.now ?? Date.now()
   if (input.desktopError)
     alerts.push({
       id: "desktop-error",
       severity: "error",
-      text: `L’environnement n’a pas démarré : ${input.desktopError}`,
-      actionLabel: "Voir l’environnement",
+      text: tr("L’environnement n’a pas démarré : {0}", input.desktopError),
+      actionLabel: tr("Voir l’environnement"),
       actionPath: "/chat",
     })
   for (const sub of lowRemainingAlerts(
@@ -343,16 +344,16 @@ export function buildAlerts(input: {
     input.subscriptionThreshold ?? DEFAULT_ALERT_THRESHOLD,
     now,
   )) {
-    const winName = sub.window === "weekly" ? "hebdomadaire" : "de 5 h"
-    const countdown = formatResetCountdown(sub.resetsAt, now, true)
-    const suffix = countdown ? ` (réinit. ${countdown})` : ""
+    const winName = sub.window === "weekly" ? (tr.fr ? "hebdomadaire" : "weekly") : (tr.fr ? "de 5 h" : "5-hour")
+    const countdown = formatResetCountdown(sub.resetsAt, now, tr.fr)
+    const suffix = countdown ? tr(" (réinit. {0})", countdown) : ""
     alerts.push({
       id: sub.id,
       severity: sub.exhausted ? "error" : "warning",
       text: sub.exhausted
-        ? `${sub.label} · limite ${winName} atteinte${suffix}.`
-        : `${sub.label} · limite ${winName} : ${formatPercent(sub.remainingPercent, true)} restant${suffix}.`,
-      actionLabel: "Voir les services IA",
+        ? tr("{0} · limite {1} atteinte{2}.", sub.label, winName, suffix)
+        : tr("{0} · limite {1} : {2} restant{3}.", sub.label, winName, formatPercent(sub.remainingPercent, tr.fr), suffix),
+      actionLabel: tr("Voir les services IA"),
       actionPath: "/config/providers",
     })
   }
@@ -362,9 +363,9 @@ export function buildAlerts(input: {
       severity: input.quota.behavior === "block" ? "error" : "warning",
       text:
         input.quota.behavior === "block"
-          ? "Le quota hebdomadaire est atteint. Les envois sont bloqués jusqu’au lundi suivant."
-          : "Le quota hebdomadaire est dépassé; les envois continuent en avertissement.",
-      actionLabel: "Voir les détails",
+          ? tr("Le quota hebdomadaire est atteint. Les envois sont bloqués jusqu’au lundi suivant.")
+          : tr("Le quota hebdomadaire est dépassé; les envois continuent en avertissement."),
+      actionLabel: tr("Voir les détails"),
       actionPath: "/config/keys",
     })
   for (const job of input.failedJobs) {
@@ -374,9 +375,9 @@ export function buildAlerts(input: {
       id: `cron-${job.id}`,
       severity: "warning",
       text: scheduled
-        ? `L’automatisation « ${job.name} » a échoué. Prochaine exécution maintenue à ${frClock(job.nextRunAt ?? 0)}.`
-        : `L’automatisation « ${job.name} » a échoué et n’a pas d’exécution programmée.`,
-      actionLabel: "Voir l’automatisation",
+        ? tr("L’automatisation « {0} » a échoué. Prochaine exécution maintenue à {1}.", job.name, frClock(job.nextRunAt ?? 0, tr))
+        : tr("L’automatisation « {0} » a échoué et n’a pas d’exécution programmée.", job.name),
+      actionLabel: tr("Voir l’automatisation"),
       actionPath: jobDeepLink(job.id),
     })
   }
@@ -384,8 +385,8 @@ export function buildAlerts(input: {
     alerts.push({
       id: `cron-late-${job.id}`,
       severity: "warning",
-      text: `L’automatisation « ${job.name} » est en retard — elle s’exécutera dès que l’environnement reprend.`,
-      actionLabel: "Voir l’automatisation",
+      text: tr("L’automatisation « {0} » est en retard — elle s’exécutera dès que l’environnement reprend.", job.name),
+      actionLabel: tr("Voir l’automatisation"),
       actionPath: jobDeepLink(job.id),
     })
   }
@@ -404,8 +405,8 @@ export function buildAlerts(input: {
       severity: dropped.some((item) => item.severity === "error")
         ? "error"
         : "warning",
-      text: `${dropped.length} autres éléments demandent votre attention.`,
-      actionLabel: "Tout voir",
+      text: tr("{0} autres éléments demandent votre attention.", dropped.length),
+      actionLabel: tr("Tout voir"),
       actionPath: overflowPath,
     })
     return kept
@@ -415,19 +416,20 @@ export function buildAlerts(input: {
 
 // ---- fr-CA time labels -------------------------------------------------------
 
-const rtf = new Intl.RelativeTimeFormat("fr-CA", { numeric: "auto" })
+const relative = { fr: new Intl.RelativeTimeFormat("fr-CA", { numeric: "auto" }), en: new Intl.RelativeTimeFormat("en-CA", { numeric: "auto" }) }
 
 /** "à l’instant", "il y a 5 min", "il y a 2 h", "hier", then a short date. */
-export function formatFrAgo(ts: number, now = Date.now()): string {
+export function formatFrAgo(ts: number, now = Date.now(), tr = sourceText): string {
   if (!ts) return ""
+  const rtf = tr.fr ? relative.fr : relative.en
   const minutes = Math.round((now - ts) / 60_000)
-  if (minutes < 1) return "à l’instant"
+  if (minutes < 1) return tr("à l’instant")
   if (minutes < 60) return rtf.format(-minutes, "minute")
   const hours = Math.round(minutes / 60)
   if (hours < 24) return rtf.format(-hours, "hour")
   const days = Math.round(hours / 24)
   if (days < 7) return rtf.format(-days, "day")
-  return new Date(ts).toLocaleDateString("fr-CA", {
+  return new Date(ts).toLocaleDateString(tr.locale, {
     day: "numeric",
     month: "short",
   })
@@ -437,22 +439,22 @@ export function formatFrAgo(ts: number, now = Date.now()): string {
  * Recent-threads caption. The source stores when the thread was NAMED, not
  * its last activity — the label says exactly that instead of pretending.
  */
-export function formatFrNamedAgo(ts: number, now = Date.now()): string {
-  const ago = formatFrAgo(ts, now)
-  return ago ? `nommée ${ago}` : ""
+export function formatFrNamedAgo(ts: number, now = Date.now(), tr = sourceText): string {
+  const ago = formatFrAgo(ts, now, tr)
+  return ago ? tr("nommée {0}", ago) : ""
 }
 
 /** "18 oct., 09:00 (HAE)" — the zone abbreviation is part of the truth. */
-export function formatFrWhen(ts: number | null): string {
+export function formatFrWhen(ts: number | null, tr = sourceText): string {
   if (!ts) return "—"
-  const formatted = new Date(ts).toLocaleString("fr-CA", {
+  const formatted = new Date(ts).toLocaleString(tr.locale, {
     day: "numeric",
     month: "short",
     hour: "2-digit",
     minute: "2-digit",
   })
   const zone = new Date(ts)
-    .toLocaleTimeString("fr-CA", { timeZoneName: "short" })
+    .toLocaleTimeString(tr.locale, { timeZoneName: "short" })
     .match(/\s([^\s]+)$/)?.[1]
   return zone ? `${formatted} (${zone})` : formatted
 }

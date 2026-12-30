@@ -1,33 +1,9 @@
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import type { Question } from "./AgentQuestions"
 import { LockIcon, ScheduleIcon } from "./icons"
 import "./secure-sign-in.css"
 
-const messages: Record<string, string> = {
-  denied:
-    "Connexion refusée. Aucun rapport partagé. Fermez cette demande avant de recommencer.",
-  rejected:
-    "Le site a refusé ces identifiants. Vérifiez les deux champs avant de réessayer.",
-  invalidCode: "Code refusé ou expiré. Saisissez un nouveau code.",
-  locked:
-    "Le site a suspendu la connexion. Attendez ou récupérez votre compte sur le site.",
-  limited:
-    "Limite atteinte. Attendez 15 minutes avant de demander une nouvelle connexion.",
-  busy: "Une autre connexion est en cours pour ce site. Vérifiez son état dans un instant.",
-  otherDevice:
-    "Continuez dans le navigateur où vous avez commencé la connexion.",
-  interrupted:
-    "Session privée interrompue. Annulez puis demandez une nouvelle connexion.",
-  unknown:
-    "Connexion non confirmée. Aucun nouvel essai automatique. Annulez et vérifiez votre compte sur le site.",
-  offline:
-    "Réponse indisponible. Vérifiez l’état de la demande avant de continuer.",
-  forbidden:
-    "Ouvrez le tableau de bord à son adresse HTTPS officielle et reconnectez-vous.",
-  stale: "Cette demande a changé. Vérifiez son état avant de continuer.",
-  invalid:
-    "Format incorrect. Vérifiez l’état de la demande et corrigez les champs.",
-}
 
 type Status = {
   state: string
@@ -46,6 +22,33 @@ export function SecureSignIn({
   answered: (id: string, receipt?: string) => void
   onOpenThread?: (id: string) => void
 }) {
+  const { tr } = useDashboardText()
+  const liveText = useDashboardTextRef()
+  const messages: Record<string, string> = {
+    denied:
+      tr("Connexion refusée. Aucun rapport partagé. Fermez cette demande avant de recommencer."),
+    rejected:
+      tr("Le site a refusé ces identifiants. Vérifiez les deux champs avant de réessayer."),
+    invalidCode: tr("Code refusé ou expiré. Saisissez un nouveau code."),
+    locked:
+      tr("Le site a suspendu la connexion. Attendez ou récupérez votre compte sur le site."),
+    limited:
+      tr("Limite atteinte. Attendez 15 minutes avant de demander une nouvelle connexion."),
+    busy: tr("Une autre connexion est en cours pour ce site. Vérifiez son état dans un instant."),
+    otherDevice:
+      tr("Continuez dans le navigateur où vous avez commencé la connexion."),
+    interrupted:
+      tr("Session privée interrompue. Annulez puis demandez une nouvelle connexion."),
+    unknown:
+      tr("Connexion non confirmée. Aucun nouvel essai automatique. Annulez et vérifiez votre compte sur le site."),
+    offline:
+      tr("Réponse indisponible. Vérifiez l’état de la demande avant de continuer."),
+    forbidden:
+      tr("Ouvrez le tableau de bord à son adresse HTTPS officielle et reconnectez-vous."),
+    stale: tr("Cette demande a changé. Vérifiez son état avant de continuer."),
+    invalid:
+      tr("Format incorrect. Vérifiez l’état de la demande et corrigez les champs."),
+  }
   const title = useId()
   const [status, setStatus] = useState<Status>({ state: "loading" })
   const [now, setNow] = useState(Date.now)
@@ -101,10 +104,10 @@ export function SecureSignIn({
           return done.current(
             item.id,
             result.state === "verified"
-              ? "Connexion vérifiée. Rapport obtenu. Consultez la reprise dans l’historique des demandes."
+              ? liveText.current.tr("Connexion vérifiée. Rapport obtenu. Consultez la reprise dans l’historique des demandes.")
               : result.state === "cancelled"
-                ? "Demande annulée. Aucun rapport partagé."
-                : "Demande terminée ou expirée. Consultez l’historique des demandes.",
+                ? liveText.current.tr("Demande annulée. Aucun rapport partagé.")
+                : liveText.current.tr("Demande terminée ou expirée. Consultez l’historique des demandes."),
           )
         if (seq !== sequence.current) return
         setStatus(result.state ? result : { state: "offline" })
@@ -112,7 +115,7 @@ export function SecureSignIn({
         if (seq === sequence.current) setStatus({ state: "offline" })
       }
     },
-    [item.id],
+    [item.id, liveText],
   )
   useEffect(() => {
     void send("status")
@@ -136,7 +139,7 @@ export function SecureSignIn({
     if (!later && canEnter && (otp || state === "rejected"))
       (otp ? secret : username).current?.focus({ preventScroll: true })
   }, [state, otp, canEnter, later])
-  const deadline = new Date(expires).toLocaleTimeString("fr-CA", {
+  const deadline = new Date(expires).toLocaleTimeString(tr.locale, {
     hour: "2-digit",
     minute: "2-digit",
   })
@@ -149,17 +152,17 @@ export function SecureSignIn({
       <div className="ob-private-top">
         <span>
           <LockIcon width={17} height={17} />
-          Connexion ponctuelle
+          {tr("Connexion ponctuelle")}
         </span>
         {state !== "denied" && (
           <time
             dateTime={new Date(expires).toISOString()}
-            title={`Expire à ${deadline}`}
+            title={tr("Expire à {0}", deadline)}
           >
             <ScheduleIcon width={15} height={15} />
-            {!expired && "Expire dans "}
+            {!expired && tr("Expire dans ")}
             {expired
-              ? "Expirée"
+              ? tr("Expirée")
               : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`}
           </time>
         )}
@@ -172,19 +175,16 @@ export function SecureSignIn({
       <div className="ob-private-scope">
         <strong>{site.report}</strong>
         <div>
-          Lecture seule · Résultat partagé une fois avec l’agent et conservé
-          dans « <bdi>{item.label}</bdi> » et l’historique des demandes.
+          {tr("Lecture seule · Résultat partagé une fois avec l’agent et conservé dans « ")}<bdi>{item.label}</bdi>{tr(" » et l’historique des demandes.")}
         </div>
       </div>
       {expired ? (
         <p role="alert">
-          Délai écoulé. Fermez cette demande puis demandez une nouvelle
-          connexion dans le fil.
+          {tr("Délai écoulé. Fermez cette demande puis demandez une nouvelle connexion dans le fil.")}
         </p>
       ) : later ? (
         <output>
-          Le délai continue. Reprenez cette demande avant {deadline} dans « À
-          traiter ».
+          {tr("Le délai continue. Reprenez cette demande avant ")}{deadline}{tr(" dans « À traiter ».")}
         </output>
       ) : (
         <>
@@ -192,20 +192,17 @@ export function SecureSignIn({
             <output className="ob-private-approval">
               <strong>
                 {status.channel === "email"
-                  ? "Consultez vos courriels"
-                  : "Ouvrez votre application"}
+                  ? tr("Consultez vos courriels")
+                  : tr("Ouvrez votre application")}
               </strong>
               <span>
                 {status.channel === "email"
-                  ? "Ouvrez le lien de confirmation dans le courriel du site."
-                  : "Approuvez la demande de connexion dans l’application du site."}{" "}
-                Aucun code à saisir ici.
+                  ? tr("Ouvrez le lien de confirmation dans le courriel du site.")
+                  : tr("Approuvez la demande de connexion dans l’application du site.")}{" "}
+                {tr("Aucun code à saisir ici.")}
               </span>
               <span>
-                Open-bot attend la confirmation du site jusqu’à {deadline}. Vous
-                pouvez quitter cette vue : la tâche reprendra automatiquement
-                après vérification.
-              </span>
+                {tr("Open-bot attend la confirmation du site jusqu’à ")}{deadline}{tr(". Vous pouvez quitter cette vue : la tâche reprendra automatiquement après vérification.")}</span>
             </output>
           )}
           {messages[state] && (
@@ -216,10 +213,10 @@ export function SecureSignIn({
           {["loading", "checking", "cancelling"].includes(state) && (
             <output>
               {state === "checking"
-                ? "Vérification auprès du site…"
+                ? tr("Vérification auprès du site…")
                 : state === "loading"
-                  ? "Ouverture de la demande…"
-                  : "Annulation…"}
+                  ? tr("Ouverture de la demande…")
+                  : tr("Annulation…")}
             </output>
           )}
           {canEnter && (
@@ -246,12 +243,11 @@ export function SecureSignIn({
             >
               {otp ? (
                 <p>
-                  Utilisez le code fourni par le site ou votre application
-                  d’authentification.
+                  {tr("Utilisez le code fourni par le site ou votre application d’authentification.")}
                 </p>
               ) : (
                 <label>
-                  Adresse courriel ou identifiant
+                  {tr("Adresse courriel ou identifiant")}
                   <input
                     required
                     pattern=".*\S.*"
@@ -264,7 +260,7 @@ export function SecureSignIn({
                 </label>
               )}
               <label>
-                {otp ? "Code de vérification" : "Mot de passe"}
+                {otp ? tr("Code de vérification") : tr("Mot de passe")}
                 <input
                   key={otp ? "otp" : "password"}
                   type="password"
@@ -277,21 +273,20 @@ export function SecureSignIn({
                 />
               </label>
               <p className="ob-private-note">
-                Open-bot transmet vos identifiants au site sans les enregistrer
-                ni les montrer à l’agent.
+                {tr("Open-bot transmet vos identifiants au site sans les enregistrer ni les montrer à l’agent.")}
               </p>
               <button type="submit">
                 {otp
-                  ? "Vérifier le code et partager"
+                  ? tr("Vérifier le code et partager")
                   : state === "rejected"
-                    ? "Vérifier et partager"
-                    : "Se connecter et partager"}
+                    ? tr("Vérifier et partager")
+                    : tr("Se connecter et partager")}
               </button>
             </form>
           )}
           {site.recovery && !otp && !waiting && state !== "denied" && (
             <a href={site.recovery} target="_blank" rel="noopener noreferrer">
-              Mot de passe oublié ? ↗
+              {tr("Mot de passe oublié ? ↗")}
             </a>
           )}
         </>
@@ -302,7 +297,7 @@ export function SecureSignIn({
             type="button"
             onClick={() => onOpenThread(item.coordinator ?? item.threadId)}
           >
-            Ouvrir le fil
+            {tr("Ouvrir le fil")}
           </button>
         )}
         <button
@@ -311,8 +306,8 @@ export function SecureSignIn({
           onClick={() => void send("cancel")}
         >
           {expired || state === "denied"
-            ? "Fermer la demande"
-            : "Annuler la demande"}
+            ? tr("Fermer la demande")
+            : tr("Annuler la demande")}
         </button>
         {!expired &&
           !["checking", "cancelling", "loading", "approval", "denied"].includes(
@@ -329,11 +324,11 @@ export function SecureSignIn({
                 void send("status")
               }}
             >
-              {later ? "Reprendre" : "Vérifier l’état"}
+              {later ? tr("Reprendre") : tr("Vérifier l’état")}
             </button>
           ) : (
             <button type="button" onClick={() => setLater(true)}>
-              Plus tard
+              {tr("Plus tard")}
             </button>
           ))}
       </footer>
