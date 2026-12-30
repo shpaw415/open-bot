@@ -1101,7 +1101,8 @@ describe("docs drift", () => {
       stress.indexOf("ob-plugin publish ~/plugins-create/NAME --dev"),
     )
     cites(review, "ob-thread council close")
-    cites(review, '"verdict":"approve"')
+    cites(review, "Score: 8.5/10")
+    cites(review, "--effort LEVEL")
     cites(review, "Self-review never substitutes")
     cites(review, "No waiver")
     cites(review, "follow the `watchdog` skill")

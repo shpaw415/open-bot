@@ -229,13 +229,7 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
           retryUiPage = false
           return fixtureResponse(
             claude,
-            JSON.stringify({
-              verdict: "changes-requested",
-              checked: ["navigation"],
-              blockers: [pageBlocker],
-              recommendations: [],
-              unverified: [],
-            }),
+            `Score: 6/10\nRequired: ${pageBlocker}\nChecked: navigation`,
           )
         }
         const checked = sources.flatMap((_, i) =>
@@ -273,15 +267,13 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
           JSON.stringify({ reads: [{ filePath: `${path}/extra.ts` }] }),
         )
       const reject = requestChanges && ui && body.includes(blocker)
-      const reply = {
-        verdict: reject ? "changes-requested" : "approve",
-        checked: [...sources, "extra.ts"],
-        recommendations: [],
-        // The reviewer explicitly rejects but only reports the new defect.
-        blockers: reject ? [laterBlocker] : [],
-        unverified: [],
-      }
-      return fixtureResponse(claude, JSON.stringify(reply))
+      // The reviewer explicitly requires a fix but only reports the new defect.
+      const reply = [
+        reject ? "Score: 6/10" : "Score: 10/10",
+        ...(reject ? [`Required: ${laterBlocker}`] : []),
+        ...[...sources, "extra.ts"].map((file) => `Checked: ${file}`),
+      ]
+      return fixtureResponse(claude, reply.join("\n"))
     },
   })
   const codexHome = `${home}/.codex`
@@ -480,6 +472,9 @@ requires_openai_auth = true
       const finished = await pluginCouncil(db, user, { action: "finish", path })
       assert.ok(finished.approvedAt)
       assert.equal(finished.diagnostics.length, 4)
+      assert.ok(
+        finished.diagnostics.every((d: { score: number }) => d.score === 10),
+      )
       await verifyStops(finished.members, finished.diagnostics)
       assert.ok(calls.every((c) => c.claude === (providerId === "claude-code")))
       for (const c of calls) {

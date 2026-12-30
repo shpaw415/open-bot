@@ -9,7 +9,12 @@ import {
   validatePluginManifest,
 } from "@open-bot/plugin-kit"
 import { marketplaceWriteAuth, touchApiKey } from "../../lib/auth"
-import { getPluginRow, getVersionRow, pluginFromRow } from "../../lib/db"
+import {
+  getPluginRow,
+  getVersionRow,
+  pluginFromRow,
+  publicationDependencies,
+} from "../../lib/db"
 import { revalidatePluginPage } from "../../lib/page-cache"
 import { inlineReadmeImages } from "../../lib/readme-images"
 import { publishOwnerAllowed, shouldQueueReview } from "../../lib/review-state"
@@ -126,6 +131,12 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
       { status: 400 },
     )
   }
+  const dependencies = await publicationDependencies(DB, manifest)
+  if (dependencies.error)
+    return Response.json(
+      { error: dependencies.error, code: "dependency_unavailable" },
+      { status: 409 },
+    )
   const quota = await claimPublishQuota(
     DB,
     writer.userId,

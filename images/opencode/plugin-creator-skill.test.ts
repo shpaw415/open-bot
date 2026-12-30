@@ -33,6 +33,53 @@ const REFERENCE_DOCS = [
 ]
 
 describe("plugin-creator seed skill", () => {
+  test("new builds wait for effort and an explicit start before creating any files", () => {
+    const read = (file: string) => readFileSync(join(skillDir, file), "utf8")
+    const plan = read("directive.md")
+    const review = read("review.md")
+    const choice = plan.indexOf("ob-ask choice --session SESSION")
+    const start = plan.indexOf("ob-ask question --session SESSION")
+    expect(choice).toBeGreaterThan(0)
+    expect(start).toBeGreaterThan(choice)
+    expect(plan.indexOf("Right after scaffolding")).toBeGreaterThan(start)
+    expect(plan).toContain("even a fully specified one")
+    expect(plan).toContain("use more AI tokens")
+    expect(plan).toContain("Start development")
+    expect(plan).toContain("present the revised plan")
+    expect(plan).toContain("Wait for an explicit start")
+    for (const [level, target] of [
+      ["Minimal", "7"],
+      ["Medium", "8.5"],
+      ["High", "10"],
+    ]) {
+      expect(plan).toContain(`--option "${level} · ${target}/10`)
+      expect(review).toContain(`\`${level!.toLowerCase()}\` | ${target}/10`)
+    }
+    for (const guide of [index, review, read("../stress-test/SKILL.md")])
+      expect(guide).toContain(
+        "ob-plugin council start DIR --from SESSION --effort LEVEL",
+      )
+    expect(review).toContain("Never average")
+    expect(review).toContain("required fix prevents approval")
+    for (const guide of [read("shape.md"), read("manifest.md"), review]) {
+      expect(guide).toContain("opencode.agentsMd")
+      expect(guide).toContain("persona")
+      expect(guide).toContain("global")
+    }
+    for (const guide of [
+      read("manifest.md"),
+      read("publish.md"),
+      read("tools-cron.md"),
+      review,
+    ])
+      expect(guide).toContain("optionalDependencies")
+    expect(read("tools-cron.md")).not.toContain(
+      "Companion plugins are optional",
+    )
+    expect(read("publish.md")).toContain("review.versions")
+    expect(read("publish.md")).toContain("ob-plugin info ID")
+  })
+
   test("the index is loadable and points at every card", () => {
     expect(index).toContain("name: plugin-creator")
     for (const card of [...CARDS, ...REFERENCE_DOCS]) {
@@ -182,8 +229,10 @@ describe("plugin-creator seed skill", () => {
     expect(review).toContain('--role "UI/UX"')
     expect(review).toContain("Whenever the plugin has a dashboard")
     expect(review).toContain("read-only")
-    expect(review).toContain('"verdict":"approve"')
-    expect(review).toContain('"verdict":"changes-requested"')
+    expect(review).toContain("Score: 8.5/10")
+    expect(review).toContain("Change:")
+    expect(review).toContain("Required:")
+    expect(review).not.toContain('"verdict"')
     expect(review).toContain("Self-review never substitutes for the council")
     expect(review).toContain("never retry or evade a watchdog stop")
     expect(review).toContain("ob-thread council close")

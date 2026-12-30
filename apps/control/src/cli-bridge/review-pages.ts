@@ -1,6 +1,7 @@
 // OpenCode keeps the full transcript. Only the isolated CLI's view is paged.
 // The brief and first read batch (checklist, manifest, directive and skill
 // index) stay verbatim on every page. Never split or clip a read result.
+import { parseScore } from "./review-score"
 import { reviewReplayErrors } from "./providers"
 
 export const REVIEW_HISTORY_BYTES = 1024 * 1024
@@ -76,7 +77,14 @@ async function pageNotes(
   replay: string,
   checkpoint: CheckpointRequest,
 ): Promise<Notes> {
-  const draft = parse(await checkpoint(replay, false))
+  const first = await checkpoint(replay, false)
+  const score = first.trimStart().startsWith("Score:")
+    ? parseScore(first)
+    : null
+  if (score && !score.ok) invalid()
+  // An early final score can trigger the same single correction as the
+  // legacy JSON report. Neither format can approve an intermediate page.
+  const draft = score ? { blockers: score.blockers } : parse(first)
   if (validNotes(draft)) return draft
 
   // A reviewer can follow the pinned final-report schema too early. Never

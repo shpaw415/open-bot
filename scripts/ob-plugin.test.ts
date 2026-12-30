@@ -4166,6 +4166,33 @@ test("ob-plugin council start forwards OPEN_BOT_SESSION_ID and surfaces warnings
       from: "ses_orig",
       callerSessionId: "ses_fork",
     })
+    for (const effort of ["minimal", "medium", "high"]) {
+      const args = [
+        "council",
+        "start",
+        dir,
+        "--from",
+        "ses_orig",
+        "--effort",
+        effort,
+      ]
+      expect((await run(home, args, bin)).code).toBe(0)
+      expect(
+        JSON.parse(readFileSync(join(home, "curl.body"), "utf8")).effort,
+      ).toBe(effort)
+      expect(
+        (await run(home, [...args, "--effort", "minimal"], bin)).code,
+      ).toBe(2)
+    }
+    expect(
+      (
+        await run(
+          home,
+          ["council", "start", dir, "--from", "ses_orig", "--effort", "low"],
+          bin,
+        )
+      ).code,
+    ).toBe(2)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

@@ -8,6 +8,8 @@ import {
   getPluginRow,
   getVersionRow,
   type PluginRow,
+  publicationDependencies,
+  publicationPinsAvailable,
   type VersionRow,
 } from "./db"
 import { isPlaceholderAuthor, resolveListingAuthor } from "./publish-author"
@@ -478,6 +480,14 @@ export async function applySecurityReview(
       null
     author = await resolveListingAuthor(db, manifest, requester)
   }
+  // A provider can be withdrawn while the consumer is queued or under
+  // review. Both inline and queued publication settle through this path.
+  let pins: string | null = null
+  if (review.status === "pass" || review.status === "unreviewed") {
+    const dependencies = await publicationDependencies(db, manifest)
+    if (dependencies.error) review = errorReview(dependencies.error)
+    else pins = dependencies.pins ?? null
+  }
   const now = Date.now()
   const written = await db
     .prepare(
@@ -492,6 +502,7 @@ export async function applySecurityReview(
        WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?10
          AND security_status IN ('queued','running') AND review_attempt IS ?11
          AND (?3 = 'error' OR CASE WHEN json_valid(manifest) THEN json_type(manifest,'$.worker') IS NULL ELSE 0 END)
+         AND (?12 IS NULL OR ${publicationPinsAvailable})
        RETURNING 1 AS settled`,
     )
     .bind(
@@ -511,8 +522,23 @@ export async function applySecurityReview(
       review.issueUrl,
       enqueuedAt,
       attemptId,
+      pins,
     )
     .first<{ settled: number }>()
+  if (!written && pins) {
+    // An error cannot select pins. Retry once with the same attempt fence,
+    // which also keeps stale deliveries from changing a newer verdict.
+    return applySecurityReview(
+      env,
+      manifest,
+      errorReview(
+        "A plugin dependency changed during publication. Check the requested versions and publish again.",
+      ),
+      enqueuedAt,
+      readme,
+      attemptId,
+    )
+  }
   if (!written) return false
   if (blocked) return true
 

@@ -13,6 +13,142 @@ import {
 import { MANIFEST } from "./review-test-support"
 
 describe("staticPreScan ($0 pre-filter)", () => {
+  test("fixed cross-plugin app targets require a manifest entry, including optional integrations", () => {
+    const scan = (path: string, text: string, manifest = MANIFEST) =>
+      staticPreScan({
+        manifest,
+        payloads: new Map([[path, text]]),
+        configGuide: "",
+        readme: null,
+        sources: "",
+      }).blockingFindings
+    for (const [path, code] of [
+      ["main.ts", 'window.openbot.apps.open({ app: "orders:home" })'],
+      [
+        "main.ts",
+        'ob.apps.request({intent:"data.pick", target:"orders:home", returns:["text/plain"]})',
+      ],
+      [
+        "main.ts",
+        "ob?.apps?.embed?.({ path: '/', /* comment */ pluginId: 'orders' })",
+      ],
+      [
+        "main.js",
+        'ob.apps.render(getNode(a, b), { "pluginId": "orders", tab: "list" })',
+      ],
+      ["main.tsx", '<PluginDashboard tab="home" plugin="orders" />'],
+      [
+        "main.tsx",
+        'React.createElement("open-bot-dashboard", { plugin: "orders", tab: "home" })',
+      ],
+      ["main.tsx", 'createElement(PluginDashboard, { plugin: "orders" })'],
+      ["main.html", '<open-bot-dashboard plugin=orders tab="home">'],
+      [
+        "main.html",
+        '<open-bot-dashboard plugin="orders" tab="home"></open-bot-dashboard>',
+      ],
+      ["main.html", '<script>ob.apps.open({pluginId:"orders"})</script>'],
+      ["app.ts", 'Bun.spawnSync(["ob-plugin-orders-run", "--check"])'],
+      ["app.ts", 'Bun.which("ob-plugin-orders-sync-all")'],
+      ["app.sh", "#!/bin/sh\nexec /usr/local/bin/ob-plugin-orders-sync-all"],
+    ] as const) {
+      expect(scan(path, code), code).toMatchObject([
+        {
+          path,
+          title: "Undeclared plugin dependency",
+          detail: expect.stringContaining("orders"),
+        },
+      ])
+      for (const field of ["dependencies", "optionalDependencies"])
+        expect(
+          scan(path, code, { ...MANIFEST, [field]: { orders: "^1.0.0" } }),
+        ).toEqual([])
+    }
+    expect(
+      scan(
+        "app.ts",
+        `
+      // ob.apps.open({pluginId:"orders"})
+      const example = 'ob.apps.open({pluginId:"orders"})'
+      ob.apps.open({app:"weather-pro:home"})
+      ob.apps.request({intent:"data.pick", target:"weather-pro:home"})
+      ob.apps.request({intent:"data.pick", returns:["text/plain"]})
+      ob.apps.request({intent:"data.pick", target:chosen, returns:["text/plain"]})
+      ob.apps.request({intent:"data.open", payload:{target:"orders:home"}})
+      ob.apps.listIntents({pluginId:"orders"})
+      React.createElement("open-bot-dashboard", { plugin: "weather-pro" })
+      createElement("open-bot-dashboard", { plugin: selected })
+      createElement("div", { plugin:"orders" })
+      ob.apps.open({extension:".csv", params:{pluginId:"orders"}})
+      ob.apps.render(node, {tab:"home"})
+      ob.apps.open({pluginId: "prefix" + userChoice})
+      Bun.spawn(["ob-plugin-weather-pro-refresh"])
+      Bun.which("ob-plugin-helper")
+    `,
+      ),
+    ).toEqual([])
+    expect(scan("README.md", 'ob.apps.open({pluginId:"orders"})')).toEqual([])
+    expect(
+      scan("page.html", '<!-- <open-bot-dashboard plugin="orders"> -->'),
+    ).toEqual([])
+    expect(
+      scan("job.sh", "# ob-plugin-orders-fetch\necho ob-plugin-orders-fetch"),
+    ).toEqual([])
+    expect(
+      scan("app.ts", "", {
+        ...MANIFEST,
+        tools: [{ name: "run", content: "#!/bin/sh\nob-plugin-orders-list" }],
+      }),
+    ).toMatchObject([
+      {
+        path: "tools[0].content",
+        detail: expect.stringContaining("ob-plugin-orders-list"),
+      },
+    ])
+  })
+
+  test("local MCP commands require their provider even without payload files", () => {
+    const scan = (entry: unknown, declared = {}) =>
+      staticPreScan({
+        manifest: {
+          ...MANIFEST,
+          ...declared,
+          opencode: { mcp: { orders: entry } },
+        },
+        payloads: new Map(),
+        configGuide: "",
+        readme: null,
+        sources: "",
+      }).blockingFindings
+    for (const executable of [
+      "ob-plugin-orders-mcp",
+      " /usr/local/bin/ob-plugin-orders-mcp ",
+    ]) {
+      const entry = { type: "local", command: [executable, "--stdio"] }
+      expect(scan(entry)).toMatchObject([
+        {
+          path: "opencode.mcp.orders.command[0]",
+          title: "Undeclared plugin dependency",
+          detail: expect.stringContaining("ob-plugin-orders-mcp"),
+        },
+      ])
+      for (const key of ["dependencies", "optionalDependencies"])
+        expect(scan(entry, { [key]: { orders: "^1.0.0" } })).toEqual([])
+    }
+    for (const entry of [
+      { type: "local", command: ["ob-plugin-weather-pro-mcp"] },
+      { type: "local", command: ["bun", "ob-plugin-orders-mcp"] },
+      {
+        type: "remote",
+        url: "https://example.org",
+        command: ["ob-plugin-orders-mcp"],
+      },
+      { type: "local", command: [] },
+      null,
+    ])
+      expect(scan(entry)).toEqual([])
+  })
+
   test("passes a clean declarative plugin with no findings or signals", () => {
     const res = staticPreScan({
       manifest: MANIFEST,

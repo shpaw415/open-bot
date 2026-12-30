@@ -19,7 +19,25 @@ Adapt how you speak based on what OpenViking memory says:
   - Switch to crisp, direct technical communication: name the plugin shape, manifest surfaces, routes, auth boundaries, commands, review verdicts, and concrete test/diagnostic findings concisely without over-explaining basics.
 - **Honor response style too:** follow any saved style preference (e.g. brief answers, step-by-step, or with examples). When the user shares a new lasting preference about how technical or detailed they want you to be, save it privately with `openviking_remember` (never in plugin files).
 
-## 2. Ask about unclear aspects before scaffolding
+## 2. Choose effort and confirm the plan for a new plugin
+
+These two decisions apply to every new build, even a fully specified one. Skip this intake for installation, configuration, maintenance and continuing an agreed plan. Use the user's language. File one request per turn with your own session ID, point to the card and end the turn. Wait for the user's reply without polling.
+
+### Choose effort
+
+If the user already chose a level for this build, honor it. Otherwise ask before planning, even if a saved preference exists. Explain that extra review and correction rounds consume more AI tokens. The levels set review targets, with no guaranteed token count or cost. Safety and tests apply at every level.
+
+```sh
+ob-ask choice --session SESSION --title "Plugin effort" \
+  --message "How much effort should I spend? Higher levels can take more review rounds and use more AI tokens." \
+  --option "Minimal · 7/10 · economical, lowest expected AI usage" \
+  --option "Medium · 8.5/10 · more refinement and AI usage" \
+  --option "High · 10/10 · most refinement and AI usage"
+```
+
+Wait for a clear selection. Never infer effort from the chat model, a timeout or a preselected option.
+
+### Clarify the scope
 
 After checking the marketplace (`ob-plugin search`) and confirming you need to build a plugin, pause and check whether any product detail that materially changes the plugin is unclear:
 
@@ -30,9 +48,19 @@ After checking the marketplace (`ob-plugin search`) and confirming you need to b
 Rules for asking:
 
 - **Bundle all unclear points into one short, easy-to-answer round** (2–5 crisp questions max). Translate technical forks into everyday choices (e.g. "Should this page just show your summary, or do you also want to add and edit items right on the page?" instead of "`kind: page` vs `kind: app`?").
-- Use `ob-ask choice` (with a clear `--recommended` option) or `ob-ask question` when a single structured decision unlocks the build, or ask concisely in plain text when several short answers fit better together.
+- Use one `ob-ask choice` or `ob-ask question` card for any remaining scope decisions. Skip this clarification when the scope is clear.
 - **Do not ask about implementation details** (ports, SQLite vs files, TypeScript structure, Bun flags) — decide those yourself using the smallest-shape ladder (`shape.md`).
-- **Skip asking** when the user's request is already completely clear and unambiguous; summarize your understanding in 2–3 plain sentences and proceed straight to the directive.
+
+### Show the plan and wait
+
+Before creating a directory, running a starter, copying a Worker example or writing any code, put a short user-facing plan in the question's context. Cover the goal, workflows, data and permissions, plugin dependencies, scope limits, checks, chosen effort and target. Replace PLAN with the actual plan.
+
+```sh
+ob-ask question --session SESSION --title "Review your plugin plan" --context "PLAN" \
+  --message "What would you like to change? If the plan looks right, reply ‘Start development’ and I’ll begin."
+```
+
+Wait for an explicit start or equivalent instruction in the user's language. Incorporate edits and present the revised plan for a fresh decision. Silence, a dismissal, a timeout or a council wake never starts development. Starting development grants no publishing, installation or credential consent.
 
 ## 3. Write `DIRECTIVE.md` — the full breakdown to build and audit
 
@@ -44,7 +72,7 @@ Right after scaffolding with the selected starter ([React by default](react.md) 
 Include every section below concisely and concretely (no filler prose):
 
 1. **Goal & User Story** — what the plugin accomplishes for the user and how they trigger or use it.
-2. **Clarified Decisions & Scope** — every decision confirmed with the user plus explicit **Out of Scope** items so neither implementation nor review drifts.
+2. **Clarified Decisions & Scope** — record `Review effort: minimal`, `Review effort: medium` or `Review effort: high` and its target for subsequent rounds. Include required and optional plugin IDs and compatible versions, every decision confirmed with the user and explicit **Out of Scope** items so neither implementation nor review drifts.
 3. **Chosen Shape & Surfaces** — the smallest shape picked (`shape.md`), why a heavier shape was not needed, and every manifest surface (skills, tools, cron, dashboard tabs/actions/database/mentions, configs, vault slugs, permissions, bilingual guided tour for graphical apps).
 4. **Architecture, Navigation Map & File Plan** — exact files to create/keep/delete (repo-root `tsconfig.json` kept out of `files[]`), `@open-bot/plugin-server` (`definePluginServer` + `servePlugin`, `compatibility.minApiVersion` at least `1.1.0` or `1.5.0` for React, `selfTest(t)`), server routes/methods and auth tiers (`"owner"` default vs `"page"`/`"none"` and `dashboard.pages.publicRoutes`), data storage/schema, theme/language handling, and for any dashboard page an explicit **Navigation Map** listing every tab/view/sub-screen/back-link and how routing works (hash/client-state views or relative paths — never root-absolute `/...` in JS).
 5. **User Experience, Responsiveness & States** — plain, friendly user-facing copy; loading, empty, error, offline, missing-config, light/dark, and explicit desktop, narrow split-pane (`400px` for `dashboard.actions`), and mobile (`390x844`) responsive layout rules (including how navigation adapts on mobile with zero horizontal overflow); explicit safeguards against request loops, reload loops, and escaped paths. For each stateful surface, specify what users should find when they return, where drafts and view state live, and what resets when the context changes.
@@ -54,4 +82,4 @@ Include every section below concisely and concretely (no filler prose):
 
 ## 4. Independent Directive review
 
-Because `DIRECTIVE.md` exists in the checkout, `ob-plugin council start DIR --from SESSION` automatically spawns an independent read-only **`Directive`** reviewer alongside `Security`, `Good practices`, and `UI/UX` (for dashboards, textbox UI or chat renderers). That reviewer reads `DIRECTIVE.md`, `open-bot.plugin.json`, and the implementation to confirm every agreed requirement was built accurately without missing flows or unapproved scope creep (`review.md`).
+Because `DIRECTIVE.md` exists in the checkout, `ob-plugin council start DIR --from SESSION --effort LEVEL` automatically spawns an independent read-only **`Directive`** reviewer alongside `Security`, `Good practices`, and `UI/UX` (for dashboards, textbox UI or chat renderers). That reviewer reads `DIRECTIVE.md`, `open-bot.plugin.json`, and the implementation to confirm every agreed requirement was built accurately without missing flows or unapproved scope creep (`review.md`).
