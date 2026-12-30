@@ -8,6 +8,7 @@
   "repo": "shpaw415/open-bot",
   "category": "utilities",
   "compatibility": { "minApiVersion": "1.9.0" },
+  "optionalDependencies": { "stock-dashboard": "^1.0.0" },
   "permissions": { "modals": true },
   "files": [
     { "name": "server.ts", "source": "server.ts", "exec": true },

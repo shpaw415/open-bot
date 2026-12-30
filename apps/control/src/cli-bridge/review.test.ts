@@ -158,7 +158,7 @@ printf '%s\\n' "$REPLY"
           type: "result",
           subtype: "success",
           stop_reason: "end_turn",
-          result: JSON.stringify(reply),
+          result: typeof reply === "string" ? reply : JSON.stringify(reply),
         }),
       },
     )
@@ -240,8 +240,32 @@ printf '%s\\n' "$REPLY"
       verdict: "changes-requested",
       blockers: [later, blocker],
     })
+    const scored = [
+      {
+        role: "system",
+        content: reviewEnvelope({
+          root,
+          viewDir,
+          directive: true,
+          scored: true,
+          system: "Checklist",
+        }),
+      },
+      ...paged.slice(1),
+    ]
+    const ignored = await ask("Score: 10/10\nChecked: guard", [], scored)
+    expect(ignored).toContain("could not verify a page checkpoint")
+    expect(ignored).not.toMatch(/high: access|finish_reason|Score: /)
+    const changes = await ask(
+      `Score: 8/10\nRequired: ${later}\nChecked: guard`,
+      [],
+      scored,
+    )
+    expect(changes).toContain("Score: 8/10")
+    expect(changes).toContain(`Required: ${later}`)
+    expect(changes).toContain(`Required: ${blocker}`)
     const starts = readFileSync(join(home, "starts"), "utf8").trim().split("\n")
-    expect(starts).toHaveLength(invalid.length + 5)
+    expect(starts).toHaveLength(invalid.length + 7)
     for (const args of starts) {
       expect(args).toContain(
         "--safe-mode --restricted --tools  --strict-mcp-config",

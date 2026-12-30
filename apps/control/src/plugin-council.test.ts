@@ -87,6 +87,10 @@ const report = {
   blockers: [],
   unverified: [],
 }
+const perfect = "Score: 10/10\nChecked: permissions"
+const required = (change: string) =>
+  "Score: 6/10\nChecked: permissions\nRequired: " + change
+
 function transcript(prompt: string, result: unknown = report) {
   return [
     { info: { role: "user" }, parts: [{ type: "text", text: prompt }] },
@@ -105,7 +109,12 @@ function transcript(prompt: string, result: unknown = report) {
     },
     {
       info: { role: "assistant", finish: "stop", time: { completed: 123 } },
-      parts: [{ type: "text", text: JSON.stringify(result) }],
+      parts: [
+        {
+          type: "text",
+          text: typeof result === "string" ? result : JSON.stringify(result),
+        },
+      ],
     },
   ]
 }
@@ -148,6 +157,132 @@ test("approval requires one finished, uncapped read-only turn and a complete ver
     [...good, { info: { role: "assistant", finish: "length" } }],
   ])
     expect(approves(bad, path, 512)).toBe(false)
+})
+
+test("scored reviews reject invalid or contradictory reports and require checked evidence", () => {
+  const inspect = (text: string) =>
+    inspectReviewReport(
+      transcript("review", text),
+      path,
+      512,
+      "Security",
+      "minimal",
+    )
+  for (const score of ["-1", "10.1", "NaN", "7.00", "9/10", "07", "8e0"]) {
+    expect(
+      inspect(`Score: ${score}/10\nChecked: auth\nChange: explain errors`).ok,
+    ).toBe(false)
+  }
+  for (const text of [
+    JSON.stringify(report),
+    "Score: 8/10\nChecked: auth",
+    "Score: 8/10\nChecked: auth\nChange: none",
+    "Score: 10/10",
+    perfect + "\nRequired: fix auth",
+    perfect + "\nChange: clarify error",
+    perfect + "\nScore: 10/10",
+    perfect + "\nUnchecked: entrypoint",
+    perfect + "\nRequired: ",
+  ])
+    expect(inspect(text).ok, text).toBe(false)
+  const token = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
+  const result = inspect(
+    `Score: 9/10\nRequired: remove ${token} from setup\nChecked: auth`,
+  )
+  expect(result).toMatchObject({
+    ok: true,
+    score: 9,
+    target: 7,
+    verdict: "changes-requested",
+  })
+  expect(JSON.stringify(result)).not.toContain(token)
+  expect(inspect(required("fix setup").replace("6/10", "0/10"))).toMatchObject({
+    score: 0,
+  })
+  // An open legacy review and a scored council cannot exchange reports.
+  expect(
+    inspectReviewReport(transcript("old", report), path, 512),
+  ).toMatchObject({ verdict: "approve" })
+  expect(inspectReviewReport(transcript("old", perfect), path, 512).ok).toBe(
+    false,
+  )
+})
+
+for (const [effort, target] of [
+  ["minimal", 7],
+  ["medium", 8.5],
+  ["high", 10],
+] as const) {
+  test(`${effort} requires every role at ${target}/10, including after resume and close`, async () => {
+    await withReview(async ({ db, started, prompts, verdicts }) => {
+      const member = started.members[1]!
+      const prompt = prompts.get(member.sessionId)!
+      expect(prompt).toContain(`Review effort: ${effort}`)
+      expect(prompt).toContain("undeclared dependencies")
+      expect(prompt).not.toContain("Return only JSON")
+      const scored = (score: number) =>
+        `Score: ${score}/10\nChecked: permissions\nChange: ui.ts, group related options`
+      const finish = () => pluginCouncil(db, user, { action: "finish", path })
+      verdicts.set(member.sessionId, scored(target - 0.1))
+      await expect(finish()).rejects.toMatchObject({
+        code: "review_incomplete",
+      })
+      await expect(
+        pluginCouncil(db, user, { action: "resume", path, effort: "minimal" }),
+      ).rejects.toMatchObject({ code: "review_effort" })
+      const resumed = (await pluginCouncil(db, user, {
+        action: "resume",
+        path,
+      })) as typeof started
+      expect(resumed.members).toHaveLength(1)
+      const id = resumed.members[0]!.sessionId
+      expect(prompts.get(id)).toBe(prompt)
+      verdicts.set(id, target === 10 ? perfect : scored(target))
+      expect(await finish()).toMatchObject({ approvedAt: expect.any(Number) })
+      db.deleteCouncil(started.councilId, user.id)
+      expect(await finish()).toMatchObject({
+        source: "receipt",
+        diagnostics: expect.arrayContaining([
+          expect.objectContaining({ role: member.role, score: target, target }),
+        ]),
+      })
+      expect(
+        await pluginCouncil(db, user, { action: "check", path }),
+      ).toMatchObject({ approved: true })
+    }, effort)
+  })
+}
+
+test("a later invalid score invalidates approval without losing the other roles", async () => {
+  await withReview(async ({ db, started, verdicts }) => {
+    const finish = () => pluginCouncil(db, user, { action: "finish", path })
+    expect(await finish()).toMatchObject({ approvedAt: expect.any(Number) })
+    const security = started.members.find(
+      (member) => member.role === "Security",
+    )!
+    verdicts.set(security.sessionId, "Score: 8/10\nChecked: auth")
+    await expect(finish()).rejects.toMatchObject({ code: "review_incomplete" })
+    db.deleteCouncil(started.councilId, user.id)
+    await expect(finish()).rejects.toMatchObject({
+      code: "review_membership_changed",
+    })
+    await expect(
+      pluginCouncil(db, user, { action: "check", path }),
+    ).rejects.toMatchObject({ code: "plugin_review_required" })
+    const resumed = await pluginCouncil(db, user, { action: "resume", path })
+    expect(resumed).toMatchObject({ resumedRoles: ["Security"] })
+  }, "minimal")
+})
+
+test("unsupported review efforts fail before creating a council", async () => {
+  for (const effort of ["low", "", null, 7, "constructor"])
+    await expect(
+      pluginCouncil({} as ReturnType<typeof openDatabase>, user, {
+        action: "start",
+        path,
+        effort,
+      }),
+    ).rejects.toMatchObject({ code: "review_effort" })
 })
 
 test("CLI → control → recorded council → closed receipt → snapshot install and exact tag check", async () => {
@@ -209,12 +344,8 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
           transcript(
             prompts.get(id) ?? "",
             reject && id === "ses_3"
-              ? {
-                  ...report,
-                  verdict: "changes-requested",
-                  blockers: [blocker],
-                }
-              : report,
+              ? required(blocker)
+              : perfect,
           ),
         )
       return new Response(null, { status: 404 })
@@ -318,7 +449,7 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
   try {
     expect((await post("install", { path, confirm: true })).status).toBe(409)
     expect((await post("publish", { manifest })).status).toBe(409)
-    const started = await cli("start")
+    const started = await cli("start", "--effort", "medium")
     expect(started.code, started.err).toBe(0)
     const { councilId } = JSON.parse(started.out)
     expect(prompts.size).toBe(3)
@@ -335,11 +466,14 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
     expect(db.delegationWatchesByCouncil(user.id, councilId)).toHaveLength(3)
     expect((await cli("finish")).err).toContain("Security")
     busy = false
-    expect((await cli("finish")).err).toContain("UI/UX")
+    const rejected = await cli("finish")
+    expect(rejected.code).toBe(1)
+    expect(rejected.err).toContain("[UI/UX] 6/10 · target 8.5/10")
+    expect(rejected.err).toContain(blocker)
     expect((await cli("test")).code).toBe(1)
     const history = (await cli("history")).out
     expect(history).toStartWith("Security: approved")
-    expect(history).toContain("UI/UX: changes-requested")
+    expect(history).toContain("UI/UX: changes-requested · 6/10 · target 8.5/10")
     expect(history).toContain(blocker)
     const shown = (await cli("show", "--role", "UI/UX")).out
     expect(shown).toContain(blocker)
@@ -356,6 +490,11 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
     reject = false
     const finished = await cli("finish")
     expect(finished.code, finished.err).toBe(0)
+    expect(finished.out).toContain("[Security] 10/10 · target 10/10")
+    expect(finished.out).not.toContain('"blockers"')
+    expect(
+      JSON.parse((await cli("finish", "--json")).out).diagnostics[0].score,
+    ).toBe(10)
     expect((await cli("check")).code).toBe(1)
     db.deleteCouncil(next.councilId, user.id)
     expect(JSON.parse((await cli("check")).out)).toEqual({
@@ -1015,6 +1154,7 @@ async function withReview(
     dir: string
     upstreamReads: ReviewReads
   }) => Promise<void>,
+  effort?: string,
 ) {
   const home = mkdtempSync(join(tmpdir(), "ob-review-recover-"))
   const dir = join(home, "example")
@@ -1060,7 +1200,7 @@ async function withReview(
       if (route.endsWith("/message")) {
         const rows = transcript(
           prompts.get(id) ?? "",
-          verdicts.get(id) ?? report,
+          verdicts.get(id) ?? perfect,
         )
         return Response.json(
           upstreamReads.messages
@@ -1102,6 +1242,7 @@ async function withReview(
       action: "start",
       path,
       from: "ses_parent",
+      effort,
     })) as { councilId: string; members: { role: string; sessionId: string }[] }
     await run({
       db,
@@ -1129,7 +1270,7 @@ const isolated = {
 function compactedReview(
   sessionID: string,
   prompt: string,
-  result: unknown = report,
+  result: unknown = perfect,
 ) {
   const created = Date.now() - 2_100_000
   const model = { ...isolated }
@@ -1570,7 +1711,7 @@ test("#586 finish and resume recover the original verdict only with bound eviden
     review = compactedReview(id, "changed brief")
     await expect(finish()).rejects.toThrow("prompt_mismatch")
     review = compactedReview(id, prompt, "invalid")
-    await expect(finish()).rejects.toThrow("invalid_json")
+    await expect(finish()).rejects.toThrow("invalid_score")
     review = compactedReview(id, prompt)
     review.evidence.info.parentID = "other"
     await expect(finish()).rejects.toThrow("compaction_unbound")
@@ -1652,17 +1793,17 @@ test("#586 an already replaced reviewer can recover a compacted rejection withou
         effort: null,
       })
       const blocker = "high: invalid permissions"
-      const review = compactedReview(id, prompts.get(id) ?? "", {
-        ...report,
-        verdict: "changes-requested",
-        blockers: [blocker],
-      })
+      const review = compactedReview(
+        id,
+        prompts.get(id) ?? "",
+        required(blocker),
+      )
       upstreamReads.messages = (session, rows) =>
         session === id ? review.rows : rows
       const finish = () => pluginCouncil(db, user, { action: "finish", path })
-      await expect(finish()).rejects.toThrow("changes-requested")
+      await expect(finish()).rejects.toThrow("changes requested")
       db.deleteCouncil(started.councilId, user.id)
-      await expect(finish()).rejects.toThrow("changes-requested")
+      await expect(finish()).rejects.toThrow("changes requested")
       expect(
         await pluginCouncil(db, user, { action: "show", path }),
       ).toMatchObject({
@@ -1962,11 +2103,7 @@ test("#391 a mixed finish keeps valid blockers in history without granting appro
       if (member.role === "Good practices")
         verdicts.set(member.sessionId, "invalid")
       if (member.role === "UI/UX")
-        verdicts.set(member.sessionId, {
-          ...report,
-          verdict: "changes-requested",
-          blockers: [blocker],
-        })
+        verdicts.set(member.sessionId, required(blocker))
     }
     await expect(
       pluginCouncil(db, user, { action: "finish", path }),
@@ -2004,7 +2141,7 @@ test("#391 a mixed finish keeps valid blockers in history without granting appro
 test("#385/#383 partial persistence, receipt finalization after close, role rebind, and --resume", async () => {
   await withReview(async ({ db, started, prompts, verdicts }) => {
     const uiMember = started.members.find((m) => m.role === "UI/UX")!
-    // Make UI/UX return invalid JSON on first finish attempt while Security + Good practices approve.
+    // UI/UX returns an invalid score while Security and Good practices approve.
     verdicts.set(uiMember.sessionId, "not-an-object")
     let failed: unknown = null
     try {
@@ -2026,7 +2163,7 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
     expect(shown.savedReports["Good practices"]?.approved).toBe(true)
     expect(
       shown.lastAttempt.diagnostics.find((d) => d.role === "UI/UX")?.reason,
-    ).toBe("invalid_json")
+    ).toBe("invalid_score")
 
     const token = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
     verdicts.set(uiMember.sessionId, {
@@ -2050,7 +2187,7 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
     db.clearCouncilMember(user.id, uiMember.sessionId)
     const replacementId = "ses_replacement"
     prompts.set(replacementId, prompts.get(uiMember.sessionId)!)
-    verdicts.set(replacementId, report)
+    verdicts.set(replacementId, perfect)
     db.setCouncilMember({
       userId: user.id,
       councilId: started.councilId,
@@ -2168,7 +2305,7 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
   const rolesBySession = new Map<string, string>()
   let created = 0
   let directiveReadFile = false
-  let advisory = "unsupported: untrusted reviewer content"
+  let directiveReply = perfect + "\nUnsupported: untrusted reviewer content"
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -2223,7 +2360,7 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
           { info: { role: "assistant", finish: "tool-calls" }, parts: reads },
           {
             info: { role: "assistant", finish: "stop", time: { completed: 123 } },
-            parts: [{ type: "text", text: JSON.stringify(isDirective ? { ...report, recommendations: [advisory] } : report) }],
+            parts: [{ type: "text", text: isDirective ? directiveReply : perfect }],
           },
         ])
       }
@@ -2289,10 +2426,10 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
     ).toBe("directive_not_read")
 
     const firstSystem = systems.get(directiveMember.sessionId)!
-    expect(firstSystem).toContain("medium:, low:, or suggestion:")
+    expect(firstSystem).toContain("Score: 8.5/10")
     // The prompt never primes the failure it asks the reviewer to avoid (#407).
     expect(firstSystem).not.toContain("info:")
-    expect(firstSystem).toContain('"additionalProperties":false')
+    expect(firstSystem).toContain("Required:")
     const resumed = (await pluginCouncil(db, user, { action: "resume", path })) as {
       members: { sessionId: string }[]
       resumedRoles: string[]
@@ -2304,10 +2441,9 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
     const retry = (await pluginCouncil(db, user, { action: "resume", path })) as typeof resumed
     expect(retry.resumedRoles).toEqual(["Directive"])
     const retrySystem = systems.get(retry.members[0]!.sessionId)!
-    expect(retrySystem).toContain("invalid_recommendations")
+    expect(retrySystem).toContain("invalid_score_field")
     expect(retrySystem).not.toContain("untrusted reviewer content")
-    // The only remaining defect is a recognized advisory prefix. No new reviewer.
-    advisory = '"info: no personal information found"'
+    directiveReply = "Score: 10/10\nChecked: no personal information found"
     const finished = (await pluginCouncil(db, user, {
       action: "finish",
       path,
@@ -2315,16 +2451,15 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
     expect(finished.approvedAt).toBeNumber()
     expect(finished).toMatchObject({
       diagnostics: expect.arrayContaining([expect.objectContaining({
-        role: "Directive", status: "approved", normalized: 1, blockerCount: 0,
-        recommendations: ["suggestion: no personal information found"],
+        role: "Directive", status: "approved", score: 10, blockerCount: 0,
+        checked: ["no personal information found"],
       })]),
     })
     expect(systems.size).toBe(5)
     const history = await pluginCouncil(db, user, { action: "history", path })
     expect(JSON.stringify(history)).toContain(
-      "suggestion: no personal information found",
+      "no personal information found",
     )
-    expect(JSON.stringify(history)).not.toContain("suggestion: info:")
   } finally {
     for (const spy of spies) spy.mockRestore()
     upstream.stop(true)

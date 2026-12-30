@@ -2,6 +2,12 @@
 
 Set the intended version **before** review. Any edit (including a version bump) requires a fresh council and test ladder. Only publish after `testing.md` and [Cleanup](cleanup.md) pass on the installed snapshot. Verify `ob-plugin council check DIR` before any push, release or hand-over, including dev. The marketplace reviews the GitHub tag separately; it must match the reviewed files.
 
+## Verify dependencies before any push, dev or stable release
+
+Trace companion commands, setup and cron scripts, skills, hard-coded and computed app IDs, embedded dashboards and data flows. Match every plugin you rely on to [the manifest](manifest.md). Put required plugins in `dependencies` and only integrations with a working fallback in `optionalDependencies`. Never omit a dependency or mark it optional to get through review.
+
+For **each ID in both maps** run `ob-plugin info ID`. Require an approved listing and a matching stable numeric version with status `pass` in `review.versions`. Check the exact pin or a compatible release anywhere in the range, including older releases. Local installs, dev tags, prereleases, pending and unreviewed versions do not qualify. If missing or unverified, stop publication. Explain which provider and version must be published first or correct the range and repeat review and tests. This also applies when an oversized release prevents marketplace inspection of the full payload.
+
 ## While iterating: the dev channel
 
 Set `version` to a short lowercase tag (`beta-1`) and let one command run the whole loop — commit, push, force-move the `v<tag>` tag, clobber the release, publish, wait for review, reinstall pinned:
@@ -19,7 +25,7 @@ See [validation and doctor](../plugin/validate.md) for failure causes and vendor
 
 1. `tsc --noEmit -p tsconfig.json`, `bun test`, and `ob-plugin compat-test ~/plugins-create/NAME` (for page servers) green.
 2. `ob-plugin validate ~/plugins-create/NAME` ends with `valid` (or `valid with warnings` you have read) — never publish on a `rejected for publish` line; its reason names the window, the file and the fix. `unverified: <reason>` means the control plane reached no verdict — it did not answer, or it refused the check and the reason names what it said; nothing local is proven wrong: fix that cause and retry the validate.
-3. **Review council passed (`review.md`):** Security, Good practices, UI/UX (for dashboards, textbox buttons/renderers or `chat.renderers`), and Directive (whenever `DIRECTIVE.md` exists) approved with zero open blockers and the council is closed.
+3. **Review council passed (`review.md`):** Security, Good practices, UI/UX (for dashboards, textbox buttons/renderers or `chat.renderers`), and Directive (whenever `DIRECTIVE.md` exists) each reached the agreed score with no required changes and the council is closed.
 4. `ob-plugin doctor ~/plugins-create/NAME` — manifest, repo reachability, `v<version>` tag, payload size budget & 32 MB UI build, forbidden config/`node_modules` & `@open-bot/plugin-server/*` subpath checks, `minApiVersion >= 1.1.0`, strict TS & `tsc --noEmit`, guided tour check, `publicRoutes` advisory, sandboxed `compat-test` and `*.test.ts` run, CONFIG.md placeholder, and privacy checks in one pass. Fix everything it flags before publishing.
 5. **Privacy self-check:** load the `plugin-privacy` skill. No real names, contacts, addresses, keys, or schedule entries in any file — placeholders (`Acme Corp`, `Alex`, `example.com`) and runtime personalization only. The marketplace AI review rejects leaks and reads CONFIG.md as a steering vector, so CONFIG.md configures this plugin and nothing else.
 6. CONFIG.md filled (when configs/vault exist), README written for the person deciding whether to install.

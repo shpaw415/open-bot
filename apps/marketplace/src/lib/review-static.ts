@@ -1,4 +1,5 @@
 import type { PluginManifest } from "@open-bot/plugin-kit"
+import { undeclaredPlugin } from "./plugin-references"
 import type { SecurityFinding } from "./security"
 
 export type StaticScanInput = {
@@ -442,6 +443,16 @@ export function staticPreScan(input: StaticScanInput): StaticScanResult {
   const emailSignals: string[] = []
 
   const { manifest, payloads, configGuide, readme, sources } = input
+  function checkDependencies(path: string, text: string, shell: boolean) {
+    const dependency = undeclaredPlugin(manifest, path, text, shell)
+    if (dependency)
+      blockingFindings.push({
+        title: "Undeclared plugin dependency",
+        severity: "high",
+        path,
+        detail: `Declare ${dependency} in open-bot.plugin.json under dependencies, or optionalDependencies if the integration can be absent. Use a compatible stable release that has passed marketplace review.`,
+      })
+  }
 
   // 1. Forbidden config files in files[] (anti-@open-bot/plugin-server bypass)
   for (const file of manifest.files ?? []) {
@@ -510,7 +521,28 @@ export function staticPreScan(input: StaticScanInput): StaticScanResult {
     }
   }
 
+  // Local MCP servers launch an argv array. Only the first element is the
+  // executable. Match the control plane's trimming and ignore remote entries.
+  for (const [name, entry] of Object.entries(manifest.opencode?.mcp ?? {})) {
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      !("type" in entry) ||
+      entry.type !== "local" ||
+      !("command" in entry) ||
+      !Array.isArray(entry.command) ||
+      typeof entry.command[0] !== "string"
+    )
+      continue
+    const executable = entry.command[0].trim()
+    if (!/\s/.test(executable)) {
+      const label = /^[a-z0-9._-]{1,64}$/i.test(name) ? name : "server"
+      checkDependencies(`opencode.mcp.${label}.command[0]`, executable, true)
+    }
+  }
+
   for (const entry of shellEntries) {
+    checkDependencies(entry.path, entry.text, true)
     if (hasPipeToShell(entry.text)) {
       blockingFindings.push({
         title: "Remote download piped to shell",
@@ -542,6 +574,7 @@ export function staticPreScan(input: StaticScanInput): StaticScanResult {
   // by filename — test files do not belong in shipped files[]).
   for (const [path, text] of payloads.entries()) {
     const shell = isShellPayload(path, text)
+    checkDependencies(path, text, shell)
     if (shell) {
       if (VAULT_KEYS_RE.test(text)) {
         blockingFindings.push({

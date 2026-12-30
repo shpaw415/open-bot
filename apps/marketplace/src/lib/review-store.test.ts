@@ -1466,6 +1466,195 @@ describe("vendored payload files in the stored review", () => {
   })
 })
 
+describe("marketplace plugin dependencies", () => {
+  const consumer = {
+    ...MANIFEST,
+    compatibility: { minApiVersion: "1.3.0" },
+    dependencies: { ledger: "^1.2.0" },
+    optionalDependencies: { mailer: "2.1.0" },
+  }
+
+  function post(env: TestEnv, manifest: PluginManifest = consumer) {
+    const request = new Request("https://market.test/api/publish", {
+      method: "POST",
+      headers: { authorization: "Bearer publisher" },
+      body: JSON.stringify({ manifest }),
+    })
+    return offline(
+      () =>
+        publish({
+          env: { ...env, MARKETPLACE_TOKEN: "publisher" },
+          request,
+        } as never),
+      manifest,
+    )
+  }
+
+  async function release(env: TestEnv, id: string, version: string) {
+    const manifest = { ...MANIFEST, id, version }
+    const { enqueuedAt } = await enqueueSecurityReview(
+      env,
+      manifest,
+      null,
+      null,
+    )
+    await processSecurityReviewOffline(env, manifest, enqueuedAt)
+  }
+
+  async function processSecurityReviewOffline(
+    env: TestEnv,
+    manifest: PluginManifest,
+    enqueuedAt: number,
+  ) {
+    await offline(
+      () =>
+        processSecurityReview(env, {
+          pluginId: manifest.id,
+          version: manifest.version,
+          enqueuedAt,
+        }),
+      manifest,
+    )
+  }
+
+  test("rejects missing required and optional versions before enqueue and accepts older matches", async () => {
+    const { env, calls } = openEnv({ review_verdict: [COMBINED_PASS] })
+    const missing = await post(env)
+    expect(missing.status).toBe(409)
+    expect(await missing.json()).toMatchObject({
+      code: "dependency_unavailable",
+      error: expect.stringContaining("ledger matches ^1.2.0"),
+    })
+    expect(calls).toHaveLength(0)
+    await release(env, "ledger", "2.0.0")
+    await release(env, "ledger", "1.3.0-rc")
+    await release(env, "ledger", "beta")
+    expect((await post(env)).status).toBe(409)
+    await release(env, "ledger", "1.10.0")
+    await release(env, "ledger", "3.0.0")
+    await release(env, "mailer", "2.1.1")
+    expect((await (await post(env)).json()).error).toContain(
+      "mailer matches 2.1.0",
+    )
+    expect(await getPluginRow(env.DB, MANIFEST.id)).toBeNull()
+    await release(env, "mailer", "2.1.0")
+    const accepted = await post(env)
+    expect(accepted.status).toBe(200)
+    expect((await version(env)).security_status).toBe("pass")
+    expect((await getPluginRow(env.DB, MANIFEST.id))?.status).toBe("approved")
+  })
+
+  test("only passed, correctly identified desktop releases on approved listings count", async () => {
+    const { env } = openEnv({ review_verdict: [COMBINED_PASS] })
+    const manifest = { ...consumer, dependencies: { ledger: ">=1.0.0 <2.0.0" } }
+    await release(env, "mailer", "2.1.0")
+    await release(env, "ledger", "1.9.0")
+    const db = (env.DB as unknown as SqliteD1).raw
+    db.run("UPDATE plugins SET status='rejected' WHERE id='ledger'")
+    expect((await post(env, manifest)).status).toBe(409)
+    db.run("UPDATE plugins SET status='approved' WHERE id='ledger'")
+    for (const status of [
+      "queued",
+      "running",
+      "error",
+      "concern",
+      "unreviewed",
+    ]) {
+      db.run(
+        "UPDATE plugin_versions SET security_status=? WHERE plugin_id='ledger'",
+        [status],
+      )
+      expect((await post(env, manifest)).status).toBe(409)
+    }
+    for (const raw of [
+      "{",
+      JSON.stringify({ ...MANIFEST, id: "other", version: "1.9.0" }),
+      JSON.stringify({ ...MANIFEST, id: "ledger" }),
+      JSON.stringify({ ...sensor, id: "ledger", version: "1.9.0" }),
+    ]) {
+      db.run(
+        "UPDATE plugin_versions SET manifest=?, security_status='pass' WHERE plugin_id='ledger'",
+        [raw],
+      )
+      expect((await post(env, manifest)).status).toBe(409)
+    }
+  })
+
+  test("the verdict write checks the selected versions again after lookup", async () => {
+    const { env } = openEnv({ review_verdict: [COMBINED_PASS] })
+    await release(env, "ledger", "1.2.0")
+    await release(env, "mailer", "2.1.0")
+    const { enqueuedAt } = await enqueueSecurityReview(
+      env,
+      consumer,
+      null,
+      null,
+    )
+    const db = env.DB as unknown as SqliteD1
+    const prepare = db.prepare.bind(db)
+    db.prepare = (sql) => {
+      if (sql.includes("RETURNING 1 AS settled")) {
+        db.prepare = prepare
+        db.raw.run("UPDATE plugins SET status='rejected' WHERE id='ledger'")
+      }
+      return prepare(sql)
+    }
+    await processSecurityReviewOffline(env, consumer, enqueuedAt)
+    expect(await version(env)).toMatchObject({
+      security_status: "error",
+      security_error: expect.stringContaining("dependency changed"),
+      artifact_key: null,
+    })
+    expect((await getPluginRow(env.DB, consumer.id))?.status).not.toBe(
+      "approved",
+    )
+  })
+
+  test("a withdrawal during queued review cannot leave a passed or unreviewed consumer", async () => {
+    for (const status of ["pass", "unreviewed"] as const) {
+      const { env } = openEnv({ review_verdict: [COMBINED_PASS] })
+      await release(env, "ledger", "1.2.0")
+      await release(env, "mailer", "2.1.0")
+      const { enqueuedAt } = await enqueueSecurityReview(
+        env,
+        consumer,
+        null,
+        null,
+      )
+      await env.DB.prepare(
+        "UPDATE plugins SET status='rejected' WHERE id='mailer'",
+      ).run()
+      if (status === "pass")
+        await processSecurityReviewOffline(env, consumer, enqueuedAt)
+      else
+        await applySecurityReview(
+          env,
+          consumer,
+          {
+            status,
+            artifactKey: "pending",
+            artifactSha256: "b".repeat(64),
+            findings: [],
+            notes: [],
+            severity: null,
+            issueUrl: null,
+            error: null,
+          },
+          enqueuedAt,
+          null,
+        )
+      expect(await version(env)).toMatchObject({
+        security_status: "error",
+        artifact_key: null,
+        security_error: expect.stringContaining("mailer matches 2.1.0"),
+      })
+      expect((await getPluginRow(env.DB, consumer.id))?.status).not.toBe(
+        "approved",
+      )
+    }
+  })
+})
+
 test("Worker negotiation discloses capabilities without enqueuing or granting access", async () => {
   const { env, calls } = openEnv({})
   const discovery = await discoverWorkers().json()

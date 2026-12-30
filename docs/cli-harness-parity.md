@@ -37,11 +37,19 @@ A scoped session failure never retries through a less restrictive transport. The
 
 ## Plugin Creator reviews
 
+Plugin Creator asks for effort and presents a plan for changes or an explicit start before scaffolding. Role-specific behavior belongs in the persona and its skills. Keep shared agent instructions for genuinely global rules.
+
+Use `ob-plugin council start DIR --from SESSION --effort medium` with the agreed level. The minimum score per role is 7/10 for minimal, 8.5/10 for medium and 10/10 for high. A caller that omits effort on a new council gets high. This setting controls refinement rounds, independently of the provider's reasoning settings. Higher effort can use more tokens. No level skips required fixes, source coverage or runtime tests.
+
+Reviewers return a plain text score and checked evidence. Deductions include concrete changes. A required fix blocks approval even if the score reaches the target. Control preserves the target on resume and checks the original prompt. After changes start a new council with the same effort. Use `finish`, `show` and `history` for readable results or add `--json` for automation. Existing open councils retain their original report format. Old receipts have no inferred score.
+
+Deploy marketplace Pages and the review worker together for the [publication checks](plugin-dependencies.md). Ship control and a rebuilt desktop image together for the new persona, CLI and skills. No database migration is needed.
+
 Start a council from a creator chat using Codex, Claude Code or a native OpenCode model. Control checks the creator thread, desktop selection and Team chat in that order. A locked Team member uses only Team chat. Muse and Antigravity remain ineligible. The daily guard keeps its native reviewer and text-only fallback. The marketplace runs its own review on publish.
 
 Control sends each CLI reviewer to a dedicated model ID hidden from the chat picker. It checks the desktop catalog before creating sessions. A missing route requires an updated desktop or a different model. There is no retry through ordinary CLI chat. After a sign-in or version failure, wait for idle and resolve the problem before retrying.
 
-A visible JSON report can arrive before OpenCode records the final stop and completion time. Run `ob-plugin council finish DIR` before closing, including when a reviewer requests changes. Control rechecks incomplete transcripts twice while the reviewer is quiet. A “Review completion unverified” notice means at least one reviewer still lacks a clean ending. Check `ob-thread council status NAME` and run `finish` again. If the status is unavailable, restore the desktop connection first.
+A visible report can arrive before OpenCode records the final stop and completion time. Run `ob-plugin council finish DIR` before closing, including when a reviewer requests changes. Control rechecks incomplete transcripts twice while the reviewer is quiet. A “Review completion unverified” notice means at least one reviewer still lacks a clean ending. Check `ob-thread council status NAME` and run `finish` again. If the status is unavailable, restore the desktop connection first.
 
 For an older stalled council with its sessions still open, run `ob-plugin council finish DIR` on the unchanged checkout before resuming. OpenCode 1.19.6 can request automatic compaction after a large review has already stopped. The isolated bridge refuses that separate request. Control recognizes the linked compaction request and failed summary, verifies the original stop, completion time, model, prompt and reads, and records the original report ID. The summary still counts toward the step cap. A missing stop, an extra prompt or a different summary cannot establish a verdict. A closed council can reuse only previously saved receipts.
 
@@ -55,7 +63,7 @@ Each page runs in a fresh isolated process on the selected subscription. When an
 
 If an intermediate JSON object uses the final report format or otherwise fails checkpoint validation, the bridge can ask the reviewer to check that same page once more. The correction uses the same reads and prior notes in a fresh isolated process. It stays in the original OpenCode turn and does not consume the council resume. The bridge preserves blocker strings from both replies and checks the combined notes against the 16 KiB limit before advancing. Unreadable JSON, malformed blocker lists, invalid saved checkpoints, broken read pairs and transport failures never trigger this correction.
 
-A checkpoint cannot approve a plugin. With any confirmed blocker, the reviewer must explicitly return `changes-requested`. The bridge appends missing original blockers verbatim to that report before OpenCode records the final stop. It keeps new findings and never changes the verdict. Control checks the recorded model, original prompt, completed reads and final JSON against the same revision. The bridge logs a numeric estimate of the OpenCode transcript under `reviewUsageEstimate`. It omits the optional usage frame on isolated reviews because OpenCode would use that estimate to trigger automatic compaction. Ordinary chat usage is unchanged.
+A checkpoint cannot approve a plugin. With any confirmed blocker, the reviewer must explicitly request a required fix. The bridge appends missing original blockers to the final report before OpenCode records the final stop. A report that drops all required fixes fails. Control checks the recorded model, original prompt, completed reads and final report against the same revision. The bridge logs a numeric estimate of the OpenCode transcript under `reviewUsageEstimate`. It omits the optional usage frame on isolated reviews because OpenCode would use that estimate to trigger automatic compaction. Ordinary chat usage is unchanged.
 
 Run `ob-plugin council finish DIR` and inspect `ob-plugin council show DIR`. If a reviewer stops before a verdict, use the diagnostic to decide what to fix.
 
