@@ -1,3 +1,4 @@
+import { compactionSettings, contextBudget } from "./context-budget"
 import { bloodJob, bloodMetrics } from "./blood"
 import { chromeProfileRequest } from "./chrome-profile-api"
 import { viewerAllowed as chromeViewerAllowed } from "./chrome-binding"
@@ -7371,7 +7372,7 @@ async function api(
       if (phase !== "running")
         return json({ error: "desktop_asleep", phase }, 503)
     }
-    return json(await connectedModels(user, db, passive))
+    return json(await connectedModels(user, db, passive, { context: true }))
   }
   if (workspaceKind) {
     const checkWindow = desktopRequestCheck(
@@ -7610,14 +7611,12 @@ async function api(
             modelID: wantedModel === "small" ? "small" : "chat",
           }
           delete outbound.system
-          touchSandbox(db, sbxRow.id)
-          return proxy(
-            req,
-            daemon.base,
-            "/api/opencode",
-            sbxAuth,
-            JSON.stringify(outbound),
-          )
+          return withSessionSendLock(user.id, sbxId, async () => {
+            if ((await sessionBusy({ base: daemon.base, headers: sbxAuth }, sbxId)) !== false)
+              return json({ code: "sandbox_busy", error: "Sandbox is busy or unavailable. Try again when idle." }, 409)
+            touchSandbox(db, sbxRow.id)
+            return proxy(req, daemon.base, "/api/opencode", sbxAuth, JSON.stringify(outbound))
+          })
         }
         if (req.method === "GET" && suffix === "/message") {
           const pageQuery = parseMessagePageQuery(url.searchParams)
@@ -8004,7 +8003,12 @@ mv "$tmp" "$dir/opencode.json"`,
   return false
 }
 
-async function connectedModels(user: User, db: Db, passive = false) {
+async function connectedModels(
+  user: User,
+  db: Db,
+  passive = false,
+  options?: { context: boolean },
+) {
   // A desktop can stop after the phase check. Never start it on a passive read.
   const desktop = passive ? db.desktop(user.id) : await ensure(user, db)
   if (!desktop) throw new Error("desktop record missing")
@@ -8013,6 +8017,9 @@ async function connectedModels(user: User, db: Db, passive = false) {
   // restarting (an in-place relaunch) it can hang past any client deadline
   // and surface as a transport error (#279). Bound it and answer a
   // retryable 504 the CLIs re-request instead of a dropped socket.
+  const settings = options?.context
+    ? compactionSettings(base, basic(desktop.opencodePassword))
+    : undefined
   let response: Response
   try {
     response = await fetch(`${base}/provider`, {
@@ -8036,7 +8043,7 @@ async function connectedModels(user: User, db: Db, passive = false) {
   const body = (await response.json()) as {
     all?: {
       id?: string
-      models?: Record<string, ProviderModel & { status?: string }>
+      models?: Record<string, ProviderModel & { status?: string; limit?: unknown }>
     }[]
     connected?: unknown
   }
@@ -8053,7 +8060,9 @@ async function connectedModels(user: User, db: Db, passive = false) {
     connectedSet.has("openai") && openaiOauthBrokerActive(db)
       ? await codexCatalog(db)
       : undefined
+  const compaction = await settings
   const models: {
+    budget?: ReturnType<typeof contextBudget>
     providerID: string
     modelID: string
     name?: string
@@ -8080,6 +8089,9 @@ async function connectedModels(user: User, db: Db, passive = false) {
         providerID: provider.id,
         modelID,
         name: info?.name,
+        ...(compaction && {
+          budget: contextBudget(info?.limit, compaction, isCliProviderId(provider.id)),
+        }),
         ...(chatModelDeprecated(user.id, provider.id, modelID, info?.status) && { deprecated: true }),
         variants,
       })

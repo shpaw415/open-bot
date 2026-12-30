@@ -1,0 +1,50 @@
+.ob-composer .ob-context-meter {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--ob-muted);
+  background: transparent;
+  cursor: help;
+}
+
+.ob-context-meter:is(:hover, :focus-visible) {
+  background: var(--ob-elevated);
+}
+.ob-context-meter:focus-visible {
+  outline: 2px solid var(--ob-accent);
+}
+.ob-context-meter[data-state="normal"] {
+  color: var(--ob-accent);
+}
+.ob-context-meter[data-state="warning"] {
+  color: var(--ob-warning);
+}
+.ob-context-meter:is(
+    [data-state="full"],
+    [data-state="automatic"],
+    [data-state="failed"]
+  ) {
+  color: var(--ob-danger);
+}
+.ob-context-status:not(:empty) {
+  padding: 2px 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ob-danger);
+}
+.ob-context-status:empty {
+  position: absolute;
+}
+.ob-context-status:is([data-state="manual"], [data-state="stopped"]) {
+  color: var(--ob-text-2);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ob-context-meter circle {
+    transition: stroke-dasharray 180ms ease;
+  }
+}

@@ -1,3 +1,4 @@
+import { contextBudget } from "./context-budget"
 import { createHash, randomBytes } from "node:crypto"
 import type { Db, SandboxThreadRow, User } from "@open-bot/db"
 import { MCP_NAME_PATTERN, SLUG_PATTERN } from "@open-bot/plugin-kit"
@@ -446,6 +447,27 @@ export type SandboxConfigInput = {
   mcp: Record<string, McpEntry>
 }
 
+function sandboxModels(modelRef: SandboxModelRef) {
+  return {
+    chat: {
+      name: "Sandbox chat",
+      limit: { context: 128000, output: 16000 },
+    },
+    small: {
+      name: "Sandbox small",
+      limit: { context: 128000, output: 8000 },
+    },
+    ...(modelRef.kind === "brokered"
+      ? {
+          [modelRef.modelId]: {
+            name: `${modelRef.providerId}/${modelRef.modelId}`,
+            limit: { context: 128000, output: 16000 },
+          },
+        }
+      : {}),
+  }
+}
+
 /** The whole generated opencode.json for a sandbox. Pure: the only
  * secret-shaped value it may ever contain is the broker token. */
 export function sandboxOpencodeConfig(
@@ -485,24 +507,7 @@ export function sandboxOpencodeConfig(
         npm: "@ai-sdk/openai-compatible",
         name: "Open-bot sandbox broker",
         options: { baseURL: input.brokerBase, apiKey: input.brokerToken },
-        models: {
-          chat: {
-            name: "Sandbox chat",
-            limit: { context: 128000, output: 16000 },
-          },
-          small: {
-            name: "Sandbox small",
-            limit: { context: 128000, output: 8000 },
-          },
-          ...(modelRef.kind === "brokered"
-            ? {
-                [modelRef.modelId]: {
-                  name: `${modelRef.providerId}/${modelRef.modelId}`,
-                  limit: { context: 128000, output: 16000 },
-                },
-              }
-            : {}),
-        },
+        models: sandboxModels(modelRef),
       },
     },
     model: `${SANDBOX_BROKER_PROVIDER}/${sandboxModelKey(modelRef)}`,
@@ -1552,6 +1557,12 @@ export async function listSandboxThreads(
       return {
         sessionId: row.sessionId,
         sandboxId: row.id,
+        contextModels: Object.entries(sandboxModels(parseSandboxModelRef(profile.model) ?? { kind: "instance", id: "chat" }))
+          .map(([modelID, model]) => ({
+            providerID: SANDBOX_BROKER_PROVIDER,
+            modelID,
+            budget: contextBudget(model.limit, { auto: true }, false),
+          })),
         title,
         profile: profile.name,
         network: profile.network,

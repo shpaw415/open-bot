@@ -1,3 +1,4 @@
+import type { ComposerModel } from "./composer-catalogs"
 // Sandbox threads (docs/sandbox-threads-spec.md) — shared web types and
 // the pure helpers the Workspace (thread list, composer, sandbox bar) and
 // the Config profile editor both use.
@@ -56,6 +57,7 @@ export type SandboxProfileEntry = {
 }
 
 export type SandboxThreadInfo = {
+  contextModels?: ComposerModel[]
   sessionId: string
   sandboxId: string
   title: string
