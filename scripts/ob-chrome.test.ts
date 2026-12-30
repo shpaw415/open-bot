@@ -38,7 +38,12 @@ process.exit(code)
 `,
   )
   const ensure = join(tmp, "screen-ensure.sh")
-  writeFileSync(ensure, "echo ensure-ran >&2\nexit 3\n")
+  writeFileSync(
+    ensure,
+    withScreen
+      ? "exit 0\n"
+      : 'if [ "$2" = existing ]; then echo existing-only >&2; exit 1; fi\necho ensure-ran >&2\nexit 3\n',
+  )
   chmodSync(ensure, 0o755)
   const script = join(tmp, "ob-chrome")
   writeFileSync(
@@ -50,7 +55,7 @@ process.exit(code)
         "/opt/open-bot/nav/desktop-login-cli.ts",
         join(import.meta.dir, "../apps/control/src/nav/desktop-login-cli.ts"),
       )
-      .replaceAll("/opt/open-bot/screen-ensure.sh", ensure),
+      .replaceAll(". /opt/open-bot/screen-guard.sh", ensure + ' s1 "$mode" || exit $?'),
   )
   chmodSync(script, 0o755)
   return { tmp, script }
@@ -249,4 +254,32 @@ test("a provisioning screen surfaces as exit 3 and usage names the new verbs", a
   ])
     expect(usage.stderr).toContain(fragment)
   expect(usage.stderr).not.toMatch(/returns? control|desktop VNC/)
+})
+
+test("screenless inspection and cleanup never request allocation", async () => {
+  const box = sandbox(false)
+  try {
+    for (const command of [
+      "tabs",
+      "tab",
+      "tab list",
+      "tab ls",
+      "tab close",
+      "tab rm",
+      "tab remove",
+      "closetab",
+      "viewport",
+      "viewport status",
+      "viewport off",
+    ]) {
+      const r = await run(box, ["--session", "s1", ...command.split(" ")])
+      expect(r.code, command).toBe(1)
+      expect(r.stderr.trim(), command).toBe("existing-only")
+    }
+    const devices = await run(box, ["--session", "s1", "viewport", "list"])
+    expect(devices.code).toBe(0)
+    expect(devices.stderr).toBe("")
+  } finally {
+    rmSync(box.tmp, { recursive: true, force: true })
+  }
 })

@@ -28,6 +28,14 @@ The screen state machine lives in `screens.ts` (control plane) and `screen-up.sh
 - A user **hold** (`POST /api/desktop/screen/hold`) pauses agent takeover so you can look yourself.
 - Screenshots go through `POST /api/desktop/screen`; the Hardware view reads docker stats instead.
 
+## Google profiles in Chrome
+
+On an enabled local desktop, choose **Chrome → Add Google profile** in the conversation screen. Name the profile, finish Google verification and check the account before confirming. Repeat for a second account. You can also select a profile directly on a Google connection request.
+
+Switching closes the Chrome tabs in that conversation and changes the sessions for all sites. Different profiles can run in different chats at the same time. Choose **Release Chrome** in the original chat before using the same profile elsewhere. **Default** keeps the original shared browser behavior.
+
+Agents and applications on the shared desktop may see sign-in and use the account. Cancel does not sign you out. A cancelled named profile needs another account check before reuse. Deleting it locally leaves the Google account, downloads and previous backups in place.
+
 ## Signing in with the website vault
 
 For a new website login the agent opens a private approval card. Check the exact HTTPS site, open its login page, and either approve a saved login once or enter credentials in the card. Complete MFA privately. Verify the signed-in account in the new tab before you give the agent access. Saving a login is optional. Keep passwords and codes out of chat.

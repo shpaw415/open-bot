@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -19,7 +20,7 @@ import { Admin } from "./Admin"
 import { AgentNotices, NoticeDialog } from "./AgentNotices"
 import { QuestionsDialogHost, QuestionsProvider } from "./AgentQuestions"
 import { AppHeader } from "./AppHeader"
-import { api, type Me } from "./api"
+import { api, type Me, ApiHttpError } from "./api"
 import {
   backNav,
   installShellHost,
@@ -108,9 +109,8 @@ import {
   CHAT_PATH,
   DESK_PATH,
   isDesk,
-  CONFIG_GROUPS,
+  configLabels,
   visibleConfigTab,
-  CONFIG_TAB_LABELS,
   type ConfigTab,
   chatDraftPath,
   chatThreadPath,
@@ -142,7 +142,7 @@ import Stack from "./stack"
 import { Tip } from "./Tip"
 import { Tours } from "./Tours"
 import { resetTeamModeCache, useTeamMode } from "./team"
-import { NAV } from "./texts"
+import { DashboardLanguageProvider, DashboardTextProvider } from "./dashboard-language"
 import { useThemeMode } from "./theme"
 import {
   clearThreadDraftSession,
@@ -172,57 +172,6 @@ type NavEntry = {
   secondary?: boolean
 }
 
-const NAV_ENTRIES: NavEntry[] = [
-  { view: "home", path: HOME_PATH, label: NAV.home, icon: <HomeIcon /> },
-  {
-    view: "workspace:chat",
-    path: CHAT_PATH,
-    label: NAV.chat,
-    icon: <ChatIcon />,
-  },
-  { view: "apps", path: "/apps", label: NAV.apps, icon: <AppsIcon /> },
-  {
-    view: "automations",
-    path: "/automations",
-    label: NAV.automations,
-    icon: <ScheduleIcon />,
-  },
-  {
-    view: "workspace:projects",
-    path: "/projects",
-    label: NAV.projects,
-    icon: <FolderIcon />,
-  },
-  {
-    view: "workspace:media",
-    path: "/media",
-    label: NAV.media,
-    icon: <PhotoLibraryIcon />,
-  },
-  {
-    view: "config",
-    path: "/config",
-    label: NAV.settings,
-    icon: <SettingsIcon />,
-    secondary: true,
-  },
-  {
-    view: "help",
-    path: HELP_PATH,
-    label: NAV.help,
-    icon: <HelpIcon />,
-    secondary: true,
-  },
-  {
-    view: "admin",
-    path: "/admin",
-    label: NAV.admin,
-    icon: <AdminPanelSettingsIcon />,
-    roles: "admin",
-    secondary: true,
-  },
-]
-
 function navActiveKey(route: ReturnType<typeof parseRoute>["route"]): string {
   if (route.view === "home") return "home"
   if (route.view === "help") return "help"
@@ -233,14 +182,15 @@ function navActiveKey(route: ReturnType<typeof parseRoute>["route"]): string {
 }
 
 /** Human name of a route (header context, document title, pane bar). */
-function routeContext(route: Route): string {
-  if (route.view === "desk") return "Desktop Mode"
+function routeContext(route: Route, { NAV, tr }: ReturnType<typeof useDashboardText>): string {
+  const { CONFIG_TAB_LABELS } = configLabels(tr)
+  if (route.view === "desk") return tr.fr ? "Mode bureau" : "Desktop Mode"
   if (route.view === "home") return NAV.home
   if (route.view === "help") return NAV.help
   if (route.view === "workspace")
     return {
       chat: NAV.chat,
-      desktop: "Bureau",
+      desktop: tr.label("nav.desktop"),
       projects: NAV.projects,
       media: NAV.media,
     }[route.tab]
@@ -347,13 +297,15 @@ function ConfigCategories({
   active: ConfigTab | ""
   onGo: (path: string) => void
 }) {
+  const { tr } = useDashboardText()
+  const { CONFIG_GROUPS, CONFIG_TAB_LABELS } = configLabels(tr)
   const team = useTeamMode()
   const teamMode = team.mode === "team" && !team.unavailable
   return (
     <Box
       className="ob-side-context"
       role="navigation"
-      aria-label="Sections des paramètres"
+      aria-label={tr.label("settings.sections")}
     >
       <a
         href="/config"
@@ -365,7 +317,7 @@ function ConfigCategories({
           onGo("/config")
         }}
       >
-        Vue d’ensemble
+        {tr.label("settings.overview")}
       </a>
       {CONFIG_GROUPS.map((group) => (
         <Box key={group.key} className="ob-side-group">
@@ -400,6 +352,10 @@ function ConfigCategories({
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null)
+  const [loginLanguage, setLoginLanguage] = useState("fr")
+  useEffect(() => {
+    if (me) setLoginLanguage(me.language)
+  }, [me?.language])
   const traveler = useRef<HTMLDivElement>(null)
   const [arrival, setArrival] = useState<"login" | "credentials" | null>(null)
   const [landingSize, setLandingSize] = useState(0)
@@ -435,7 +391,7 @@ export function App() {
   // The admin changed the team config while this tab was open: drop the
   // cached mode/locks (Config's model selector, Keys, Watchdog, Voice) and
   // re-read the effective model, which the team lock can change.
-  const { subscribe: subscribeStream } = useEventStream(
+  const { subscribe: subscribeStream, reconnects } = useEventStream(
     me !== null && !me.mustChangePassword,
   )
   // Keep server/client thread-draft sync alive across every page while signed
@@ -473,6 +429,25 @@ export function App() {
     [subscribeStream, me, mobile, setup],
   )
 
+  useEffect(() => {
+    if (!me || me.mustChangePassword) return
+    let pending: AbortController | undefined
+    const refresh = () => {
+      pending?.abort()
+      const stop = new AbortController()
+      pending = stop
+      void api<Me>("/api/me", { signal: stop.signal, cache: "no-store" }).then(next => {
+        if (!stop.signal.aborted)
+          setMe(current => current?.id === next.id ? { ...current, language: next.language } : current)
+      }).catch(() => {})
+    }
+    if (reconnects) refresh()
+    const unsubscribe = subscribeStream(event => {
+      if (event.type === "language.changed") refresh()
+    })
+    return () => { pending?.abort(); unsubscribe() }
+  }, [me?.id, me?.mustChangePassword, subscribeStream, reconnects])
+
   const lastDeskAccount = useRef<string | null>(null)
   useEffect(() => {
     const previous = lastDeskAccount.current
@@ -490,8 +465,8 @@ export function App() {
   // covers tab close/refresh — pushState and popstate come through here.
   const confirmDirty = useCallback(() => {
     if (!dirtyForms.hasDirty()) return true
-    return window.confirm("You have unsaved changes. Leave this page anyway?")
-  }, [])
+    return window.confirm(me?.language === "en" ? "You have unsaved changes. Leave this page anyway?" : "Vous avez des modifications non enregistrées. Quitter cette page quand même?")
+  }, [me?.language])
 
   // The shell tags every history entry with a monotonic id (`ob`, identity)
   // and its traversal position in the stack (`obPos`) so the pop guard knows
@@ -613,7 +588,10 @@ export function App() {
   useEffect(() => {
     api<Me>("/api/me")
       .then(setMe)
-      .catch(() => setMe(null))
+      .catch(error => {
+        if (error instanceof ApiHttpError && error.body.language === "en") setLoginLanguage("en")
+        setMe(null)
+      })
       .finally(() => setReady(true))
   }, [])
 
@@ -804,7 +782,7 @@ export function App() {
           }}
         />
         <Box className="ob-skeleton" sx={{ width: 180, height: 10 }} />
-        <output className="ob-sr-status">Loading open-bot</output>
+        <output className="ob-sr-status">{loginLanguage === "en" ? "Loading open-bot" : "Chargement d’open-bot"}</output>
       </Stack>
     )
   }
@@ -824,7 +802,7 @@ export function App() {
       phase={
         arrival ? (setup ? "centering" : "dashboard") : setup ? "setup" : "form"
       }
-      language={me?.language}
+      language={me?.language ?? loginLanguage}
       traveler={traveler}
       onCenter={finishArrival}
     >
@@ -848,7 +826,9 @@ export function App() {
       )}
     </LoginFrame>
   )
-  if (!me || me.mustChangePassword || setup) return login
+  if (!me || me.mustChangePassword || setup) return (
+    <DashboardTextProvider base={me?.language ?? loginLanguage}>{login}</DashboardTextProvider>
+  )
 
   // One shared, authenticated plugin list for the whole shell: the Apps view,
   // Settings → Plugins, Endpoints, and the chat composer all read this same
@@ -889,8 +869,8 @@ export function App() {
   )
   return (
     <>
-      {arrival && login}
-      {dashboard}
+      {arrival && <DashboardTextProvider base={me.language}>{login}</DashboardTextProvider>}
+      <DashboardLanguageProvider key={me.id} account={me.id} base={me.language}>{dashboard}</DashboardLanguageProvider>
     </>
   )
 }
@@ -922,6 +902,8 @@ function Shell({
   onToggleTheme: () => void
   themeMode: "dark" | "light"
 }) {
+  const text = useDashboardText()
+  const { NAV, tr } = text
   const pluginsState = usePlugins()
   const [navOpen, setNavOpen] = useState(false)
   const [tourActive, setTourActive] = useState(false)
@@ -1567,10 +1549,61 @@ function Shell({
   }
 
   // The header names the focused pane; the tab title names the pair.
-  const pageContext = routeContext(focusedParsed.route)
-  const primaryContext = routeContext(parsed.route)
+  const NAV_ENTRIES: NavEntry[] = [
+    { view: "home", path: HOME_PATH, label: NAV.home, icon: <HomeIcon /> },
+    {
+      view: "workspace:chat",
+      path: CHAT_PATH,
+      label: NAV.chat,
+      icon: <ChatIcon />,
+    },
+    { view: "apps", path: "/apps", label: NAV.apps, icon: <AppsIcon /> },
+    {
+      view: "automations",
+      path: "/automations",
+      label: NAV.automations,
+      icon: <ScheduleIcon />,
+    },
+    {
+      view: "workspace:projects",
+      path: "/projects",
+      label: NAV.projects,
+      icon: <FolderIcon />,
+    },
+    {
+      view: "workspace:media",
+      path: "/media",
+      label: NAV.media,
+      icon: <PhotoLibraryIcon />,
+    },
+    {
+      view: "config",
+      path: "/config",
+      label: NAV.settings,
+      icon: <SettingsIcon />,
+      secondary: true,
+    },
+    {
+      view: "help",
+      path: HELP_PATH,
+      label: NAV.help,
+      icon: <HelpIcon />,
+      secondary: true,
+    },
+    {
+      view: "admin",
+      path: "/admin",
+      label: NAV.admin,
+      icon: <AdminPanelSettingsIcon />,
+      roles: "admin",
+      secondary: true,
+    },
+  ]
+
+  const pageContext = routeContext(focusedParsed.route, text)
+  const primaryContext = routeContext(parsed.route, text)
   const secondaryContext = secondaryParsed
-    ? routeContext(secondaryParsed.route)
+    ? routeContext(secondaryParsed.route, text)
     : ""
 
   // The tab title names the screen — reload and history read like the app.
@@ -1618,7 +1651,7 @@ function Shell({
 
   const sidebar = (railMode: boolean) => (
     <>
-      <nav className="ob-side-nav" aria-label="Main">
+      <nav className="ob-side-nav" aria-label={tr("Main")}>
         {NAV_ENTRIES.filter((entry) => !entry.secondary).map((entry) => (
           <NavLink
             key={entry.view}
@@ -1663,11 +1696,11 @@ function Shell({
         // (categories included) while Settings is open.
         focusedParsed.route.view === "config" ? (
           <Box className="ob-side-context" sx={{ flex: 1 }}>
-            <Tip title="Settings sections" placement="right">
+            <Tip title={tr("Settings sections")} placement="right">
               <IconButton
                 size="small"
                 data-ob-nav-sub-trigger="true"
-                aria-label="Open Settings sections"
+                aria-label={tr("Open Settings sections")}
                 aria-haspopup="dialog"
                 onClick={() => setNavOpen(true)}
               >
@@ -1721,7 +1754,7 @@ function Shell({
         <Admin key={me.id} meId={me.id} scalingPilot={me.scalingPilot} />
       ) : (
         <Box className="ob-scroll" sx={{ p: 2 }}>
-          <Alert severity="error">Administration réservée aux admins</Alert>
+          <Alert severity="error">{tr("Administration réservée aux admins")}</Alert>
         </Box>
       )
     }
@@ -1775,12 +1808,10 @@ function Shell({
             sx={{ p: { xs: 1.5, sm: 3 }, maxWidth: 640, mx: "auto" }}
           >
             <Typography variant="h5" component="h1">
-              Cette page n’est pas disponible
+              {tr("Cette page n’est pas disponible")}
             </Typography>
             <Typography variant="body2" color="textSecondary">
-              L’adresse <Box Element="code">{route.path}</Box> ne correspond à
-              aucune page. Le lien est peut-être ancien, ou l’application a été
-              désinstallée.
+              {tr("L’adresse ")}<Box Element="code">{route.path}</Box>{tr(" ne correspond à aucune page. Le lien est peut-être ancien, ou l’application a été désinstallée.")}
             </Typography>
             <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
               <Button variant="contained" onClick={() => paneGo(HOME_PATH)}>
@@ -1790,7 +1821,7 @@ function Shell({
                 {NAV.apps}
               </Button>
               <Button variant="text" onClick={stepBack}>
-                Retour
+                {tr("Retour")}
               </Button>
             </Stack>
           </Stack>
@@ -1835,10 +1866,10 @@ function Shell({
             <Stack spacing={2} sx={{ maxWidth: 640, mx: "auto", pt: 4 }}>
               <Alert severity="error">
                 <Typography variant="subtitle2" component="h1">
-                  Apps could not load
+                  {tr("Apps could not load")}
                 </Typography>
                 <Typography variant="body2" color="textSecondary">
-                  {pluginsState.error || "The install list is unreachable."}
+                  {pluginsState.error || tr("The install list is unreachable.")}
                 </Typography>
               </Alert>
               <Box>
@@ -1847,11 +1878,11 @@ function Shell({
                   startIcon={<RefreshIcon width={18} height={18} />}
                   onClick={() => void pluginsState.refresh()}
                 >
-                  Retry
+                  {tr("Retry")}
                 </Button>
               </Box>
               <output className="ob-sr-status">
-                Loading apps failed — retry available
+                {tr("Loading apps failed — retry available")}
               </output>
             </Stack>
           </Box>
@@ -1868,7 +1899,7 @@ function Shell({
               className="ob-skeleton"
               sx={{ height: 200, borderRadius: "12px" }}
             />
-            <output className="ob-sr-status">Loading app</output>
+            <output className="ob-sr-status">{tr("Loading app")}</output>
           </Stack>
         </Box>
       )
@@ -1885,8 +1916,7 @@ function Shell({
                 {NAV.automations}
               </Typography>
               <Typography variant="body2" color="textSecondary">
-                Des tâches exécutées par l’assistant selon un horaire — créez-en
-                une, mettez-la en pause, ou consultez son résultat.
+                {tr("Des tâches exécutées par l’assistant selon un horaire — créez-en une, mettez-la en pause, ou consultez son résultat.")}
               </Typography>
             </Stack>
             <CronView me={me} onOpenThread={paneOpenReply} />
@@ -1945,7 +1975,7 @@ function Shell({
   const paneBar = (pane: 1 | 2, title: string) => (
     <Box className="ob-split-bar">
       <Typography variant="caption" className="ob-split-title">
-        {mobile ? "Affichage" : title || "open-bot"}
+        {mobile ? tr("Affichage") : title || "open-bot"}
       </Typography>
       <Button
         size="small"
@@ -1954,19 +1984,19 @@ function Shell({
       >
         {me.language === "fr" ? "Dispositions" : "Layouts"}
       </Button>
-      <Tip title="Échanger les panneaux" placement="bottom">
+      <Tip title={tr("Échanger les panneaux")} placement="bottom">
         <IconButton
           size="small"
-          aria-label="Échanger les panneaux"
+          aria-label={tr("Échanger les panneaux")}
           onClick={swapPanes}
         >
           <SwapHorizIcon width={16} height={16} />
         </IconButton>
       </Tip>
-      <Tip title="Afficher ce panneau en plein écran" placement="bottom">
+      <Tip title={tr("Afficher ce panneau en plein écran")} placement="bottom">
         <IconButton
           size="small"
-          aria-label={`Afficher ${title || "ce panneau"} en plein écran`}
+          aria-label={tr("Afficher {0} en plein écran", title || (tr.fr ? "ce panneau" : "this pane"))}
           onClick={() => maximizePane(pane)}
         >
           <FullscreenIcon width={16} height={16} />
@@ -2190,14 +2220,14 @@ function Shell({
           {mobile ? null : (
             <aside
               className={`ob-sidebar${rail ? " ob-rail" : ""}`}
-              aria-label="Sidebar"
+              aria-label={tr("Sidebar")}
             >
               {sidebar(rail)}
             </aside>
           )}
           {/* Keyboard escape hatch: first tab stop lands past the chrome. */}
           <a href="#ob-main" className="ob-skip-link">
-            Aller au contenu
+            {tr("Aller au contenu")}
           </a>
           <div className="ob-split-col">
             {splitOpen && mobile ? (
@@ -2205,7 +2235,7 @@ function Shell({
               <div
                 className="ob-split-switcher"
                 role="group"
-                aria-label="Écran partagé"
+                aria-label={tr("Écran partagé")}
               >
                 {(
                   [
@@ -2231,7 +2261,7 @@ function Shell({
                 data-dashboard-window={onDesk ? undefined : splitWindowId(1, reversed)}
                 data-focused={splitOpen && focusPane === 1 ? "true" : undefined}
                 aria-label={
-                  splitOpen ? `Panneau 1 : ${primaryContext}` : undefined
+                  splitOpen ? tr("Panneau 1 : {0}", primaryContext) : undefined
                 }
                 hidden={splitOpen && mobile && focusPane !== 1}
                 style={
@@ -2269,7 +2299,7 @@ function Shell({
                   className="ob-split-divider"
                   role="separator"
                   aria-orientation="vertical"
-                  aria-label="Redimensionner les panneaux"
+                  aria-label={tr("Redimensionner les panneaux")}
                   aria-valuemin={25}
                   aria-valuemax={75}
                   aria-valuenow={Math.round(splitRatio * 100)}
@@ -2291,7 +2321,7 @@ function Shell({
                   className="ob-split-pane"
                   data-dashboard-window={splitWindowId(2, reversed)}
                   data-focused={focusPane === 2 ? "true" : undefined}
-                  aria-label={`Panneau 2 : ${secondaryContext}`}
+                  aria-label={tr("Panneau 2 : {0}", secondaryContext)}
                   hidden={mobile && focusPane !== 2}
                   style={
                     !mobile

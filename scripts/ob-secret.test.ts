@@ -168,6 +168,94 @@ const REQUEST = [
   "plugin/weather-pro",
 ]
 
+test("hands-free plugin setup checks the card and saves via stdin without exposing the result", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-secret-browser-"))
+  const keySite = "https://console.weather.test"
+  const key = "synthetic_browser_key"
+  const bucket = new SecretRequests()
+  const origin = "https://dashboard.test"
+  const saved: string[] = []
+  const context = {
+    userId: "user",
+    valid: async (id: string) => id === "ses_a",
+    changed() {},
+    wake() {},
+    plugins: {
+      target: () => ({
+        pluginId: "weather-pro",
+        pluginName: "Weather",
+        kind: "vault" as const,
+        key: "weather-key",
+        installation: "revision",
+        revision: "empty:0",
+        browserEligible: true,
+      }),
+      apply: async (_user: string, _target: unknown, value: string) => {
+        saved.push(value)
+        return { result: "accepted" as const }
+      },
+    },
+  }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) =>
+      bucket.handle(req, new URL(req.url), {
+        ...context,
+        origin: req.headers.has("authorization") ? null : origin,
+      }),
+  })
+  const cli = async (args: string[], input = "") => {
+    const proc = Bun.spawn(["bash", script, ...args], {
+      env: {
+        ...process.env,
+        HOME: home,
+        OPEN_BOT_LLM_TOKEN: "test",
+        OPEN_BOT_CONTROL_URL: server.url.origin,
+      },
+      stdin: Buffer.from(input),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const stdout = await new Response(proc.stdout).text()
+    const stderr = await new Response(proc.stderr).text()
+    expect(stdout + stderr).not.toContain(key)
+    return { code: await proc.exited, stdout }
+  }
+  try {
+    const args = [...REQUEST, "--source", "weather-key", "--key-site", keySite]
+    expect((await cli([...args, "--account", "other"])).code).toBe(2)
+    const create = await cli(args)
+    expect(create.code).toBe(0)
+    const { id } = JSON.parse(create.stdout)
+    const save = ["plugin-save", "ses_a", id]
+    const input = JSON.stringify({ origin: keySite, key })
+    expect((await cli(save, input)).code).toBe(1)
+    const approved = await fetch(
+      new URL("/api/secrets/requests/" + id + "/browser", server.url),
+      {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: "ses_a", origin: keySite }),
+      },
+    )
+    expect(approved.ok).toBe(true)
+    expect(JSON.parse((await cli(["status", id])).stdout).status).toBe(
+      "browser-approved",
+    )
+    expect((await cli(save, "invalid")).code).toBe(1)
+    expect((await cli(save, input + " ".repeat(8200) + input)).code).toBe(1)
+    expect(saved).toEqual([])
+    expect((await cli(save, input)).code).toBe(0)
+    expect((await cli(save, input)).code).toBe(1)
+    expect(saved).toEqual([key])
+  } finally {
+    bucket.clear()
+    server.stop(true)
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("plugin.store builds the vault-slug request with optional metadata", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-secret-"))
   fakeCurl(home)

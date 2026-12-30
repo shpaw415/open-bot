@@ -1,3 +1,7 @@
+import { formatAgo } from "./time"
+import { providerText } from "./provider-copy"
+import { sourceText } from "./translate"
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -74,23 +78,30 @@ const SOURCE_LABELS: Record<Finding["source"], string> = {
   tool_output: "tool output",
 }
 
-function formatAgo(ts: number) {
-  const minutes = Math.round((Date.now() - ts) / 60_000)
-  if (minutes < 1) return "just now"
-  if (minutes < 60) return `${minutes}m ago`
-  const hours = Math.round(minutes / 60)
-  if (hours < 48) return `${hours}h ago`
-  return `${Math.round(hours / 24)}d ago`
+const frenchSources: Record<Finding["source"], string> = {
+  prompt: "requête",
+  response: "réponse",
+  tool_input: "entrée de l’outil",
+  tool_output: "sortie de l’outil",
+}
+const frenchSeverities = { info: "information", low: "faible", medium: "moyenne", high: "élevée" }
+const frenchCategories: Record<string, string> = {
+  prompt_injection: "injection d’instructions",
+  secret_exfiltration: "exfiltration de secrets",
+  dangerous_command: "commande dangereuse",
+  credential_access: "accès aux identifiants",
+  malicious_content: "contenu malveillant",
+  other: "autre",
 }
 
-function statusLabel(config: WatchdogState["config"]): {
+function statusLabel(config: WatchdogState["config"], tr = sourceText): {
   label: string
   color?: "success" | "warning" | "error"
 } {
-  if (!config.enabled) return { label: "Off" }
-  if (!config.provider) return { label: "Rules only" }
-  if (config.keySource === null) return { label: "No key", color: "warning" }
-  return { label: "On", color: "success" }
+  if (!config.enabled) return { label: tr("Off") }
+  if (!config.provider) return { label: tr("Rules only") }
+  if (config.keySource === null) return { label: tr("No key"), color: "warning" }
+  return { label: tr("On"), color: "success" }
 }
 
 type PolicyPatch = Partial<
@@ -106,6 +117,7 @@ function WatchdogConfigSection({
   onChanged: () => Promise<void>
   onPolicy: (patch: PolicyPatch) => void
 }) {
+  const { tr } = useDashboardText()
   const config = state.config
   const [provider, setProvider] = useState(config.provider)
   const [accountId, setAccountId] = useState(config.accountId)
@@ -183,16 +195,16 @@ function WatchdogConfigSection({
         setApiKey("")
         await onChanged()
       }
-      setSaved(next ? "Policy updated. Provider edits are saved separately." : "Saved. The desktop watchdog picks this up within a minute.")
+      setSaved(next ? tr("Policy updated. Provider edits are saved separately.") : tr("Saved. The desktop watchdog picks this up within a minute."))
     } catch (caught) {
       if (next?.enabled !== undefined) setEnabled(config.enabled)
       if (next?.stopOnHigh !== undefined) setStopOnHigh(config.stopOnHigh)
       setError(
         isTeamLockedError(caught)
-          ? "Managed by your admin — the team's shared watchdog settings changed since this page loaded."
+          ? tr("Managed by your admin — the team's shared watchdog settings changed since this page loaded.")
           : caught instanceof Error
             ? caught.message
-            : "save failed",
+            : tr("save failed"),
       )
     } finally {
       setBusy(false)
@@ -206,9 +218,9 @@ function WatchdogConfigSection({
     try {
       await api("/api/watchdog/config", { method: "DELETE" })
       await onChanged()
-      setSaved("Provider cleared. Only local rules will run when enabled.")
+      setSaved(tr("Provider cleared. Only local rules will run when enabled."))
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "clear failed")
+      setError(caught instanceof Error ? caught.message : tr("clear failed"))
     } finally {
       setBusy(false)
     }
@@ -217,18 +229,17 @@ function WatchdogConfigSection({
   return (
     <ConfigSection
       icon={<SecurityIcon />}
-      title="Watchdog policy"
-      description="Monitors model exchanges inside your desktop for prompt injections, secret leaks, and dangerous commands. Rules run always; an LLM provider adds a second opinion. High-severity findings stop the running turn when the toggle below is on."
-      status={statusLabel(config)}
+      title={tr("Watchdog policy")}
+      description={tr("Monitors model exchanges inside your desktop for prompt injections, secret leaks, and dangerous commands. Rules run always; an LLM provider adds a second opinion. High-severity findings stop the running turn when the toggle below is on.")}
+      status={statusLabel(config, tr)}
     >
       <div className="ob-provider-form">
         {error ? <Alert severity="error">{error}</Alert> : null}
         {saved ? <Alert severity="success">{saved}</Alert> : null}
         {shared ? (
           <Alert severity="info">
-            Managed by your admin — the team's shared watchdog provider applies
-            to everyone.
-            {togglesLocked ? " The toggles below are locked too." : ""}
+            {tr("Managed by your admin — the team's shared watchdog provider applies to everyone.")}
+            {togglesLocked ? tr(" The toggles below are locked too.") : ""}
           </Alert>
         ) : null}
         <Stack
@@ -247,7 +258,7 @@ function WatchdogConfigSection({
               void save({ enabled: next })
             }}
           />
-          <Typography variant="body2">Watchdog enabled</Typography>
+          <Typography variant="body2">{tr("Watchdog enabled")}</Typography>
           <Switch
             checked={stopOnHigh}
             disabled={busy || togglesLocked}
@@ -258,12 +269,12 @@ function WatchdogConfigSection({
             }}
           />
           <Typography variant="body2">
-            Stop the turn on high-severity findings
+            {tr("Stop the turn on high-severity findings")}
           </Typography>
         </Stack>
         <Select
           name="watchdog-provider"
-          label="Verdict provider (optional)"
+          label={tr("Verdict provider (optional)")}
           value={provider}
           disabled={busy || shared}
           onSelect={(value: string) => {
@@ -279,11 +290,11 @@ function WatchdogConfigSection({
         >
           {[
             <option key="none" value="">
-              None — rules only
+              {tr("None — rules only")}
             </option>,
             ...state.providers.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.label}
+                {providerText(item.label, tr)}
               </option>
             )),
           ]}
@@ -306,21 +317,19 @@ function WatchdogConfigSection({
             <InventoryPicker
               key={provider}
               inventory={inventory}
-              label="Model"
+              label={tr("Model")}
               options={spec.models}
               allowCustom={spec.allowCustomModel}
               value={model}
               disabled={busy || shared}
-              placeholder="Model id served by the endpoint"
+              placeholder={tr("Model id served by the endpoint")}
               onChange={setModel}
             />
             {!shared && missing.length > 0 && (
-              <small>Required: {missing.join(", ")}</small>
+              <small>{tr("Required: ")}{missing.map((label) => providerText(label, tr)).join(", ")}</small>
             )}
             <Typography variant="caption" color="textSecondary">
-              Only flagged snippets are sent to this provider, redacted first.
-              Cloudflare Workers AI and xAI keys can come from the vault (Keys
-              tab) instead.
+              {tr("Only flagged snippets are sent to this provider, redacted first. Cloudflare Workers AI and xAI keys can come from the vault (Keys tab) instead.")}
             </Typography>
           </>
         ) : null}
@@ -334,7 +343,7 @@ function WatchdogConfigSection({
               }
               onClick={() => void save()}
             >
-              Save watchdog settings
+              {tr("Save watchdog settings")}
             </Button>
             {dirty && <Button disabled={busy} onClick={() => {
               setProvider(config.provider)
@@ -344,17 +353,17 @@ function WatchdogConfigSection({
               setApiKey("")
               vault.setChecked(false)
               setError("")
-            }}>Cancel</Button>}
+            }}>{tr("Cancel")}</Button>}
             {config.provider ? (
               <Button
                 variant="text"
                 color="error"
                 disabled={busy || dirty}
                 onClick={() => {
-                  if (window.confirm("Remove the saved watchdog provider?")) void clearProvider()
+                  if (window.confirm(tr("Remove the saved watchdog provider?"))) void clearProvider()
                 }}
               >
-                Remove provider
+                {tr("Remove provider")}
               </Button>
             ) : null}
           </Stack>
@@ -371,6 +380,7 @@ function FindingCard({
   finding: Finding
   onChanged: () => void
 }) {
+  const { tr } = useDashboardText()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -398,26 +408,26 @@ function FindingCard({
           useFlexGap
         >
           <Chip size="small" color={SEVERITY_COLOR[finding.severity]}>
-            {finding.severity}
+            {tr.base === "fr" ? frenchSeverities[finding.severity] : finding.severity}
           </Chip>
           {finding.action === "stopped" ? (
             <Chip size="small" color="error" variant="outlined">
-              turn stopped
+              {tr("turn stopped")}
             </Chip>
           ) : null}
           <Typography variant="body2" sx={{ flex: 1, minWidth: 160 }}>
             {finding.title}
           </Typography>
           <Typography variant="caption" color="textSecondary">
-            {formatAgo(finding.lastSeenAt)}
+            {formatAgo(finding.lastSeenAt, Date.now(), tr.base === "fr")}
             {finding.hits > 1 ? ` · ${finding.hits}×` : ""}
           </Typography>
         </Stack>
         <Typography variant="caption" color="textSecondary">
-          {SOURCE_LABELS[finding.source]} ·{" "}
-          {finding.category.replace(/_/g, " ")}
-          {finding.sessionId ? " · session open" : ""}
-          {finding.verdict ? ` · verdict: ${finding.verdict.label}` : ""}
+          {(tr.base === "fr" ? frenchSources : SOURCE_LABELS)[finding.source]} ·{" "}
+          {tr.base === "fr" && Object.hasOwn(frenchCategories, finding.category) ? frenchCategories[finding.category] : finding.category.replace(/_/g, " ")}
+          {finding.sessionId ? tr(" · session open") : ""}
+          {finding.verdict ? tr(" · verdict: {0}", finding.verdict.label) : ""}
         </Typography>
         <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
           {finding.rules.slice(0, 6).map((rule) => (
@@ -426,7 +436,7 @@ function FindingCard({
         </Stack>
         <Stack direction="row" spacing={1} alignItems="center">
           <Button size="small" variant="text" onClick={() => setOpen(!open)}>
-            {open ? "Hide snippet" : "Show snippet"}
+            {open ? tr("Hide snippet") : tr("Show snippet")}
           </Button>
           {finding.status === "new" ? (
             <>
@@ -436,7 +446,7 @@ function FindingCard({
                 disabled={busy}
                 onClick={() => void setStatus("reviewed")}
               >
-                Reviewed
+                {tr("Reviewed")}
               </Button>
               <Button
                 size="small"
@@ -445,12 +455,12 @@ function FindingCard({
                 disabled={busy}
                 onClick={() => void setStatus("dismissed")}
               >
-                Dismiss
+                {tr("Dismiss")}
               </Button>
             </>
           ) : (
             <Chip size="small" variant="outlined">
-              {finding.status}
+              {tr.base === "fr" ? (finding.status === "reviewed" ? "Examiné" : "Ignoré") : finding.status}
             </Chip>
           )}
         </Stack>
@@ -470,7 +480,7 @@ function FindingCard({
           >
             {finding.excerpt}
             {finding.verdict?.reason
-              ? `\n\nverdict (${finding.verdict.model}): ${finding.verdict.reason}`
+              ? tr("\n\nverdict ({0}): {1}", finding.verdict.model, finding.verdict.reason)
               : ""}
           </pre>
         </Collapse>
@@ -486,6 +496,7 @@ function FindingsSection({
   state: WatchdogState
   onChanged: () => void
 }) {
+  const { tr } = useDashboardText()
   const [filter, setFilter] = useState<"all" | "new" | Severity>("all")
   const findings = state.findings.filter((finding) => {
     if (filter === "all") return finding.status !== "dismissed"
@@ -495,31 +506,30 @@ function FindingsSection({
   return (
     <ConfigSection
       icon={<SecurityIcon />}
-      title="Findings"
-      description="Detections from the desktop watchdog. Snippets are redacted before storage."
+      title={tr("Findings")}
+      description={tr("Detections from the desktop watchdog. Snippets are redacted before storage.")}
       status={
         state.unread > 0
-          ? { label: `${state.unread} new`, color: "warning" }
+          ? { label: tr("{0} new", state.unread), color: "warning" }
           : null
       }
     >
       <Stack spacing={1.5}>
         <Select
           name="watchdog-filter"
-          label="Filter"
+          label={tr("Filter")}
           value={filter}
           onSelect={(value: string) => setFilter(value as typeof filter)}
         >
-          <option value="all">All active</option>
-          <option value="new">New only</option>
-          <option value="high">High severity</option>
-          <option value="medium">Medium severity</option>
-          <option value="low">Low severity</option>
+          <option value="all">{tr("All active")}</option>
+          <option value="new">{tr("New only")}</option>
+          <option value="high">{tr("High severity")}</option>
+          <option value="medium">{tr("Medium severity")}</option>
+          <option value="low">{tr("Low severity")}</option>
         </Select>
         {findings.length === 0 ? (
           <Typography variant="body2" color="textSecondary">
-            Nothing flagged so far. The watchdog watches every thread, including
-            background and scheduled ones.
+            {tr("Nothing flagged so far. The watchdog watches every thread, including background and scheduled ones.")}
           </Typography>
         ) : (
           findings.map((finding) => (
@@ -536,6 +546,8 @@ function FindingsSection({
 }
 
 export function Watchdog() {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [policy, setPolicy] = useState(false)
   const [state, setState] = useState<WatchdogState | null>(null)
   const [error, setError] = useState("")
@@ -552,9 +564,9 @@ export function Watchdog() {
       )
       setError("")
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "failed to load")
+      setError(caught instanceof Error ? caught.message : liveText.current.tr("failed to load"))
     }
-  }, [])
+  }, [liveText])
 
   useEffect(() => {
     void load()
@@ -568,16 +580,16 @@ export function Watchdog() {
 
   if (error && !state) {
     return (
-      <ConfigSection icon={<SecurityIcon />} title="Watchdog">
+      <ConfigSection icon={<SecurityIcon />} title={tr("Watchdog")}>
         <Alert severity="error">{error}</Alert>
       </ConfigSection>
     )
   }
   if (!state) {
     return (
-      <ConfigSection icon={<SecurityIcon />} title="Watchdog">
+      <ConfigSection icon={<SecurityIcon />} title={tr("Watchdog")}>
         <Typography variant="body2" color="textSecondary">
-          Loading watchdog state…
+          {tr("Loading watchdog state…")}
         </Typography>
       </ConfigSection>
     )
@@ -594,17 +606,17 @@ export function Watchdog() {
           variant={policy ? "outlined" : "contained"}
           onClick={() => setPolicy(false)}
         >
-          Events · {state.findings.filter((f) => f.status === "new").length} new
+          {tr.base === "fr" ? "Événements" : "Events"} · {tr("{0} new", state.findings.filter((f) => f.status === "new").length)}
         </Button>
         <Button
           aria-pressed={policy}
           variant={policy ? "contained" : "outlined"}
           onClick={() => setPolicy(true)}
         >
-          Policy
+          {tr("Policy")}
         </Button>
         <Typography variant="caption">
-          Watchdog · {statusLabel(state.config).label}
+          {tr("Watchdog · ")}{statusLabel(state.config, tr).label}
         </Typography>
       </Stack>
       {error && <Alert severity="error">{error}</Alert>}

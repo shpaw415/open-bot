@@ -1,4 +1,5 @@
 import { api } from "../api"
+import { viewerPathMatches } from "../chrome-profiles"
 
 export type ControlOrigin = "chat" | "desktop" | "attention"
 export type ControlOptions = {
@@ -53,7 +54,7 @@ function validate(value: unknown, frame: boolean, root?: string): Receipt {
     !/^[A-Za-z0-9_-]{1,128}$/.test(r.sessionId) ||
     typeof r.held !== "boolean" ||
     (root !== undefined && r.sessionId !== root) ||
-    (frame && r.path !== `desktop/view/websockify?token=${r.sessionId}`)
+    (frame && !viewerPathMatches(r.path, r.sessionId))
   ) {
     throw new Error("Invalid screen receipt")
   }
@@ -424,6 +425,23 @@ export class ScreenControl {
       busy: false,
       error: "",
     })
+  }
+
+  // Invalidate old viewer input before changing paths, including release
+  // and management login. A new binding never conveys control of a screen.
+  profileChanged = (root: string, path: string, message: string) => {
+    if (
+      !this.mounted ||
+      !this.registry.current ||
+      this.state.held ||
+      this.state.busy ||
+      (this.state.root || this.options.sessionId) !== root ||
+      this.state.path === path ||
+      (path && !viewerPathMatches(path, root))
+    )
+      return
+    this.suspend()
+    this.patch({ path, root, error: path ? "" : message })
   }
 
   refresh = () => {

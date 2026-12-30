@@ -7,6 +7,7 @@ const index = readFileSync(join(skillDir, "SKILL.md"), "utf8")
 const CARDS = [
   "ai-connectors.md",
   "dashboard-actions.md",
+  "embedded-dashboards.md",
   "directive.md",
   "shape.md",
   "manifest.md",
@@ -32,6 +33,53 @@ const REFERENCE_DOCS = [
 ]
 
 describe("plugin-creator seed skill", () => {
+  test("new builds wait for effort and an explicit start before creating any files", () => {
+    const read = (file: string) => readFileSync(join(skillDir, file), "utf8")
+    const plan = read("directive.md")
+    const review = read("review.md")
+    const choice = plan.indexOf("ob-ask choice --session SESSION")
+    const start = plan.indexOf("ob-ask question --session SESSION")
+    expect(choice).toBeGreaterThan(0)
+    expect(start).toBeGreaterThan(choice)
+    expect(plan.indexOf("Right after scaffolding")).toBeGreaterThan(start)
+    expect(plan).toContain("even a fully specified one")
+    expect(plan).toContain("use more AI tokens")
+    expect(plan).toContain("Start development")
+    expect(plan).toContain("present the revised plan")
+    expect(plan).toContain("Wait for an explicit start")
+    for (const [level, target] of [
+      ["Minimal", "7"],
+      ["Medium", "8.5"],
+      ["High", "10"],
+    ]) {
+      expect(plan).toContain(`--option "${level} · ${target}/10`)
+      expect(review).toContain(`\`${level!.toLowerCase()}\` | ${target}/10`)
+    }
+    for (const guide of [index, review, read("../stress-test/SKILL.md")])
+      expect(guide).toContain(
+        "ob-plugin council start DIR --from SESSION --effort LEVEL",
+      )
+    expect(review).toContain("Never average")
+    expect(review).toContain("required fix prevents approval")
+    for (const guide of [read("shape.md"), read("manifest.md"), review]) {
+      expect(guide).toContain("opencode.agentsMd")
+      expect(guide).toContain("persona")
+      expect(guide).toContain("global")
+    }
+    for (const guide of [
+      read("manifest.md"),
+      read("publish.md"),
+      read("tools-cron.md"),
+      review,
+    ])
+      expect(guide).toContain("optionalDependencies")
+    expect(read("tools-cron.md")).not.toContain(
+      "Companion plugins are optional",
+    )
+    expect(read("publish.md")).toContain("review.versions")
+    expect(read("publish.md")).toContain("ob-plugin info ID")
+  })
+
   test("the index is loadable and points at every card", () => {
     expect(index).toContain("name: plugin-creator")
     for (const card of [...CARDS, ...REFERENCE_DOCS]) {
@@ -58,6 +106,57 @@ describe("plugin-creator seed skill", () => {
     expect(cleanup).toContain("Never reset storage")
     expect(cleanup).toContain("fresh approval")
     expect(cleanup).toContain("ob-plugin council check DIR")
+  })
+
+  test("creators check Open-bot AI for task fit before proposing a third party", () => {
+    expect(index).toMatch(/ai-connectors\.md.*Open-bot AI first.*third-party model/)
+    const guide = readFileSync(join(skillDir, "ai-connectors.md"), "utf8")
+    expect(guide).toContain("ob-thread models")
+    expect(guide).toContain("Only if none fits or the provider is unavailable")
+    expect(guide).toContain("Manage access")
+    expect(guide).toContain("Never retry on a different model")
+  })
+
+  test("the AI example prefers compatible grants and only calls the saved model", async () => {
+    const guide = readFileSync(join(skillDir, "ai-connectors.md"), "utf8")
+    const example = guide.match(/```ts\r?\n([\s\S]*?)\r?\n```/)?.[1]
+    if (!example) throw Error("Missing AI owner route example")
+    const route = new Function("ctx", `return (async () => {\n${example}\n})()`)
+    const calls: string[] = []
+    const run = (models: object[] | Error, model = "", failChat = false): Promise<Response> => route({
+      config: { read: () => ({ settings: { model } }) },
+      ai: {
+        models: async () => {
+          if (models instanceof Error) throw models
+          return models
+        },
+        chat: async (input: { model: string }) => {
+          calls.push(input.model)
+          if (failChat) throw Error("Provider unavailable")
+          return { choices: [{ message: { content: "summary" } }] }
+        },
+      },
+    })
+    const other = { id: "vendor/team/model", kind: "chat", execution: "inference" }
+    const managed = { ...other, id: "open-bot-ai/obai-example" }
+    const grants = [other, managed]
+    expect(await (await run(grants)).json()).toEqual({ choices: [managed.id] })
+    const fallback = [
+      other,
+      { ...managed, execution: "desktop" },
+      { ...managed, kind: "embedding" },
+    ]
+    expect(await (await run(fallback)).json()).toEqual({ choices: [other.id] })
+    expect(await (await run([])).json()).toEqual({ choices: [] })
+    const denied = await run(Error("No active grant"))
+    expect(denied.ok).toBe(false)
+    expect((await denied.json()).error).toContain("Manage access")
+    expect((await run([other], managed.id)).status).toBe(403)
+    expect(calls).toEqual([])
+    await run(grants, managed.id)
+    await run(grants, other.id)
+    expect((await run(grants, managed.id, true)).ok).toBe(false)
+    expect(calls).toEqual([managed.id, other.id, managed.id])
   })
 
   test("agents find media capture from the app and testing guides", () => {
@@ -130,8 +229,10 @@ describe("plugin-creator seed skill", () => {
     expect(review).toContain('--role "UI/UX"')
     expect(review).toContain("Whenever the plugin has a dashboard")
     expect(review).toContain("read-only")
-    expect(review).toContain('"verdict":"approve"')
-    expect(review).toContain('"verdict":"changes-requested"')
+    expect(review).toContain("Score: 8.5/10")
+    expect(review).toContain("Change:")
+    expect(review).toContain("Required:")
+    expect(review).not.toContain('"verdict"')
     expect(review).toContain("Self-review never substitutes for the council")
     expect(review).toContain("never retry or evade a watchdog stop")
     expect(review).toContain("ob-thread council close")
@@ -201,5 +302,44 @@ describe("plugin-creator seed skill", () => {
     expect(handoff).toContain("file_not_found")
     // narrow schema reads instead of whole-file dumps
     expect(index).toContain("jq '.properties.dashboard'")
+  })
+
+  test("embedded dashboards & composable modals card and shipped example stay in sync (API 1.9.0)", () => {
+    const read = (file: string) => readFileSync(join(skillDir, file), "utf8")
+    const card = read("embedded-dashboards.md")
+    for (const needle of [
+      "API 1.9.0",
+      "dashboard.modals[].tab",
+      "apps.open.modal",
+      'target: "modal"',
+      "openbot.context.surface",
+      "openbot.context.embedSlot",
+      "<open-bot-dashboard",
+      "OpenBotDashboardTagProps",
+      "modal-embed",
+      "```plugin-dashboard",
+      "examples/embedded-dashboards/open-bot.plugin.json",
+    ]) {
+      expect(card).toContain(needle)
+    }
+    expect(read("apps-handoff.md")).toContain("embedded-dashboards.md")
+    expect(read("reference/shell-surfaces.md")).toContain("embedded-dashboards.md")
+    const dockerfile = readFileSync(join(import.meta.dir, "Dockerfile"), "utf8")
+    const shipped = [
+      "examples/embedded-dashboards/open-bot.plugin.json",
+      "examples/embedded-dashboards/main.tsx",
+      "examples/embedded-dashboards/index.html",
+      "examples/embedded-dashboards/server.ts",
+    ]
+    const copyLine = dockerfile
+      .split("\n")
+      .find((line) =>
+        line.endsWith(" /opt/open-bot/seed/skills/plugin-creator/examples/embedded-dashboards/"),
+      )
+    expect(copyLine).toBeDefined()
+    for (const rel of shipped) {
+      expect(copyLine).toContain(rel)
+      expect(existsSync(join(import.meta.dir, "../..", rel))).toBe(true)
+    }
   })
 })

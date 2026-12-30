@@ -1,3 +1,4 @@
+import { type DashboardLanguage, validateDashboardLanguages } from "./dashboard-languages"
 import { validateAppearance, type PluginAppearance } from "./appearance"
 import { DASHBOARD_ACTIONS, DASHBOARD_SLOTS, type DashboardActionName, type NativeCommand } from "./dashboard-actions"
 import {
@@ -44,7 +45,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.9.0"
+export const PLUGIN_API_VERSION = "1.10.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -971,6 +972,7 @@ export type PluginManifest = {
     fileHandlers?: FileHandler[]
     resources?: ("pickFile" | "pickFolder" | "share")[]
     contributions?: ShellContribution[]
+    languages?: DashboardLanguage[]
     themes?: ShellTheme[]
     appearance?: PluginAppearance
     database?: PluginDatabase
@@ -1215,6 +1217,8 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
   }
   if (manifest.dashboard?.appearance)
     summary.push("Offers optional appearance styles · " + Object.keys(manifest.dashboard.appearance).join(", "))
+  if (manifest.dashboard?.languages?.length)
+    summary.push("Offers optional dashboard languages · " + manifest.dashboard.languages.map(l => l.code).join(", "))
   if (manifest.dashboard?.themes?.length)
     summary.push("Offers optional dashboard color themes")
   if (manifest.dashboard?.pages?.uiRuntime)
@@ -2903,6 +2907,12 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
   }
 
   if (input.textbox !== undefined) validateTextbox(input.textbox, issues)
+  if (isRecord(input.dashboard) && input.dashboard.languages !== undefined) {
+    const min = isRecord(input.compatibility) ? input.compatibility.minApiVersion : undefined
+    if (typeof min !== "string" || compareApiVersion(min, "1.10.0") < 0)
+      issues.push({ path: "compatibility.minApiVersion", message: "Dashboard languages require plugin API 1.10.0 or later" })
+    issues.push(...validateDashboardLanguages(input.dashboard.languages))
+  }
   if (isRecord(input.dashboard) && input.dashboard.appearance !== undefined) {
     const min = isRecord(input.compatibility) && input.compatibility.minApiVersion
     if (typeof min !== "string" || compareApiVersion(min, "1.6.0") < 0)
@@ -3159,6 +3169,7 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
           resources: input.dashboard.resources as ("pickFile" | "pickFolder" | "share")[] | undefined,
           contributions: input.dashboard.contributions as ShellContribution[] | undefined,
           ...(input.dashboard.appearance ? { appearance: input.dashboard.appearance as PluginAppearance } : {}),
+          ...(input.dashboard.languages ? { languages: input.dashboard.languages as DashboardLanguage[] } : {}),
           themes: input.dashboard.themes as ShellTheme[] | undefined,
           database: isRecord(input.dashboard.database)
             ? (input.dashboard.database as PluginDatabase)

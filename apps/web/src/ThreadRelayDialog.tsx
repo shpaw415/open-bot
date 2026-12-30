@@ -1,3 +1,4 @@
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -15,7 +16,6 @@ import { api } from "./api"
 import { ContentCopyIcon, DeleteIcon } from "./icons"
 import Stack from "./stack"
 import TextField from "./TextField"
-import { STATES, THREADS_UI } from "./texts"
 
 export type ThreadRelayTarget = {
   id: string
@@ -36,7 +36,7 @@ type MintedRelayGrant = RelayGrant & { token: string }
 
 const TTL_OPTIONS = [15, 60, 240, 1440]
 
-function grantStatus(grant: RelayGrant, now: number): string {
+function grantStatus(grant: RelayGrant, now: number, THREADS_UI: ReturnType<typeof useDashboardText>["THREADS_UI"]): string {
   if (grant.revokedAt !== null) return THREADS_UI.voiceRelayRevoked
   if (grant.expiresAt <= now) return THREADS_UI.voiceRelayExpired
   if (grant.remainingUses <= 0) return THREADS_UI.voiceRelayUsed
@@ -56,6 +56,8 @@ export function ThreadRelayDialog({
   target: ThreadRelayTarget | null
   onClose: () => void
 }) {
+  const liveText = useDashboardTextRef()
+  const { STATES, THREADS_UI, tr } = useDashboardText()
   const [grants, setGrants] = useState<RelayGrant[]>([])
   const [loading, setLoading] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -77,19 +79,22 @@ export function ThreadRelayDialog({
       )
       if (requestRef.current === seq) setGrants(body.grants ?? [])
     } catch {
-      if (requestRef.current === seq) setError(THREADS_UI.voiceRelayLoadFailed)
+      if (requestRef.current === seq) setError(liveText.current.THREADS_UI.voiceRelayLoadFailed)
     } finally {
       if (requestRef.current === seq) setLoading(false)
     }
-  }, [])
+  }, [liveText])
 
   useEffect(() => {
     setToken("")
     setCopied(false)
     setTtlMinutes(60)
     setMaxUses(1)
+  }, [target?.id])
+
+  useEffect(() => {
     if (target) void load(target.id)
-  }, [target, load])
+  }, [target?.id, load])
 
   async function create() {
     if (!target || creating) return
@@ -252,9 +257,9 @@ export function ThreadRelayDialog({
                     sx={{ display: "flex", alignItems: "center", gap: 1 }}
                   >
                     <ListItemText
-                      primary={`${grantStatus(grant, now)} · ${THREADS_UI.voiceRelayRemaining(grant.remainingUses)}`}
+                      primary={`${grantStatus(grant, now, THREADS_UI)} · ${THREADS_UI.voiceRelayRemaining(grant.remainingUses)}`}
                       secondary={THREADS_UI.voiceRelayExpires(
-                        new Date(grant.expiresAt).toLocaleString(),
+                        new Date(grant.expiresAt).toLocaleString(tr.locale),
                       )}
                     />
                     {grantActive(grant, now) ? (

@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import { memo, useState } from "react"
@@ -90,6 +91,7 @@ export const WorkLine = memo(function WorkLine({
   work: TurnWork
   lang?: "en" | "fr"
 }) {
+  const { THREADS_UI } = useDashboardText()
   const [open, setOpen] = useState(false)
   const duration = formatWorkDuration(work.durationMs)
   const currentStep = currentWorkStep(work)

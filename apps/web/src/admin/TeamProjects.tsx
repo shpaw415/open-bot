@@ -1,3 +1,4 @@
+import { useDashboardText } from "../dashboard-language"
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
   type AdminVikingProjectsBody,
@@ -41,6 +42,7 @@ export function TeamProjects({
   sharedActive?: boolean
   fr?: boolean
 }) {
+  const { tr } = useDashboardText()
   const [state, setState] = useState<AdminVikingProjectsBody | null>(null)
   const [users, setUsers] = useState<Employee[]>([])
   const [loadError, setLoadError] = useState("")
@@ -173,7 +175,7 @@ export function TeamProjects({
               <h2>{title}</h2>
               {state && (
                 <small>
-                  {active} active · {projects.length} total
+                  {active}{tr(" active · ")}{projects.length}{tr(" total")}
                 </small>
               )}
             </>
@@ -191,7 +193,7 @@ export function TeamProjects({
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
           >
-            {expanded ? "Hide projects" : "Manage projects"}
+            {expanded ? tr("Hide projects") : tr("Manage projects")}
           </button>
         )}
         {expanded && state?.active && (

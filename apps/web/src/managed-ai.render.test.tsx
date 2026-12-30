@@ -112,6 +112,20 @@ test("connected accounts can switch the chat provider from the dashboard", async
   }
 })
 
+test("a custom provider can be selected by its public ID", async () => {
+  const view = await render(body => Response.json({ ...base,
+    provider: body.provider ?? "all", autoAvailable: false,
+    providers: [{ id: "custom-acme", plus: true, available: true, models: ["custom-acme.fast"] }],
+  }))
+  try {
+    await view.click("custom-acme")
+    expect(view.puts).toEqual([{ action: "provider", provider: "custom-acme", suite: false, team: false }])
+    expect(view.radio("custom-acme").checked).toBe(true)
+  } finally {
+    await view.cleanup()
+  }
+})
+
 test("Plus providers stay locked on other plans and a refusal is explained", async () => {
   const view = await render((body) =>
     body.action === "provider"

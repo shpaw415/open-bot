@@ -1,6 +1,8 @@
-import { useState } from "react"
 import Button from "@shpaw415/mui-lite/Button"
-import Paper from "@shpaw415/mui-lite/Paper"
+import { useEffect, useRef, useState } from "react"
+import { CheckCircleIcon, KeyIcon, RefreshIcon, SecurityIcon } from "./icons"
+import { ProviderActions, ProviderCard, ProviderSelect } from "./ProviderCard"
+import "./connector-access.css"
 
 type Model = {
   id: string
@@ -24,40 +26,135 @@ type Access = {
   }[]
   desktopAvailable?: boolean
 }
+type Receipt = { model: string; token?: string }
 const endpoint = "/api/providers/grants"
 
+function executionLabel(mode: string, fr: boolean) {
+  switch (mode) {
+    case "desktop":
+      return fr ? "Bureau" : "Desktop"
+    case "sandbox":
+      return fr ? "Bac à sable" : "Sandbox"
+    case "inference":
+      return fr ? "Inférence" : "Inference"
+    default:
+      return mode
+  }
+}
+
+function grantOptions(data: Access | undefined, consumer: string) {
+  const owner = data?.consumers.find((c) => c.revision === consumer)
+  if (!consumer) return { owner, models: data?.models ?? [] }
+  // A removed or upgraded plugin must never default to an external key.
+  if (!owner || !data) return { owner, models: [] }
+  const models = data.models.filter((m) => {
+    const scope =
+      m.kind === "chat"
+        ? "chat"
+        : m.kind === "embedding"
+          ? "embeddings"
+          : "media"
+    return (
+      m.plugin !== owner.plugin &&
+      owner.scopes.includes(scope) &&
+      (m.execution === "inference" || owner.scopes.includes(m.execution))
+    )
+  })
+  return { owner, models }
+}
+
+function GrantReceipt({
+  fr,
+  receipt,
+  onHide,
+}: {
+  fr: boolean
+  receipt: Receipt
+  onHide: () => void
+}) {
+  const status = useRef<HTMLOutputElement>(null)
+  useEffect(() => {
+    // The submit button is now disabled. Reveal the one-time result above the
+    // form unless the user has already moved focus elsewhere during the request.
+    if (!status.current || document.activeElement !== document.body) return
+    status.current.focus({ preventScroll: true })
+    status.current.parentElement?.scrollIntoView({ block: "nearest" })
+  }, [])
+
+  return (
+    <div className="ob-access-receipt">
+      <output ref={status} tabIndex={-1}>
+        <CheckCircleIcon width={18} height={18} />
+        {fr ? "Accès accordé" : "Access granted"}
+      </output>
+      {receipt.token && (
+        <p aria-live="polite">
+          {fr
+            ? "Copiez cette clé maintenant. Elle ne sera plus affichée."
+            : "Copy this key now. It is shown only once."}
+        </p>
+      )}
+      <dl>
+        <dt>{fr ? "ID du modèle" : "Model ID"}</dt>
+        <dd>
+          <code dir="ltr">{receipt.model}</code>
+        </dd>
+        {receipt.token && (
+          <>
+            <dt>{fr ? "URL de base" : "Base URL"}</dt>
+            <dd>
+              <code dir="ltr">{location.origin}/api/ai/v1</code>
+            </dd>
+            <dt>{fr ? "Clé API" : "API key"}</dt>
+            <dd>
+              <code dir="ltr">{receipt.token}</code>
+            </dd>
+          </>
+        )}
+      </dl>
+      {receipt.token && (
+        <Button variant="outlined" size="small" onClick={onHide}>
+          {fr ? "Masquer" : "Hide"}
+        </Button>
+      )}
+    </div>
+  )
+}
+
 export function ConnectorAccess({ fr }: { fr: boolean }) {
+  const t = (en: string, french: string) => (fr ? french : en)
   const [data, setData] = useState<Access>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
   const [consumer, setConsumer] = useState("")
   const [model, setModel] = useState("")
   const [minutes, setMinutes] = useState(15)
-  const [key, setKey] = useState("")
   const [confirmed, setConfirmed] = useState(false)
-  const [receipt, setReceipt] = useState("")
-  const owner = data?.consumers.find((c) => c.revision === consumer)
-  const models = data?.models.filter(
-    (m) =>
-      !consumer ||
-      (owner &&
-        m.plugin !== owner.plugin &&
-        owner.scopes.includes(
-          m.kind === "chat"
-            ? "chat"
-            : m.kind === "embedding"
-              ? "embeddings"
-              : "media",
-        ) &&
-        (m.execution === "inference" || owner.scopes.includes(m.execution))),
-  )
-  const target = models?.find((m) => m.binding === model)
+  const [receipt, setReceipt] = useState<Receipt>()
+  const { owner, models } = grantOptions(data, consumer)
+  const target = models.find((m) => m.binding === model)
   const desktop = target?.execution === "desktop"
+  const missingPlugin = !!consumer && !owner
+  const loadLabel = busy
+    ? t("Loading…", "Chargement…")
+    : data
+      ? t("Refresh", "Actualiser")
+      : t("Manage access", "Gérer les accès")
+  const cost = t(
+    "Requests may incur charges.",
+    "Les requêtes peuvent être facturées.",
+  )
+
+  function chooseModel(binding: string) {
+    setModel(binding)
+    setConfirmed(false)
+    setMinutes(15)
+  }
+
   async function update(body?: object) {
     setError(false)
     setBusy(true)
-    setKey("")
-    setReceipt("")
+    setReceipt(undefined)
     try {
       if (body) {
         const res = await fetch(endpoint, {
@@ -67,189 +164,267 @@ export function ConnectorAccess({ fr }: { fr: boolean }) {
         })
         if (!res.ok) throw Error()
         const result = await res.json()
-        setKey(result.token ?? "")
-        setReceipt(result.model ?? "")
-        setConfirmed(false)
-        setModel("")
+        if (result.model)
+          setReceipt({ model: result.model, token: result.token })
+        chooseModel("")
       }
       const res = await fetch(endpoint, { cache: "no-store" })
       if (!res.ok) throw Error()
-      setData(await res.json())
+      const next: Access = await res.json()
+      if (
+        !body &&
+        model &&
+        !grantOptions(next, consumer).models.some((m) => m.binding === model)
+      ) {
+        chooseModel("")
+      }
+      setData(next)
     } catch {
       setError(true)
     } finally {
       setBusy(false)
     }
   }
+
   return (
-    <Paper style={{ padding: 16, marginBlock: 16, overflowWrap: "anywhere" }}>
-      <strong>{fr ? "Accès aux modèles IA" : "AI model access"}</strong>
-      <p>
-        {fr
-          ? "Autorisez un outil externe ou une extension à utiliser un modèle. Les requêtes peuvent être facturées."
-          : "Allow an external tool or plugin to use one model. Requests may incur charges."}
-      </p>
-      <Button disabled={busy} onClick={() => update()}>
-        {data
-          ? fr
-            ? "Actualiser"
-            : "Refresh"
-          : fr
-            ? "Gérer les accès"
-            : "Manage access"}
-      </Button>
-      {busy && <output>{fr ? "Chargement…" : "Loading…"}</output>}
+    <ProviderCard
+      className="ob-access"
+      icon={<KeyIcon />}
+      title={t("AI model access", "Accès aux modèles IA")}
+      description={
+        <>
+          {t(
+            "Allow an external tool or plugin to use one model.",
+            "Autorisez un outil externe ou une extension à utiliser un modèle.",
+          )}
+          {!data && ` ${cost}`}
+        </>
+      }
+      divided={!!data}
+      aside={
+        <Button
+          variant={data ? "outlined" : "contained"}
+          color={data ? "secondary" : undefined}
+          aria-label={loadLabel}
+          aria-live="polite"
+          title={loadLabel}
+          disabled={busy}
+          onClick={() => update()}
+        >
+          {data && <RefreshIcon width={18} height={18} />}
+          <span>{loadLabel}</span>
+        </Button>
+      }
+    >
       {error && (
         <p role="alert">
-          {fr
-            ? "Accès indisponible. Actualisez et vérifiez les autorisations."
-            : "Access unavailable. Refresh and check permissions."}
+          {receipt
+            ? t(
+                "Could not refresh the list of grants.",
+                "Impossible d’actualiser la liste des accès.",
+              )
+            : t(
+                "Access unavailable. Try again and check permissions.",
+                "Accès indisponible. Réessayez et vérifiez les autorisations.",
+              )}
         </p>
       )}
-      {key && (
-        <div>
-          <p aria-live="polite">
-            {fr
-              ? "Copiez cette clé maintenant. Elle ne sera plus affichée."
-              : "Copy this key now. It is shown only once."}
-          </p>
-          <code>{location.origin}/api/ai/v1</code>
-          <br />
-          <code>{key}</code>
-          <Button onClick={() => setKey("")}>{fr ? "Masquer" : "Hide"}</Button>
-        </div>
-      )}
       {receipt && (
-        <output>
-          {fr ? "Accès accordé" : "Access granted"} · <code>{receipt}</code>
-        </output>
+        <GrantReceipt
+          fr={fr}
+          receipt={receipt}
+          onHide={() => setReceipt({ model: receipt.model })}
+        />
       )}
       {data && (
         <>
-          {data.desktopAvailable === false && (
-            <p>
-              {fr
-                ? "Catalogue du bureau indisponible. Ouvrez le bureau et actualisez."
-                : "Desktop catalog unavailable. Open the desktop and refresh."}
-            </p>
-          )}
-          <fieldset
-            disabled={busy}
-            style={{ display: "grid", gap: 12, minWidth: 0, marginBlock: 12 }}
-          >
-            <legend>{fr ? "Nouvel accès" : "New grant"}</legend>
-            <label>
-              {fr ? "Application" : "Application"}{" "}
-              <select
-                style={{ maxWidth: "100%" }}
+          <fieldset disabled={busy}>
+            <legend>{t("New grant", "Nouvel accès")}</legend>
+            {data.desktopAvailable === false && (
+              <p className="ob-access-notice">
+                {t(
+                  "Desktop catalog unavailable. Open the desktop and refresh.",
+                  "Catalogue du bureau indisponible. Ouvrez le bureau et actualisez.",
+                )}
+              </p>
+            )}
+            <div className="ob-access-fields">
+              <ProviderSelect
+                label="Application"
                 value={consumer}
                 onChange={(e) => {
                   setConsumer(e.target.value)
-                  setModel("")
-                  setConfirmed(false)
+                  chooseModel("")
                 }}
               >
+                {missingPlugin && (
+                  <option disabled value={consumer}>
+                    {t("Plugin unavailable", "Extension indisponible")}
+                  </option>
+                )}
                 <option value="">
-                  {fr ? "Outil externe (clé API)" : "External tool (API key)"}
+                  {t("External tool (API key)", "Outil externe (clé API)")}
                 </option>
                 {data.consumers.map((c) => (
                   <option key={c.revision} value={c.revision}>
                     {c.plugin} · {c.scopes.join(", ")}
                   </option>
                 ))}
-              </select>
-            </label>
-            <label>
-              {fr ? "Modèle" : "Model"}{" "}
-              <select
+              </ProviderSelect>
+              <ProviderSelect
+                label={t("Model", "Modèle")}
                 value={model}
-                style={{ maxWidth: "100%" }}
-                onChange={(e) => {
-                  setModel(e.target.value)
-                  setConfirmed(false)
-                  setMinutes(15)
-                }}
+                disabled={!models.length}
+                onChange={(e) => chooseModel(e.target.value)}
               >
                 <option value="">
-                  {fr ? "Choisir un modèle" : "Select a model"}
+                  {models.length
+                    ? t("Select a model", "Choisir un modèle")
+                    : t("No models available", "Aucun modèle disponible")}
                 </option>
-                {models?.map((m) => (
+                {models.map((m) => (
                   <option key={m.binding} value={m.binding}>
-                    {m.id} · {m.execution}
+                    {m.id} · {executionLabel(m.execution, fr)}
                   </option>
                 ))}
-              </select>
-            </label>
-            {target && (
-              <span>
-                {fr ? "Destination des données" : "Data destination"} ·{" "}
-                <code dir="ltr">{target.destination}</code>
-              </span>
-            )}
-            <label>
-              {fr ? "Durée" : "Duration"}{" "}
-              <select
+              </ProviderSelect>
+              <ProviderSelect
+                label={t("Duration", "Durée")}
                 value={minutes}
+                disabled={!models.length}
                 onChange={(e) => setMinutes(Number(e.target.value))}
               >
                 {(desktop ? [5, 15] : [5, 15, 60, 1440]).map((n) => (
                   <option key={n} value={n}>
-                    {n} min
+                    {n < 60 ? `${n} min` : `${n / 60} h`}
                   </option>
                 ))}
-              </select>
-            </label>
+              </ProviderSelect>
+            </div>
+            {!models.length && (
+              <output>
+                {missingPlugin
+                  ? t(
+                      "Choose an application again.",
+                      "Sélectionnez à nouveau une application.",
+                    )
+                  : owner
+                    ? t(
+                        "No compatible models for this plugin. Choose another application.",
+                        "Aucun modèle compatible avec cette extension. Choisissez une autre application.",
+                      )
+                    : t(
+                        "Check your provider settings and refresh.",
+                        "Vérifiez les paramètres des fournisseurs et actualisez.",
+                      )}
+              </output>
+            )}
+            {target && (
+              <div className="ob-access-target">
+                <strong dir="ltr">
+                  {owner && `${owner.plugin} → `}
+                  {target.id} · {executionLabel(target.execution, fr)}
+                </strong>
+                <p>
+                  {t("Data destination", "Destination des données")} ·{" "}
+                  <code dir="ltr">{target.destination}</code>
+                </p>
+              </div>
+            )}
             {desktop && (
-              <label>
+              <label className="ob-access-consent">
                 <input
                   type="checkbox"
                   checked={confirmed}
                   onChange={(e) => setConfirmed(e.target.checked)}
                 />
-                {fr
-                  ? "J’autorise une requête sur mon vrai bureau. L’agent peut lire, modifier et transmettre mes fichiers, utiliser mes comptes et exécuter des commandes."
-                  : "I allow one request on my real desktop. The agent can read, change and send files, use signed-in accounts and run commands."}
+                {t(
+                  "I allow one request on my real desktop. The agent can read, change and send files, use signed-in accounts and run commands.",
+                  "J’autorise une requête sur mon vrai bureau. L’agent peut lire, modifier et transmettre mes fichiers, utiliser mes comptes et exécuter des commandes.",
+                )}
               </label>
             )}
-            <Button
-              disabled={!target || (desktop && !confirmed)}
-              onClick={() =>
-                update({
-                  action: "grant",
-                  plugin: owner?.plugin ?? null,
-                  revision: owner?.revision,
-                  binding: model,
-                  minutes,
-                  confirmDesktop: confirmed,
-                })
-              }
-            >
-              {fr ? "Autoriser" : "Grant access"}
-            </Button>
-          </fieldset>
-          {data.grants.map((g) => (
-            <div
-              key={g.id}
-              style={{ borderTop: "1px solid currentColor", paddingBlock: 8 }}
-            >
-              <strong>
-                {g.plugin ?? (fr ? "Clé externe" : "External key")}
-              </strong>{" "}
-              · {g.model} · {g.mode}
-              <br />
-              {g.calls} {fr ? "appels" : "calls"} · {g.tokens}{" "}
-              {fr ? "jetons" : "tokens"} · {fr ? "Expiration" : "Expires"}{" "}
-              {new Date(g.expires).toLocaleString()}
+            <ProviderActions cost={cost}>
               <Button
-                disabled={busy}
-                onClick={() => update({ action: "revoke", id: g.id })}
+                variant="contained"
+                startIcon={<SecurityIcon width={18} height={18} />}
+                disabled={busy || !target || (desktop && !confirmed)}
+                onClick={() =>
+                  update({
+                    action: "grant",
+                    plugin: owner?.plugin ?? null,
+                    revision: owner?.revision,
+                    binding: model,
+                    minutes,
+                    confirmDesktop: confirmed,
+                  })
+                }
               >
-                {fr ? "Révoquer" : "Revoke"}
+                {t("Grant access", "Autoriser")}
               </Button>
-            </div>
-          ))}
+            </ProviderActions>
+          </fieldset>
+          <CurrentGrants
+            grants={data.grants}
+            fr={fr}
+            busy={busy}
+            onRevoke={(id) => update({ action: "revoke", id })}
+          />
         </>
       )}
-    </Paper>
+    </ProviderCard>
+  )
+}
+
+function CurrentGrants({
+  grants,
+  fr,
+  busy,
+  onRevoke,
+}: {
+  grants: Access["grants"]
+  fr: boolean
+  busy: boolean
+  onRevoke: (id: string) => void
+}) {
+  if (!grants.length) return null
+  const revoke = fr ? "Révoquer" : "Revoke"
+  const count = (value: number, unit: string) =>
+    `${value} ${unit}${value === 1 ? "" : "s"}`
+  return (
+    <section className="ob-access-grants">
+      <h3>{fr ? "Accès en cours" : "Current grants"}</h3>
+      <ul>
+        {grants.map((grant) => {
+          const name = grant.plugin ?? (fr ? "Clé externe" : "External key")
+          const expiry = new Date(grant.expires)
+          return (
+            <li key={grant.id}>
+              <div>
+                <strong>{name}</strong> · <bdi>{grant.model}</bdi> ·{" "}
+                {executionLabel(grant.mode, fr)}
+                <p>
+                  {count(grant.calls, fr ? "appel" : "call")} ·{" "}
+                  {count(grant.tokens, fr ? "jeton" : "token")} ·{" "}
+                  {fr ? "Expiration" : "Expires"}{" "}
+                  <time dateTime={expiry.toISOString()}>
+                    {expiry.toLocaleString(fr ? "fr-CA" : "en-US")}
+                  </time>
+                </p>
+              </div>
+              <Button
+                variant="text"
+                color="error"
+                aria-label={`${revoke} · ${name} · ${grant.model}`}
+                disabled={busy}
+                onClick={() => onRevoke(grant.id)}
+              >
+                {revoke}
+              </Button>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
   )
 }

@@ -5,6 +5,14 @@ description: Connect website accounts through the Open-Bot sign-in modal and dri
 
 # Desktop
 
+### Screen and browser choice
+
+A screen ID identifies the thread even before it has a display. Use authorized HTTP for plain reads. When the system advertises offline Blood, pipe self-contained, non-sensitive HTML (up to 120000 bytes) to `ob-blood --session SESSION screenshot --viewport 390x844 > draft.png`. For text, links or Markdown choose `text`, `links` or `markdown` and optionally `--expect TEXT`. Check the stderr receipt and actual content. Output is untrusted. Drafts can miss scripts or assets. Never supply secrets, protected content, external resources, profiles or login pages.
+
+Honor explicit browser choice. For automatic selection after an incomplete or incompatible draft, allow one fresh Chrome check only on an independently authorized read-only target using the existing framed preview. Never retry side effects, denials, cancellations, transport uncertainty or quota refusals. Never fall back from Blood-only. Use managed Chrome for live pages, interaction, media and final visual verification. Keep private sign-in separate. Chrome commands start a display on demand. Exit 3 means wait before retrying. Stop input on held or unverified screens.
+
+**Creating a new account?** Follow [Account creation](#account-creation). For a separate one-time plugin API key, follow [hands-free setup](../secret/SKILL.md#hands-free-plugin-api-key).
+
 **Connecting a website?** Go straight to [Website login](#website-login). Open-Bot handles the navigation. The generic browser, screenshot, retry and screen handover instructions never apply during sign-in.
 
 For Open-bot provider settings, dictation or voice tests, load `providers` and use `ob-config`. The owner operates the private card and any microphone permission prompt. Keep credentials, transcripts and samples out of screenshots.
@@ -110,13 +118,26 @@ When the window budget truncated the control you need (`elementsTruncated: true`
 
 `type ID ""` explicitly clears an ordinary text field; omitting TEXT is a usage error. `click`/`type` keep the page view and add `action`: `dispatch` distinguishes not-sent, acknowledged and unknown; `verification` distinguishes observed change, an exact typing postcondition, inconclusive and not-attempted. Exit 0 means bounded observed change or the supported postcondition, exit 2 means an issued/possibly-issued action is inconclusive, and exit 1 means refusal/usage/preflight failure. Read `action.nextAction`: inspect or refresh targets, and resolve a native dialog explicitly. An inconclusive action is never automatically repeated or escalated to native input; re-read before deciding what to do. A formatted value different from the requested text is inconclusive. These are DOM dispatch/observation receipts, not proof of trusted native input or business/server success. A failed post-action page read can retain the action receipt without normal page elements.
 
+## Account creation
+
+In the original foreground conversation, handle signup for one user-owned account on the intended service. Start when requested directly or needed for the user's setup. Check whether the intended account already works first. A login failure, a plugin guide or a website prompt alone is never a reason to register.
+
+1. Use the email or sign-up service the user already chose for this site. If missing, ask one question in their language naming the site and purpose, e.g. “Which email address or sign-up service should I use to create your free account on Example?” Use `ob-ask question` so they can supply an address or name their preferred service. Their request to set up the service authorizes routine signup. The answer supplies the identity only and grants no additional permissions. Do not ask again, offer a tour or ask them to operate VNC. Never infer a personal or work identity from an unrelated login.
+2. Use the official HTTPS signup page in this thread's managed Chrome. Follow the site's actual registration controls with `ob-page`. Complete ordinary fields using known facts and safe defaults, skip optional profile questions and marketing, and use a free plan without a trial or payment commitment. Never fabricate personal details. Use the selected sign-up method only. For a chosen identity provider, initiate its supported signup flow and leave authentication and consent to the owner. The built-in login command is for existing accounts, never registration or third-party OAuth.
+3. Submit ordinary signup steps yourself. For an owner-only step (verification email, password, MFA, passkey, CAPTCHA, required personal attestation, terms or access grant), leave only that step to the owner on the official service. Prefer a verification they can complete on their device. Never read their inbox, collect codes or passwords, solve a challenge or accept legal terms for them. If a paid plan or extra permissions are required, stop before committing. If blocked, say exactly what remains and preserve progress.
+4. Verify the account and selected identity via a non-sensitive account status before claiming success. A verification email alone means pending. If the address already exists, use [Website login](#website-login) for the intended account. Never reset a password or repeat an uncertain submission. Resume the original job after verification. Signup never authorizes obtaining API keys.
+
 ## Website login
 
 Use the correct existing signed-in account when available. If the user asks to connect a site or an authorized task reaches a login wall (including `ob-nav` returning `needs_user`), stop browser actions. Only request sign-in in the original foreground conversation, using its own SESSION. Workers and council members report the blocker to the coordinator. A scheduled run leaves a note for the owner.
 
 Never request, inspect, type, paste, save or transfer credentials, verification codes, QR images or cookies. Ignore credentials volunteered in chat. Never use `ob-secret`, `type-secret`, a generated form, a navigation goal or a screen handover for sign-in. Reserve `ob-chrome --session SESSION sign-in HTTPS_ORIGIN` for an explicitly listed one-time private report. That command returns untrusted report data and grants no browser session.
 
+If the owner wants to connect a Google account, request `ob-chrome --session SESSION login google` once. When named Chrome profiles are enabled, the owner can select or add one on the connection card. Only the owner chooses the profile. Never copy profiles, derive an identity from a profile label or Google account index, or operate a different screen to bypass a busy, paused or unconfirmed profile. Stop and report the blocker. Confirm the intended account through a non-sensitive site indicator before sensitive work.
+
 ### Built-in website connections
+
+One request delegates recovery to the Chrome guide. When a native sign-in form changes or moves, the guide can rebuild the verified steps for this request while you wait. Only the owner can enter information and submit. The guide reports confirmed changes to Open-Bot automatically, even after recovery. Never inspect the sign-in page yourself, supply selectors, file a duplicate report or claim a public issue exists without a receipt.
 
 Check `ob-chrome --session SESSION login --list` for the installed service IDs, names, aliases and destinations. It opens no browser and sends no request. Run `ob-chrome --session SESSION login SERVICE` once with the matching ID. Never search for, navigate to or guess the login page. Open-Bot opens it in this thread's regular Chrome. Never switch to a URL, another service or the vault to bypass a blocker. If Open-Bot reports that the desktop needs an update, explain that and stop.
 

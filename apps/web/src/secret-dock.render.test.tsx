@@ -10,7 +10,7 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { SecretCard } from "./SecretDock"
-import { trustedSubmit } from "./test-trusted"
+import { trustedClick, trustedSubmit } from "./test-trusted"
 
 // The dock refuses its input outside a secure top-level context; localhost in
 // happy-dom is not reported secure, so the test pins the secure path. The
@@ -168,13 +168,86 @@ test("application automation validates scope and resets consent and token betwee
 })
 
 describe("SecretDock plugin card", () => {
+  test("shared Chrome is a distinct trusted click with a warning and no token", async () => {
+    const posts: unknown[] = []
+    const original = globalThis.fetch
+    globalThis.fetch = (async (url, init) => {
+      posts.push([String(url), JSON.parse(String(init?.body))])
+      return Response.json({})
+    }) as typeof fetch
+    try {
+      const keySite = "https://console.weather.test"
+      const card = { ...pluginCard, plugin: { ...pluginCard.plugin, keySite } }
+      const view = await mount(
+        <SecretCard card={card} refresh={() => {}} dismiss={() => {}} />,
+      )
+      expect(view.textContent).toContain("less secure")
+      expect(view.textContent).toContain("other apps")
+      expect(view.textContent).toContain(keySite)
+      expect(view.textContent).toContain("Save to plugin")
+      expect(view.textContent).not.toContain("never sees the value")
+      const button = [...view.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("get one API key"),
+      )!
+      const input = view.querySelector("input")!
+      const warning = document.getElementById(
+        button.getAttribute("aria-describedby")!,
+      )
+      expect(warning?.textContent).toContain("less secure")
+      expect(warning?.textContent).toContain("Other plugins")
+      await act(async () => button.click())
+      input.value = "private"
+      await act(async () => trustedClick(button))
+      expect(posts).toHaveLength(0)
+      input.value = ""
+      await act(async () => trustedClick(button))
+      expect(posts).toEqual([
+        [
+          "/api/secrets/requests/sr_1/browser",
+          { sessionId: "ses_1", origin: keySite },
+        ],
+      ])
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+  test("the owner can cancel a pending Chrome save without entering a key", async () => {
+    const original = globalThis.fetch
+    const posts: unknown[] = []
+    globalThis.fetch = (async (url, init) => {
+      posts.push([String(url), JSON.parse(String(init?.body))])
+      return Response.json({})
+    }) as typeof fetch
+    try {
+      const card = {
+        ...pluginCard,
+        status: "browser-approved",
+        plugin: { ...pluginCard.plugin, keySite: "https://example.test" },
+      }
+      const view = await mount(
+        <SecretCard card={card} refresh={() => {}} dismiss={() => {}} />,
+      )
+      expect(view.textContent).toContain(
+        new Date(card.expiresAt).toLocaleTimeString("fr-CA"),
+      )
+      expect(view.textContent).toContain("Cancel key save")
+      expect(view.querySelector("input")).toBeNull()
+      await act(async () => trustedClick(view.querySelector("button")!))
+      expect(posts).toEqual([
+        ["/api/secrets/requests/sr_1/decline", { sessionId: "ses_1" }],
+      ])
+    } finally {
+      globalThis.fetch = original
+    }
+  })
   test("names the plugin surface and the save button", async () => {
     const view = await mount(
       <SecretCard card={pluginCard} refresh={() => {}} dismiss={() => {}} />,
     )
     expect(view.textContent).toContain("Saving into:")
     expect(view.textContent).toContain("weather-pro · vault key weather-key")
-    expect(view.textContent).toContain("the agent never sees the value")
+    expect(view.textContent).toContain("account-wide vault key")
+    expect(view.textContent).not.toContain("get one API key")
     const input = view.querySelector("input")
     expect(input?.getAttribute("aria-label")).toBe("Weather Pro · vault key")
     expect(view.textContent?.includes("Approve redeploy")).toBe(false)

@@ -24,6 +24,10 @@ Start a new conversation and choose **Open-bot Plugin Creator** in the persona p
 
 > Build a private stock tracker. Let me import a CSV with product names and quantities. Show a low-stock count on Home, put a reorder list beside chat and give the assistant a tool to look up a product’s quantity. Ask before changing stock.
 
+For a new plugin, choose **Minimal** (7/10), **Medium** (8.5/10) or **High** (10/10). Minimal is the most economical. Higher targets can take more review rounds and use more AI tokens. Every reviewer must meet the chosen score. Safety and required fixes apply at every level.
+
+Read the proposed plan and ask for any changes. When it looks right, reply **Start development**. Plugin Creator waits for your go-ahead before creating files. It reports each review score and explains what should change.
+
 Try it with sample data and review the requested permissions before installing. Keep it local, share it in a [Team Pack](/docs/team#team-sharing) or [submit it to the marketplace](/docs/marketplace).
 
 <h2 id="inline-chat-previews" className="scroll-mt-24">Inline chat previews</h2>
@@ -83,9 +87,22 @@ Use `window.openbot.ai` in an active app frame. To add a provider run `ob-plugin
 
 ## Config guide (CONFIG.md)
 
-Every plugin project ships a repo-root `CONFIG.md` — the configuration guide the **installing** agent reads when it configures the plugin with the user. `ob-plugin new` scaffolds a template; fill it in whenever the manifest declares `configs[]` or vault slugs (`ob-plugin doctor` warns when it is missing or still the placeholder).
+After creating a plugin, the agent offers to help configure it. Ask “Help me set it up” to have the agent check existing settings, apply safe defaults and verify the result. It asks only for decisions it cannot infer, private input and required approvals. Ask for a walkthrough if you want to make the changes yourself.
 
-What goes in it: what the plugin needs configured, each setting and what to ask the user, each `vaultCreate` slug and where the user gets the key, the ask → fill → verify order (using `ob-plugin settings` / `ob-plugin vault` — never echo secret values), and how to verify the plugin works. It ships with the release tarball, is extracted by the control plane at install, and lands on the desktop as `~/.config/open-bot/plugin-<id>.CONFIG.md`; the agent prints it with `ob-plugin guide <id>`. Lifecycle follows the plugin: overwritten on upgrade, restored on enable and boot re-sync, removed on disable/uninstall. Because it is agent-facing instructions, the marketplace security review reads CONFIG.md on every publish as a prompt-injection surface.
+If you need a new account, tell the agent which email or sign-up service to use. It can handle routine free registration and continue setup once the account is verified. You still handle private sign-in, verification and personal agreements.
+
+### Hands-free API key setup
+
+Ask the agent to set up a plugin without taking over the desktop. For a missing plugin API key on a supported website, the card offers two options.
+
+- **Save to plugin** lets you enter the key privately. This avoids showing the key in the shared browser.
+- **Let the agent get one API key** lets the agent obtain or create a dedicated key in Chrome for the named site and plugin. **This is less secure.** The agent and other apps on the shared desktop could see the key, access your API account or incur charges.
+
+Check the site and plugin before approving. The card expires ten minutes after it opens. Stopping the save cannot undo key creation on the website. If a key was created but could not be saved, review it on the service and revoke it if unused. With either option the plugin and desktop can access the saved key. Vault keys may be shared by other plugins using the same account-wide slot.
+
+When authoring a plugin with `configs[]` or vault keys, write a repo-root `CONFIG.md`. Replace any starter placeholder. Document required and optional settings, safe defaults, how to discover values, where to obtain each key and a read-only check that proves setup worked. Keep credentials and personal data out of this public file. The marketplace checks it for prompt injection on every publish.
+
+At install, control extracts the guide from the release archive. The agent reads it with `ob-plugin guide <id>` at `~/.config/open-bot/plugin-<id>.CONFIG.md`. Upgrades replace it, enable and boot restore it, and disable or uninstall removes it.
 
 <h2 id="dashboard-pages" className="scroll-mt-24">Dashboard pages</h2>
 
@@ -352,6 +369,23 @@ A desktop update (or any sleep/start cycle that recreates the container) wipes t
 - vault config (`~/.config/open-bot/plugin-<id>.json`), agentsMd files, patched `opencode.json` surfaces, and anything else under `/home/agent`
 
 What does **not** survive: anything a setup command installed into the container layer (apt packages, `/venv`, etc.). The boot re-apply re-runs `setup.commands` right after the container starts — it is what restores them, so keep the commands idempotent and expect a freshly recreated desktop to need a few minutes before root-installed dependencies are back.
+
+## Dashboard languages
+
+With plugin API 1.10.0, a plugin can offer translations for navigation, Home, search, chat, apps, settings and help. Install the plugin, open **Settings → Language → My dashboard**, choose the language and provider, then save. A change to the installed revision requires a fresh selection. The instance language supplies missing labels and all security prompts.
+
+Declare a partial set of [public message keys](https://github.com/shpaw415/open-bot/blob/main/docs/plugin-dashboard-languages.md#public-message-keys) in the manifest. The [Spanish example](https://github.com/shpaw415/open-bot/tree/main/examples/dashboard-language) translates every public key. Language packs need no page server or script.
+
+```json
+{
+  "compatibility": { "minApiVersion": "1.10.0" },
+  "dashboard": {
+    "languages": [
+      { "code": "es", "name": "Español", "messages": { "nav.home": "Inicio" } }
+    ]
+  }
+}
+```
 
 ## Embedded dashboards & modals (API 1.9.0)
 

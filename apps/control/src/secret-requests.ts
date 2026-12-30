@@ -2,7 +2,7 @@
 // one-shot dispatch: a desktop bearer is shared, never a thread capability.
 import { resolve4 } from "node:dns/promises"
 import { isIPv4 } from "node:net"
-import { readBoundedBytes } from "./body-limit"
+import { readBoundedBytes, readBoundedJson } from "./body-limit"
 import {
   type ChatPick,
   type chatModelRequests,
@@ -134,6 +134,7 @@ type Operation = {
   }
   plugin?: {
     target: PluginSecretTarget
+    keySite?: string
     account?: string
     baseUrl?: string
   }
@@ -155,6 +156,8 @@ type Operation = {
 export type PluginSecretTarget = {
   pluginId: string
   pluginName: string
+  installation: string
+  browserEligible: boolean
   kind: "vault" | "config"
   key: string
   // Fingerprint of the stored value at request time; a moved fingerprint at
@@ -180,7 +183,14 @@ type Card = Operation & {
   id: string
   sessionId: string
   expiresAt: number
-  status: "pending" | "running" | "expired" | "declined" | "cancelled" | Result
+  status:
+    | "pending"
+    | "browser-approved"
+    | "running"
+    | "expired"
+    | "declined"
+    | "cancelled"
+    | Result
 }
 
 function operation(name: unknown, target: unknown): Operation | null {
@@ -365,6 +375,7 @@ export const SECRET_SERVER_CAPABILITIES = [
   "custom-slots",
   "endpoints",
   "plugin-store",
+  "plugin-key-site",
   "provider-store",
   "fetch",
   "list-vault",
@@ -455,6 +466,7 @@ export class SecretRequests {
     card: Card,
     status: Card["status"],
     note?: string,
+    wake = true,
   ) {
     const row = this.rows.get(card.id)
     if (!row) return
@@ -462,7 +474,7 @@ export class SecretRequests {
     card.status = status
     row.timer = setTimeout(() => this.rows.delete(card.id), 300000)
     ctx.changed(card.sessionId)
-    if (status !== "cancelled") {
+    if (status !== "cancelled" && wake) {
       const instruction =
         status === "accepted"
           ? card.speechTest
@@ -526,6 +538,20 @@ export class SecretRequests {
       if (account === null || baseUrl === null) return null
       const found = plugins.target(owner, id, kind, key)
       if (!found) return null
+      const site = input.keySite
+      // This is the public site shown for consent, never a URL to fetch.
+      if (
+        "keySite" in input &&
+        (typeof site !== "string" ||
+          site.length > 160 ||
+          !/^https:\/\/(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}$/.test(site) ||
+          site.includes("xn--") ||
+          !endpoint("GET " + site + "/") ||
+          !found.browserEligible ||
+          account ||
+          baseUrl)
+      )
+        return null
       return {
         label: `${found.pluginName} · ${kind === "vault" ? "vault key" : "setting"}`,
         action:
@@ -536,6 +562,7 @@ export class SecretRequests {
         method: "POST",
         plugin: {
           target: found,
+          ...(typeof site === "string" ? { keySite: site } : {}),
           ...(account ? { account } : {}),
           ...(baseUrl ? { baseUrl } : {}),
         },
@@ -983,6 +1010,12 @@ export class SecretRequests {
         unknown
       > | null
       const sessionId = input?.sessionId
+      if (
+        input &&
+        Object.hasOwn(input, "keySite") &&
+        input.operation !== "plugin.store"
+      )
+        return fail(400, "A key site is only for a plugin API key")
       let op: Operation | null
       let settingRevision: string | undefined
       if (
@@ -1130,6 +1163,7 @@ export class SecretRequests {
               "json",
               "account",
               "baseUrl",
+              "keySite",
             ].includes(k),
         )
       )
@@ -1152,7 +1186,10 @@ export class SecretRequests {
         settingRevision = reviewed.revision
       }
       const active = own().filter(
-        (c) => c.status === "pending" || c.status === "running",
+        (c) =>
+          c.status === "pending" ||
+          c.status === "browser-approved" ||
+          c.status === "running",
       )
       if (active.length >= 4 || active.some((c) => c.sessionId === sessionId))
         return fail(409, "Request already active")
@@ -1164,18 +1201,112 @@ export class SecretRequests {
         expiresAt: Date.now() + this.ttl,
       }
       const timer = setTimeout(() => {
-        if (card.status === "pending") this.finish(ctx, card, "expired")
+        if (card.status === "pending" || card.status === "browser-approved")
+          this.finish(ctx, card, "expired")
       }, this.ttl)
       this.rows.set(card.id, { owner: userId, card, timer, settingRevision })
       ctx.changed(sessionId)
       return reply(card, 201, capabilityHeaders(req, agent))
     }
     const [, id, action] =
-      /^requests\/(sr_[a-f0-9-]+)(?:\/(submit|decline))?$/.exec(path) ?? []
+      /^requests\/(sr_[a-f0-9-]+)(?:\/(submit|decline|browser|plugin-key))?$/.exec(
+        path,
+      ) ?? []
     const row = id && this.rows.get(id)
     if (!row || row.owner !== userId) return fail(404, "Request not found")
     const { card } = row
-    if (!action && req.method === "GET") return reply(card)
+    const keyTargetCurrent = () => {
+      const target = card.plugin?.target
+      if (!target) return false
+      const current = ctx.plugins.target(
+        userId,
+        target.pluginId,
+        target.kind,
+        target.key,
+      )
+      return (
+        current?.browserEligible &&
+        current.installation === target.installation &&
+        current.revision === target.revision
+      )
+    }
+    if (!action && req.method === "GET") {
+      // The agent checks this immediately before using the website. A stale
+      // approval must not send it off to create a key we can no longer save.
+      if (card.status === "browser-approved") {
+        const valid = await ctx.valid(card.sessionId)
+        if (this.rows.get(id) !== row || card.status !== "browser-approved")
+          return fail(409, "Browser approval no longer valid")
+        const expired = Date.now() >= card.expiresAt
+        if (!valid || expired || !keyTargetCurrent()) {
+          // Release this chat's pending slot without another wake. Never
+          // override a concurrent cancellation or save during validation.
+          this.finish(ctx, card, expired ? "expired" : "refused", undefined, false)
+          return fail(409, "Browser approval no longer valid")
+        }
+      }
+      return reply(card)
+    }
+    if (action === "browser" || action === "plugin-key") {
+      const approve = action === "browser"
+      const plugin = card.plugin
+      if (!plugin?.keySite || agent === approve || req.method !== "POST")
+        return fail(403, "Plugin key approval required")
+      const data = await readBoundedJson(req, 8192).catch(() => null)
+      if (
+        !data ||
+        data.sessionId !== card.sessionId ||
+        data.origin !== plugin.keySite ||
+        Object.keys(data).some(
+          (k) =>
+            !["sessionId", "origin", ...(approve ? [] : ["key"])].includes(k),
+        )
+      )
+        return fail(400, "Wrong chat or key site")
+      if (!(await ctx.valid(card.sessionId)))
+        return fail(409, "Chat unavailable")
+      // Recheck after all awaits. A concurrent private save, decline, expiry
+      // or second submission must win at most once.
+      if (
+        this.rows.get(id) !== row ||
+        Date.now() >= card.expiresAt ||
+        card.status !== (approve ? "pending" : "browser-approved")
+      )
+        return fail(409, "Request unavailable")
+      const target = plugin.target
+      if (!keyTargetCurrent()) {
+        this.finish(ctx, card, "refused")
+        return fail(409, "Plugin or setting changed")
+      }
+      if (approve) {
+        card.status = "browser-approved"
+        ctx.changed(card.sessionId)
+        ctx.wake(
+          card.sessionId,
+          `[secret request] ${card.id}: browser-approved. Emitted at ${new Date().toISOString()}. One plugin API key only. Load secret and desktop. Check ob-secret status ${card.id} before acting. Verify this conversation, target, site and expiry. No key saved yet. Never print the key.`,
+        )
+        return reply(card)
+      }
+      if (
+        typeof data.key !== "string" ||
+        !/^[A-Za-z0-9._~+/=-]{1,4096}$/.test(data.key)
+      )
+        return fail(400, "Invalid API key format")
+      // Return the receipt directly to the running agent, without another wake.
+      card.status = "running"
+      ctx.changed(card.sessionId)
+      try {
+        const saved = await ctx.plugins.apply(userId, target, data.key, {})
+        this.finish(ctx, card, saved.result, undefined, false)
+        return reply({ status: saved.result })
+      } catch {
+        this.finish(ctx, card, "unknown", undefined, false)
+        return fail(
+          503,
+          "Save unconfirmed. Check plugin settings before continuing.",
+        )
+      }
+    }
     if (action === "submit" && card.speechTest)
       return fail(400, "Use the speech test card")
     if (
@@ -1224,7 +1355,8 @@ export class SecretRequests {
     // No await between checking and claiming, even for simultaneous tabs.
     if (
       !this.rows.has(card.id) ||
-      card.status !== "pending" ||
+      (card.status !== "pending" &&
+        !(card.status === "browser-approved" && action !== "submit")) ||
       Date.now() >= card.expiresAt
     )
       return fail(409, "Request no longer pending")

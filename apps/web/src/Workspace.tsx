@@ -1,3 +1,5 @@
+import { sourceText } from "./translate"
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -135,6 +137,8 @@ import {
   visibleText,
 } from "./chat-view"
 import { Chip } from "./chip"
+import { chatContext, type ChatContext } from "./chat-context"
+import { ContextMeter, ContextStatus } from "./ContextMeter"
 import { ComposerPickers } from "./composer-controls"
 import { SubscriptionUsagePill } from "./SubscriptionUsage"
 import {
@@ -315,6 +319,8 @@ import {
   ScreenStage,
 } from "./ScreenView"
 import { useMobileControl } from "./mobile-vnc/control"
+import { ChromeProfilePicker } from "./ChromeProfilePicker"
+import { viewerPathMatches } from "./chrome-profiles"
 import { useViewerChoice } from "./mobile-vnc/choice"
 import { Viewer } from "./mobile-vnc/Viewer"
 import { SecretDock } from "./SecretDock"
@@ -338,7 +344,7 @@ import {
 import { ThreadRelayDialog } from "./ThreadRelayDialog"
 import { Tip } from "./Tip"
 import { chatLesson, type Demonstration, repeatedRequest } from "./teach"
-import { STATES, THREAD, THREADS_UI } from "./texts"
+import { THREADS_UI } from "./texts"
 import {
   createThreadDraftId,
   defaultThreadDraftFields,
@@ -457,6 +463,7 @@ type Phase = "starting" | "running" | "sleeping"
 type LocalReceipt = SendReceipt & { sessionId: string }
 
 function SendMark({ mark }: { mark: SendStatus }) {
+  const { THREADS_UI, tr } = useDashboardText()
   const label =
     mark === "sending"
       ? "Sending"
@@ -464,7 +471,7 @@ function SendMark({ mark }: { mark: SendStatus }) {
         ? "Sent"
         : mark === "queued"
           ? THREADS_UI.queued
-          : "Not sent"
+          : tr("Not sent")
   return (
     <span
       className={`ob-send-mark${mark === "sent" ? " ob-send-mark-sent" : ""}${mark === "failed" ? " ob-send-mark-failed" : ""}`}
@@ -509,6 +516,7 @@ function AppLauncher({
   canLaunch?: () => boolean
   fr?: boolean
 }) {
+  const { tr } = useDashboardText()
   const [query, setQuery] = useState("")
   const [apps, setApps] = useState<AppEntry[]>([])
   const [open, setOpen] = useState(false)
@@ -592,8 +600,8 @@ function AppLauncher({
       <Tip
         title={
           suggestions[0]
-            ? `Launch ${suggestions[0].name}`
-            : "Tapez pour choisir une application"
+            ? tr("Launch {0}", suggestions[0].name)
+            : tr("Tapez pour choisir une application")
         }
       >
         <Button
@@ -606,7 +614,7 @@ function AppLauncher({
             if (app) void launch(app)
           }}
         >
-          Launch
+          {tr("Launch")}
         </Button>
       </Tip>
       <Menu
@@ -739,15 +747,14 @@ function threadCreated(session: SessionInfo): number {
   return session.time?.created ?? 0
 }
 
-function threadTitle(session: SessionInfo): string {
-  return session.title?.trim() || "Nouvelle conversation"
+function threadTitle(session: SessionInfo, tr = sourceText): string {
+  return session.title?.trim() || tr.label("chat.new")
 }
 
 /** Sleep ends the whole environment; name the cost before cutting live work. */
-function sleepBusyConfirmText(count: number): string {
-  return `L’environnement complet sera mis en veille. ${count} conversation${
-    count > 1 ? "s sont" : " est"
-  } en cours de traitement — mettre en veille quand même?`
+function sleepBusyConfirmText(count: number, tr = sourceText): string {
+  if (!tr.fr) return `The entire environment will go to sleep. ${count} ${count === 1 ? "conversation is" : "conversations are"} still running. Continue?`
+  return tr("L’environnement complet sera mis en veille. {0} conversation{1} en cours de traitement — mettre en veille quand même?", count, count > 1 ? "s sont" : " est")
 }
 
 function Dock({
@@ -780,6 +787,7 @@ function IdeThreadBar({
   onOpenDraft: (id: string) => void
   onCreate: () => void
 }) {
+  const { THREAD, THREADS_UI, tr } = useDashboardText()
   const activeDraft = !sessionId
     ? drafts.find((item) => item.id === activeDraftId) ?? null
     : null
@@ -805,7 +813,7 @@ function IdeThreadBar({
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Select
           name="ide-thread"
-          label="Thread"
+          label={tr("Thread")}
           value={selectValue}
           disabled={actionBusy || (sessions.length === 0 && drafts.length === 0)}
           onSelect={(value) => {
@@ -817,8 +825,8 @@ function IdeThreadBar({
           {[
             <option key="none" value="">
               {sessions.length === 0 && drafts.length === 0
-                ? "Aucune conversation pour l’instant"
-                : "Choisissez une conversation"}
+                ? tr.label("chat.empty")
+                : tr.label("chat.select")}
             </option>,
             ...drafts.map((item) => (
               <option key={`draft:${item.id}`} value={`draft:${item.id}`}>
@@ -827,16 +835,16 @@ function IdeThreadBar({
             )),
             ...sessions.map((item) => (
               <option key={item.id} value={item.id}>
-                {threadTitle(item)}
+                {threadTitle(item, tr)}
               </option>
             )),
           ]}
         </Select>
       </Box>
-      <Tip title="Nouvelle conversation">
+      <Tip title={tr.label("chat.new")}>
         <IconButton
           size="small"
-          aria-label="Nouvelle conversation"
+          aria-label={tr.label("chat.new")}
           disabled={actionBusy}
           onClick={onCreate}
         >
@@ -847,8 +855,8 @@ function IdeThreadBar({
   )
 }
 
-function threadSubtitle(label: string, ts: number) {
-  const ago = formatFrAgo(ts)
+function threadSubtitle(label: string, ts: number, tr = sourceText) {
+  const ago = formatFrAgo(ts, undefined, tr)
   return (
     <span className="ob-thread-subtitle">
       <span className="ob-thread-context" title={label}>
@@ -859,9 +867,9 @@ function threadSubtitle(label: string, ts: number) {
   )
 }
 
-function formatWhen(ts: number | null): string {
+function formatWhen(ts: number | null, tr = sourceText): string {
   if (!ts) return "—"
-  return new Date(ts).toLocaleString("fr-CA", {
+  return new Date(ts).toLocaleString(tr.locale, {
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -869,19 +877,19 @@ function formatWhen(ts: number | null): string {
   })
 }
 
-function cronSchedule(job: CronJobInfo): string {
+function cronSchedule(job: CronJobInfo, tr = sourceText): string {
   if (job.kind === "cron") return job.cronExpr ?? ""
   if (job.kind === "every") {
     const seconds = job.everySeconds ?? 0
     if (seconds >= 86400 && seconds % 86400 === 0)
-      return `tous les ${seconds / 86400} j`
+      return tr("tous les {0} j", seconds / 86400)
     if (seconds >= 3600 && seconds % 3600 === 0)
-      return `toutes les ${seconds / 3600} h`
+      return tr("toutes les {0} h", seconds / 3600)
     if (seconds >= 60 && seconds % 60 === 0)
-      return `toutes les ${seconds / 60} min`
-    return `toutes les ${seconds} s`
+      return tr("toutes les {0} min", seconds / 60)
+    return tr("toutes les {0} s", seconds)
   }
-  return `une fois, le ${formatWhen(job.atMs)}`
+  return tr("une fois, le {0}", formatWhen(job.atMs, tr))
 }
 
 type BubbleViewProps = {
@@ -988,6 +996,7 @@ const MessageBubble = memo(function MessageBubble({
   splitting,
   splitDisabled,
 }: BubbleViewProps) {
+  const { THREADS_UI, tr } = useDashboardText()
   const message = entry.message
   const reading = speechKey === bubbleKey || speechKey === message.lastMessageId
   const role = message.info?.role ?? "message"
@@ -1071,13 +1080,13 @@ const MessageBubble = memo(function MessageBubble({
       className="ob-bubble-time"
       dateTime={new Date(message.sentAt).toISOString()}
     >
-      {formatWhen(message.sentAt)}
+      {formatWhen(message.sentAt, tr)}
     </time>
   ) : null
   return (
     <div className={`ob-msg ${mine ? "ob-msg-user" : "ob-msg-assistant"}`}>
       <Box
-        title={mine ? "You" : "Agent"}
+        title={mine ? tr("You") : "Agent"}
         className={`ob-bubble ${mine ? "ob-bubble-user" : "ob-bubble-assistant"}`}
       >
         <Box
@@ -1119,7 +1128,7 @@ const MessageBubble = memo(function MessageBubble({
               state={cardState}
               path={screenPath}
               error={screenError}
-              timeLabel={message.sentAt ? formatWhen(message.sentAt) : ""}
+              timeLabel={message.sentAt ? formatWhen(message.sentAt, tr) : ""}
               reloadKey={screenReloadKey}
               takeDisabled={!running || sending || stopping || controlBusy}
               doneDisabled={!running || sending || stopping || controlBusy}
@@ -1138,21 +1147,21 @@ const MessageBubble = memo(function MessageBubble({
             <div className="ob-preview-note">
               {!previewLive ? (
                 <Typography variant="body2" color="textSecondary">
-                  Preview is in a later reply.
+                  {tr("Preview is in a later reply.")}
                 </Typography>
               ) : previewOpened ? (
                 <Typography variant="body2" color="textSecondary">
-                  Preview is open.
+                  {tr("Preview is open.")}
                 </Typography>
               ) : !running ? (
                 <Typography variant="body2" color="textSecondary">
-                  Start the desktop to view this preview.
+                  {tr("Start the desktop to view this preview.")}
                 </Typography>
               ) : previewSrc ? (
                 <PreviewEmbed src={previewSrc} onOpen={onOpenPreview} />
               ) : (
                 <Typography variant="body2" color="textSecondary">
-                  {previewError || "Opening preview…"}
+                  {previewError || tr("Opening preview…")}
                 </Typography>
               )}
             </div>
@@ -1218,11 +1227,11 @@ const MessageBubble = memo(function MessageBubble({
             </Tip>
           )}
           {dashboardChat && <DashboardButtons slot="chat.message.controls" chat={dashboardChat} message={message.lastMessageId} />}
-          <Tip title={reading ? "Stop reading" : "Read out loud"}>
+          <Tip title={reading ? tr("Stop reading") : tr("Read out loud")}>
             <span>
               <IconButton
                 size="small"
-                aria-label={reading ? "Stop reading" : "Read out loud"}
+                aria-label={reading ? tr("Stop reading") : tr("Read out loud")}
                 disabled={
                   !reading && (sending || stopping || speechLoading !== null)
                 }
@@ -1265,6 +1274,7 @@ function ThreadDeleteConfirmation({
   cancel: () => void
   confirm: () => void
 }) {
+  const { THREADS_UI, tr } = useDashboardText()
   const single = targets.length === 1
   return (
     <ClickAwayListener
@@ -1285,11 +1295,11 @@ function ThreadDeleteConfirmation({
       >
         <p>
           {single
-            ? THREADS_UI.deleteBody(threadTitle(targets[0]))
+            ? THREADS_UI.deleteBody(threadTitle(targets[0], tr))
             : THREADS_UI.deleteManyBody(targets.length)}
         </p>
         <Button autoFocus size="small" variant="text" onClick={cancel}>
-          Annuler
+          {tr("Annuler")}
         </Button>
         <Button size="small" color="error" onClick={confirm}>
           {THREADS_UI.delete}
@@ -1372,6 +1382,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
     requestBatchDelete: () => void
   }
 }) {
+  const { THREAD, THREADS_UI, tr } = useDashboardText()
   const allSelected = sessions.length > 0 && selectedIds.size >= sessions.length
   const panelVisible = !((mobile || mid) && !open)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() =>
@@ -1385,7 +1396,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
   const query = deferredThreadQuery.trim().toLowerCase()
   const groups = useMemo(
     () => groupThreads(sessions, dirs, threadDirMap, THREADS_UI.listTitle),
-    [sessions, dirs, threadDirMap],
+    [THREADS_UI, sessions, dirs, threadDirMap],
   )
   const visibleGroups = useMemo(() => {
     const all = Array.from(groups.values())
@@ -1393,12 +1404,12 @@ const ThreadsPanel = memo(function ThreadsPanel({
     return all.flatMap((group) => {
       const items = group.items.filter(
         (item) =>
-          threadTitle(item).toLowerCase().includes(query) ||
+          threadTitle(item, tr).toLowerCase().includes(query) ||
           personaLabel(item.id).toLowerCase().includes(query),
       )
       return items.length ? [{ ...group, items }] : []
     })
-  }, [groups, query, personaLabel])
+  }, [tr, groups, query, personaLabel])
   const visibleDrafts = useMemo(() => {
     if (!query) return drafts
     return drafts.filter((item) => {
@@ -1413,7 +1424,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
         dirName.includes(query)
       )
     })
-  }, [drafts, query, personaName, groups])
+  }, [THREAD, drafts, query, personaName, groups])
   // Folder activity includes threads hidden by the current search.
   const groupActivity = useMemo(() => {
     type Activity = { unread: number; busy: number; busySince?: number }
@@ -1500,7 +1511,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
       {selectMode ? (
         <CheckBox
           checked={selectedIds.has(item.id)}
-          aria-label={`Sélectionner ${threadTitle(item)}`}
+          aria-label={tr("Sélectionner {0}", threadTitle(item, tr))}
           onClick={(event) => event.stopPropagation()}
           onChange={() => actions.toggleSelect(item.id)}
           sx={{ ml: 1.25, mr: 0.25 }}
@@ -1522,22 +1533,22 @@ const ThreadsPanel = memo(function ThreadsPanel({
                 <span
                   className="ob-unread-dot"
                   role="img"
-                  aria-label="Non lu"
+                  aria-label={tr("Non lu")}
                 />
               ) : null}
               <ThreadWaitingMark threadId={item.id} />
-              <span className="ob-thread-title">{threadTitle(item)}</span>
+              <span className="ob-thread-title">{threadTitle(item, tr)}</span>
               {sandboxBySession.get(item.id) ? (
                 <Chip
-                  label="Bac à sable"
+                  label={tr("Bac à sable")}
                   size="small"
                   variant="outlined"
-                  title={`${sandboxBySession.get(item.id)?.profile} · ${sandboxExpiryLabel(sandboxBySession.get(item.id)?.expiresAt ?? 0, Date.now())}`}
+                  title={`${sandboxBySession.get(item.id)?.profile} · ${sandboxExpiryLabel(sandboxBySession.get(item.id)?.expiresAt ?? 0, Date.now(), tr.fr)}`}
                 />
               ) : null}
             </span>
           }
-          secondary={threadSubtitle(personaLabel(item.id), threadTime(item))}
+          secondary={threadSubtitle(personaLabel(item.id), threadTime(item), tr)}
           SlotProps={{
             primary: {
               className: "ob-thread-primary",
@@ -1555,7 +1566,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
         <IconButton
           className="ob-thread-row-menu"
           size="small"
-          aria-label={THREADS_UI.actionsFor(threadTitle(item))}
+          aria-label={THREADS_UI.actionsFor(threadTitle(item, tr))}
           onClick={(event) => {
             event.stopPropagation()
             actions.menu(item, event.currentTarget)
@@ -1601,17 +1612,17 @@ const ThreadsPanel = memo(function ThreadsPanel({
           <>
             <CheckBox
               checked={allSelected}
-              aria-label="Tout sélectionner"
+              aria-label={tr("Tout sélectionner")}
               onChange={() => actions.selectAll()}
               sx={{ p: 0.5, mr: 0.5 }}
             />
             <Typography variant="subtitle2" component="p" sx={{ flex: 1 }}>
               {THREADS_UI.selectedCount(selectedIds.size)}
             </Typography>
-            <Tip title="Supprimer la sélection">
+            <Tip title={tr("Supprimer la sélection")}>
               <IconButton
                 size="small"
-                aria-label="Supprimer la sélection"
+                aria-label={tr("Supprimer la sélection")}
                 color="error"
                 disabled={selectedIds.size === 0}
                 onClick={actions.requestBatchDelete}
@@ -1619,10 +1630,10 @@ const ThreadsPanel = memo(function ThreadsPanel({
                 <DeleteIcon width={18} height={18} />
               </IconButton>
             </Tip>
-            <Tip title="Annuler la sélection">
+            <Tip title={tr("Annuler la sélection")}>
               <IconButton
                 size="small"
-                aria-label="Annuler la sélection"
+                aria-label={tr("Annuler la sélection")}
                 onClick={actions.toggleSelectMode}
               >
                 <CloseIcon width={18} height={18} />
@@ -1636,22 +1647,22 @@ const ThreadsPanel = memo(function ThreadsPanel({
               component="h2"
               sx={{ flex: 1, fontSize: "17px", fontWeight: 600 }}
             >
-              Historique
+              {tr("Historique")}
             </Typography>
-            <Tip title="Sélectionner les conversations">
+            <Tip title={tr("Sélectionner les conversations")}>
               <IconButton
                 size="small"
-                aria-label="Sélectionner les conversations"
+                aria-label={tr("Sélectionner les conversations")}
                 disabled={actionBusy || sessions.length === 0}
                 onClick={actions.toggleSelectMode}
               >
                 <ChecklistIcon width={18} height={18} />
               </IconButton>
             </Tip>
-            <Tip title="Nouveau dossier">
+            <Tip title={tr("Nouveau dossier")}>
               <IconButton
                 size="small"
-                aria-label="Nouveau dossier"
+                aria-label={tr("Nouveau dossier")}
                 disabled={actionBusy}
                 onClick={actions.newFolder}
               >
@@ -1675,8 +1686,8 @@ const ThreadsPanel = memo(function ThreadsPanel({
               <input
                 value={threadQuery}
                 onChange={(event) => setThreadQuery(event.currentTarget.value)}
-                placeholder="Filtrer l’historique"
-                aria-label="Filtrer les conversations chargées"
+                placeholder={tr("Filtrer l’historique")}
+                aria-label={tr.label("chat.filter")}
                 type="search"
                 autoComplete="off"
               />
@@ -1684,7 +1695,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
                 <button
                   type="button"
                   className="ob-filter-clear"
-                  aria-label="Effacer le filtre de conversations"
+                  aria-label={tr.label("chat.clearFilter")}
                   onClick={() => setThreadQuery("")}
                 >
                   <CloseIcon width={13} height={13} />
@@ -1758,7 +1769,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
                             />
                             {item.sandboxProfile ? (
                               <Chip
-                                label="Bac à sable"
+                                label={tr("Bac à sable")}
                                 size="small"
                                 variant="outlined"
                                 title={item.sandboxProfile}
@@ -1766,7 +1777,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
                             ) : null}
                           </span>
                         }
-                        secondary={threadSubtitle(draftContext, item.updatedAt)}
+                        secondary={threadSubtitle(draftContext, item.updatedAt, tr)}
                         SlotProps={{
                           primary: {
                             className: "ob-thread-primary",
@@ -1808,17 +1819,15 @@ const ThreadsPanel = memo(function ThreadsPanel({
         ) : loadError && sessions.length === 0 ? (
           <Stack spacing={1} sx={{ p: 1.5 }}>
             <Typography variant="body2" color="textSecondary">
-              Impossible de charger vos conversations. Vos échanges n’ont pas
-              été supprimés. Réessayez dans un instant.
+              {tr("Impossible de charger vos conversations. Vos échanges n’ont pas été supprimés. Réessayez dans un instant.")}
             </Typography>
             <Button size="small" variant="outlined" onClick={onRetryLoad}>
-              Réessayer
+              {tr("Réessayer")}
             </Button>
           </Stack>
         ) : sessions.length === 0 && drafts.length === 0 ? (
           <Typography variant="body2" color="textSecondary" sx={{ p: 1.5 }}>
-            Aucune conversation pour l’instant — envoyez un message ou créez-en
-            une.
+            {tr("Aucune conversation pour l’instant — envoyez un message ou créez-en une.")}
           </Typography>
         ) : (
           <List dense disablePadding>
@@ -1843,26 +1852,26 @@ const ThreadsPanel = memo(function ThreadsPanel({
                   ? projectIsLocal
                     ? project.path
                       ? compactHomePath(project.path)
-                      : "Projet local"
-                    : "Projet d’équipe"
+                      : tr("Projet local")
+                    : tr("Projet d’équipe")
                   : project.name
                 : ""
               const projectKindTag = project
                 ? project.archived
-                  ? "Archivé"
+                  ? tr("Archivé")
                   : projectIsLocal
                     ? "Local"
-                    : "Équipe"
+                    : tr.fr ? "Équipe" : "Team"
                 : ""
               const projectTooltip = project
                 ? projectIsLocal
-                  ? `Projet local : ${project.name}${project.path ? ` (${compactHomePath(project.path)})` : ""}`
+                  ? tr("Projet local : {0}{1}", project.name, project.path ? ` (${compactHomePath(project.path)})` : "")
                   : project.archived
-                    ? `Projet d’équipe : ${project.name} (archivé · lecture seule)`
-                    : `Projet d’équipe (mémoire partagée) : ${project.name}`
+                    ? tr("Projet d’équipe : {0} (archivé · lecture seule)", project.name)
+                    : tr("Projet d’équipe (mémoire partagée) : {0}", project.name)
                 : ""
               const countLabel = `${group.items.length} conversation${group.items.length > 1 ? "s" : ""}`
-              const toggleAriaLabel = `${isCollapsed ? "Déplier" : "Replier"} ${group.label} (${countLabel}${projectTooltip ? ` · ${projectTooltip}` : ""})`
+              const toggleAriaLabel = `${isCollapsed ? tr("Déplier") : tr("Replier")} ${group.label} (${countLabel}${projectTooltip ? ` · ${projectTooltip}` : ""})`
               const renderedItems = isCollapsed
                 ? null
                 : group.items.map(renderRow)
@@ -1954,7 +1963,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
                             <span
                               className="ob-unread-dot"
                               role="img"
-                              aria-label={`${activity.unread} non lu${activity.unread > 1 ? "s" : ""}`}
+                              aria-label={tr.fr ? `${activity.unread} non lu${activity.unread > 1 ? "s" : ""}` : `${activity.unread} unread`}
                             />
                             <Typography
                               variant="caption"
@@ -2021,7 +2030,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
             visibleDrafts.length === 0 &&
             visibleGroups.length === 0 ? (
               <Typography variant="body2" color="textSecondary" sx={{ p: 1.5 }}>
-                Aucune conversation chargée ne correspond à « {threadQuery.trim()} ».
+                {tr("Aucune conversation chargée ne correspond à « ")}{threadQuery.trim()} ».
               </Typography>
             ) : null}
           </List>
@@ -2112,6 +2121,8 @@ function scrollRowIntoView(list: HTMLElement | null, index: number) {
 // Owns the composer draft and mention/slash popup state so every keystroke
 // re-renders only this subtree, not the whole workspace.
 function Composer({
+  context,
+  sandboxWaiting,
   dashboardChat,
   dashboardComposer,
   quickAction,
@@ -2188,6 +2199,8 @@ function Composer({
   stopBusy: boolean
   stopGuarded: boolean
   canStop: boolean
+  context: ChatContext
+  sandboxWaiting: boolean
   fr: boolean
   mobile: boolean
   /** Narrow chat column (phone, or chat docked beside the IDE): the
@@ -2241,6 +2254,7 @@ function Composer({
   onReloadModels: () => void
   deadThreadsRef?: { current: Set<string> }
 }) {
+  const { THREADS_UI, tr } = useDashboardText()
   // An example chosen while a draft exists must never silently replace it:
   // the seed stays staged until the user picks "replace" or "keep" — the
   // hint below the composer. Peeking (not consuming) keeps that choice
@@ -2385,7 +2399,7 @@ function Composer({
     const body = await response.json().catch(() => null)
     upload.throwIfAborted()
     if (!response.ok) {
-      throw new Error(body?.error || `transcription failed (HTTP ${response.status})`)
+      throw new Error(body?.error || tr("transcription failed (HTTP {0})", response.status))
     }
     return (body?.text ?? "").trim()
   }
@@ -2432,10 +2446,10 @@ function Composer({
       if (take.signal.aborted) return
       onError(
         caught instanceof TypeError
-          ? "could not reach the server — check your connection and try again"
+          ? tr("could not reach the server — check your connection and try again")
           : caught instanceof Error
             ? caught.message
-            : "transcription failed",
+            : tr("transcription failed"),
       )
     } finally {
       if (!take.signal.aborted) {
@@ -2612,7 +2626,7 @@ function Composer({
     } catch {
       if (take.signal.aborted) return
       take.abort()
-      onError("microphone unavailable — allow mic access for this page")
+      onError(tr("microphone unavailable — allow mic access for this page"))
     }
   }
 
@@ -2792,7 +2806,7 @@ function Composer({
         ? [
             {
               key: "skills",
-              label: "Skills",
+              label: tr("Skills"),
               items: disambiguateRefItems(
                 skills.map(
                   (skill): RefItemView => ({
@@ -2801,7 +2815,7 @@ function Composer({
                       `${skill.scope ?? "personal"}:${skill.projectSlug ?? ""}:${skill.name}`,
                     name: skill.name,
                     description: skill.teamPack
-                      ? `Team pack · ${skill.teamPack.name}${skill.description ? ` — ${skill.description}` : ""}`
+                      ? tr("Team pack · {0}{1}", skill.teamPack.name, skill.description ? ` — ${skill.description}` : "")
                       : skill.description,
                     aliases: skill.aliases,
                   }),
@@ -2814,7 +2828,7 @@ function Composer({
         ? [
             {
               key: "projects",
-              label: "Projects",
+              label: tr("Projects"),
               items: projects.map(
                 (project): RefItemView => ({
                   id: project.id,
@@ -2830,15 +2844,15 @@ function Composer({
         ? [
             {
               key: "reports",
-              label: "Plugin reports",
+              label: tr("Plugin reports"),
               items: reports.map(
                 (report): RefItemView => ({
                   id: report.plugin,
                   name: report.plugin,
                   description:
                     report.open === report.total
-                      ? `${report.open} open report${report.open === 1 ? "" : "s"}`
-                      : `${report.open} open / ${report.total} total`,
+                      ? tr("{0} open report{1}", report.open, report.open === 1 ? "" : "s")
+                      : tr("{0} open / {1} total", report.open, report.total),
                 }),
               ),
             },
@@ -2848,14 +2862,14 @@ function Composer({
         ? [
             {
               key: "plugins",
-              label: "Plugins",
+              label: tr("Plugins"),
               items: plugins.map(
                 (plugin): RefItemView => ({
                   id: plugin.pluginId,
                   name: plugin.name,
                   description: plugin.enabled
                     ? plugin.description
-                    : `disabled · ${plugin.description}`,
+                    : tr("disabled · {0}", plugin.description),
                 }),
               ),
             },
@@ -2865,7 +2879,7 @@ function Composer({
         ? [
             {
               key: "packs",
-              label: "Team packs",
+              label: tr("Team packs"),
               items: disambiguateRefItems(packRefs.packs),
             },
           ]
@@ -2874,7 +2888,7 @@ function Composer({
         ? [
             {
               key: "docs",
-              label: "Team documents",
+              label: tr("Team documents"),
               items: disambiguateRefItems(packRefs.docs),
             },
           ]
@@ -2883,7 +2897,7 @@ function Composer({
         ? [
             {
               key: "mcp",
-              label: "MCP servers",
+              label: tr("MCP servers"),
               items: disambiguateRefItems(packRefs.mcp),
             },
           ]
@@ -2892,7 +2906,7 @@ function Composer({
         ? [
             {
               key: "tours",
-              label: "Guided tours",
+              label: tr("Guided tours"),
               items: disambiguateRefItems(packRefs.tours),
             },
           ]
@@ -2903,7 +2917,7 @@ function Composer({
         items: pluginMentionItems[source.section] ?? [],
       })),
     ],
-    [
+    [tr,
       baseSections,
       skills,
       projects,
@@ -3060,7 +3074,7 @@ function Composer({
         next.push(await readJoinedFile(file))
       } catch (caught) {
         onError(
-          caught instanceof Error ? caught.message : "could not read that file",
+          caught instanceof Error ? caught.message : tr("could not read that file"),
         )
         break
       }
@@ -3094,7 +3108,9 @@ function Composer({
     rememberDraft(current ? `${current}\n${text}` : text)
     messageInputRef.current?.focus()
   })
+  const meter = <ContextMeter value={context} fr={fr} />
   const sendDisabled =
+    sandboxWaiting ||
     recording || transcribing ||
     !running || sending || stopping || (!draft.trim() && joined.length === 0)
   const { showSend, showStop, stopDisabled } = composerPrimaryActions({
@@ -3172,6 +3188,13 @@ function Composer({
           .join(" ")}
         sx={{ p: slim ? 0.5 : mobile ? 0.75 : 1 }}
       >
+        <ContextStatus state={context.state} fr={fr} />
+        {sandboxWaiting && (draft.trim() || joined.length > 0) && (
+          <Typography variant="caption" color="textSecondary">
+            {fr ? "Vous pourrez envoyer ce brouillon quand le bac à sable sera libre."
+              : "You can send this draft when the sandbox is idle."}
+          </Typography>
+        )}
         {appendReview && (
           <AccessibleDialog open uiProtected aria-label={fr ? "Brouillon modifié" : "Draft changed"}
             onClose={() => appendReview.answer(false)}>
@@ -3201,7 +3224,7 @@ function Composer({
                   startIcon={<RefreshIcon width={16} height={16} />}
                   onClick={onReloadModels}
                 >
-                  Reload
+                  {tr("Reload")}
                 </Button>
               ) : null}
             </Stack>
@@ -3247,7 +3270,7 @@ function Composer({
               color="textSecondary"
               sx={{ flex: 1, minWidth: 160 }}
             >
-              L’exemple a été ignoré pour préserver votre brouillon.
+              {tr("L’exemple a été ignoré pour préserver votre brouillon.")}
             </Typography>
             <Button
               size="small"
@@ -3259,7 +3282,7 @@ function Composer({
                 messageInputRef.current?.focus()
               }}
             >
-              Remplacer par l’exemple
+              {tr("Remplacer par l’exemple")}
             </Button>
             <Button
               size="small"
@@ -3269,13 +3292,13 @@ function Composer({
                 setSkippedSeed("")
               }}
             >
-              Garder mon brouillon
+              {tr("Garder mon brouillon")}
             </Button>
           </Stack>
         ) : null}
         <Box
           className={
-            inlineOrb || (slim && canStop) ? "ob-composer-fieldrow" : undefined
+            inlineOrb || slim ? "ob-composer-fieldrow" : undefined
           }
         >
           {inlineOrb ? (
@@ -3308,7 +3331,7 @@ function Composer({
             />
             {!draft && !spoken ? (
               <div className="ob-composer-placeholder" aria-hidden="true">
-                {running ? "Écrire à Open-bot…" : "Envoi indisponible"}
+                {running ? tr("Écrire à Open-bot…") : tr("Envoi indisponible")}
               </div>
             ) : null}
             <TextField
@@ -3463,8 +3486,8 @@ function Composer({
                       <ListItemText
                         primary={
                           mention.stage === "name"
-                            ? `No ${mention.section} match`
-                            : "Aucune section correspondante"
+                            ? tr("No {0} match", mention.section)
+                            : tr("Aucune section correspondante")
                         }
                       />
                     </ListItemButton>
@@ -3503,6 +3526,7 @@ function Composer({
               </Paper>
             ) : null}
           </Box>
+          {slim && meter}
           {slim && showStop ? (
             <IconButton
               size="small"
@@ -3540,7 +3564,7 @@ function Composer({
               <IconButton
                 size="medium"
                 data-ob-tour="chat.attach"
-                aria-label="Ajouter un contexte"
+                aria-label={tr("Ajouter un contexte")}
                 disabled={!running || sending || stopping}
                 onClick={(event) => {
                   joinAnchor.current = event.currentTarget
@@ -3610,13 +3634,13 @@ function Composer({
               <Tip
                 title={
                   readAloud
-                    ? "Lire les réponses à voix haute : activé"
-                    : "Lire les réponses à voix haute : désactivé"
+                    ? tr("Lire les réponses à voix haute : activé")
+                    : tr("Lire les réponses à voix haute : désactivé")
                 }
               >
                 <IconButton
                   size="medium"
-                  aria-label="Lire les réponses à voix haute"
+                  aria-label={tr("Lire les réponses à voix haute")}
                   aria-pressed={readAloud}
                   disabled={!running && !readAloud}
                   onClick={() => {
@@ -3658,6 +3682,7 @@ function Composer({
                     onManage={onManageProviders}
                     fr={fr}
                   />
+                  {!slim && meter}
                   <ComposerPickers
                     mobile={mobile}
                     models={models}
@@ -3736,6 +3761,7 @@ function Composer({
                   onManage={onManageProviders}
                   fr={fr}
                 />
+                {!slim && meter}
                 <ComposerPickers
                   mobile={mobile}
                   models={models}
@@ -3776,7 +3802,7 @@ function Composer({
           }}
         >
           <AttachFileIcon />
-          <ListItemText primary="Joindre un fichier" />
+          <ListItemText primary={tr("Joindre un fichier")} />
         </ListItemButton>
         <ListItemButton
           onClick={() => {
@@ -3796,8 +3822,8 @@ function Composer({
           }}
         >
           <ListItemText
-            primary="Ouvrir le sélecteur de contexte (@)"
-            secondary="Liste les projets, fichiers et applications référençables — tapez ensuite pour filtrer"
+            primary={tr("Ouvrir le sélecteur de contexte (@)")}
+            secondary={tr("Liste les projets, fichiers et applications référençables — tapez ensuite pour filtrer")}
           />
         </ListItemButton>
       </Menu>
@@ -3834,6 +3860,8 @@ export function Workspace({
    */
   blankChatRef: { current: boolean }
 }) {
+  const liveText = useDashboardTextRef()
+  const { STATES, THREAD, THREADS_UI, tr } = useDashboardText()
   const conversations = useConversations()
   // Mid widths: the threads history becomes a temporary swap-in instead of a
   // second permanent column squeezing the composer (1024px laptops).
@@ -4721,7 +4749,7 @@ export function Workspace({
             : null
         return {
           id: item.id,
-          title: threadTitle(item),
+          title: item.title?.trim() || "",
           persona: threadPersona[item.id]
             ? personaName(threadPersona[item.id])
             : null,
@@ -5076,35 +5104,35 @@ export function Workspace({
     () => [
       {
         key: "personas",
-        label: "Personas",
+        label: tr("Personas"),
         items: personas.map(
           (persona): RefItemView => ({
             id: persona.id,
             name: persona.name,
             description: persona.teamPack
-              ? `Team pack · ${persona.teamPack}`
+              ? tr("Team pack · {0}", persona.teamPack)
               : persona.builtin
-                ? "built-in persona"
-                : "custom persona",
+                ? tr("built-in persona")
+                : tr("custom persona"),
           }),
         ),
       },
       {
         key: "automatisation",
-        label: "Automatisations",
+        label: tr.label("nav.automations"),
         items: disambiguateRefItems(
           cronJobs.map(
             (job): RefItemView => ({
               id: job.id,
               name: job.name,
               aliases: job.aliases,
-              description: `${job.teamPack ? `Team pack · ${job.teamPack} · ` : ""}${job.enabled ? "" : "en pause · "}${cronSchedule(job)}`,
+              description: `${job.teamPack ? tr("Team pack · {0} · ", job.teamPack) : ""}${job.enabled ? "" : tr("en pause · ")}${cronSchedule(job, tr)}`,
             }),
           ),
         ),
       },
     ],
-    [personas, cronJobs],
+    [tr, personas, cronJobs],
   )
   const activeThread = sessions.find((item) => item.id === sessionId)
   const showUnread = (id: string) =>
@@ -5300,6 +5328,21 @@ export function Workspace({
   }, [pendingSentAt, activeThreadBusy])
   const canStop = Boolean(
     sessionId && running && !stopping && (activeThreadBusy || pendingTurn),
+  )
+  const sandboxWaiting =
+    openSessionIsSandbox && (canStop || messagesLoading || messagesError || stopping)
+  const sandboxThread = sandboxBySession.get(sessionId)
+  const selectedContextModel =
+    sandboxThread || modelForRef.current !== sessionId ? "" : model
+  const context = useMemo(
+    () => chatContext(
+      messages,
+      sandboxThread ? sandboxThread.contextModels ?? [] : models,
+      selectedContextModel,
+      activeThreadBusy,
+      !sessionId || (running && !messagesLoading && !messagesError && (!activeThreadBusy || live)),
+    ),
+    [sessionId, messages, sandboxThread, models, selectedContextModel, activeThreadBusy, running, messagesLoading, messagesError, live],
   )
   const canTeach =
     !!sessionId &&
@@ -5499,14 +5542,57 @@ export function Workspace({
   const held = touch ? control.held : classicHeld
   const controlBusy = touch ? control.busy : classicBusy
   const holdOrigin = touch ? control.origin : classicOrigin
-  const screenLive = !!sessionId && !!screen && (touch
+  const screenLive = !!sessionId && !!screen?.path && (touch
     ? screen.requested === sessionId && !!control.root && screen.sessionId === control.root &&
-      screen.path === `desktop/view/websockify?token=${control.root}`
+      viewerPathMatches(screen.path, control.root)
     : screen.sessionId === sessionId)
   // The agent still waits on a postponed share of this thread.
   const screenWaiting = lastHandoffOutcome === "later"
   const screenTitle =
     sessions.find((item) => item.id === sessionId)?.title || THREAD.untitled
+  const screenRoot =
+    (touch && control.root) ||
+    (screen?.requested === sessionId ? screen.sessionId : sessionId)
+  const chromeProfiles =
+    running && sessionId && screenRoot ? (
+      <ChromeProfilePicker
+        key={screenRoot}
+        root={screenRoot}
+        title={screenTitle}
+        fr={fr}
+        held={held}
+        onReturn={() => releaseControl(false)}
+        onBinding={(data) => {
+          if (
+            activeSessionRef.current !== sessionId ||
+            data.sessionId !== screenRoot
+          )
+            return
+          const paused =
+            data.selected === "paused" ||
+            !!data.login ||
+            data.profiles.some(
+              (p) => p.id === data.selected && p.state !== "ready",
+            )
+          if (!data.path && !paused) return
+          const message = data.login
+            ? fr
+              ? "Reprenez la connexion dans Chrome."
+              : "Resume sign-in in Chrome."
+            : fr
+              ? "Choisissez un profil Chrome."
+              : "Choose a Chrome profile."
+          if (touch && !held)
+            control.profileChanged(screenRoot, data.path ?? "", message)
+          setScreen({
+            sessionId: screenRoot,
+            requested: sessionId,
+            path: paused ? "" : (data.path ?? ""),
+          })
+          setScreenError(paused ? message : "")
+        }}
+      />
+    ) : undefined
   const screenApps = sessionId ? (
     <AppLauncher
       sessionId={sessionId}
@@ -5839,13 +5925,13 @@ export function Workspace({
       // desktop may have gone to sleep; the next tick retries — but the
       // failure is never rendered as "no conversations".
       setThreadsError(
-        caught instanceof Error ? caught.message : "chargement impossible",
+        caught instanceof Error ? caught.message : liveText.current.tr("chargement impossible"),
       )
     } finally {
       sessionsLoadedRef.current = true
       setSessionsLoading(false)
     }
-  }, [])
+  }, [liveText])
 
   const startingRef = useRef(false)
   async function start() {
@@ -5869,7 +5955,7 @@ export function Workspace({
       setError(
         caught instanceof Error && !(caught instanceof TypeError)
           ? caught.message
-          : "Démarrage non confirmé. Vérifiez la connexion et réessayez.",
+          : tr("Démarrage non confirmé. Vérifiez la connexion et réessayez."),
       )
     } finally {
       startingRef.current = false
@@ -5880,7 +5966,7 @@ export function Workspace({
     if (stoppingRef.current) return
     // Sleep stops the whole desktop — a busy conversation would be cut
     // mid-task. The scope is stated and confirmed only when work is live.
-    if (busyIds.size > 0 && !window.confirm(sleepBusyConfirmText(busyIds.size)))
+    if (busyIds.size > 0 && !window.confirm(sleepBusyConfirmText(busyIds.size, tr)))
       return
     stoppingRef.current = true
     setStopping(true)
@@ -5889,7 +5975,7 @@ export function Workspace({
       await api("/api/desktop/stop", { method: "POST" })
       setPhase("sleeping")
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Échec de l’arrêt")
+      setError(caught instanceof Error ? caught.message : tr("Échec de l’arrêt"))
     } finally {
       stoppingRef.current = false
       setStopping(false)
@@ -6302,7 +6388,7 @@ export function Workspace({
           setError(
             typeof props?.message === "string"
               ? props.message
-              : "stopped a stuck command; the agent will wrap up.",
+              : tr("stopped a stuck command; the agent will wrap up."),
           )
         }
         return
@@ -6924,7 +7010,7 @@ export function Workspace({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: desktopKey reloads the screen
   useEffect(() => {
-    if (touch || tab !== "desktop" || !running || !sessionId) return
+    if (!paneNav.active || touch || tab !== "desktop" || !running || !sessionId) return
     let cancelled = false
     const load = async (quiet: boolean) => {
       if (!quiet) setScreenError("")
@@ -6933,11 +7019,11 @@ export function Workspace({
           "/api/desktop/screen",
           {
             method: "POST",
-            body: JSON.stringify({ sessionId }),
+            body: JSON.stringify({ sessionId, observe: quiet }),
           },
         )
         if (cancelled) return
-        setScreen(next)
+        if (!quiet || next.path) setScreen({ ...next, requested: sessionId })
         setScreenError("")
       } catch (caught) {
         if (cancelled || quiet) return
@@ -6945,7 +7031,7 @@ export function Workspace({
         setScreenError(
           caught instanceof Error
             ? caught.message
-            : "could not open the screen",
+            : tr("could not open the screen"),
         )
       }
     }
@@ -6955,7 +7041,7 @@ export function Workspace({
       cancelled = true
       clearInterval(timer)
     }
-  }, [tab, running, sessionId, desktopKey, touch])
+  }, [tab, running, sessionId, desktopKey, touch, paneNav.active])
 
   const needsScreen =
     held || (lastHandoff >= 0 && lastHandoffOutcome === "none")
@@ -7045,7 +7131,7 @@ export function Workspace({
         setPreviewError(
           caught instanceof Error
             ? caught.message
-            : "could not open the preview",
+            : tr("could not open the preview"),
         )
       }
     }
@@ -7124,6 +7210,7 @@ export function Workspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: desktopKey is the manual screen reload
   useEffect(() => {
     if (
+      !paneNav.active ||
       tab === "desktop" ||
       !running ||
       !sessionId ||
@@ -7138,7 +7225,7 @@ export function Workspace({
           "/api/desktop/screen",
           {
             method: "POST",
-            body: JSON.stringify({ sessionId }),
+            body: JSON.stringify({ sessionId, observe: screenMode === "closed" }),
           },
         )
         if (cancelled) return
@@ -7150,7 +7237,7 @@ export function Workspace({
         setScreenError(
           caught instanceof Error
             ? caught.message
-            : "could not open the screen",
+            : tr("could not open the screen"),
         )
       }
     }
@@ -7158,7 +7245,7 @@ export function Workspace({
     return () => {
       cancelled = true
     }
-  }, [tab, running, sessionId, needsScreen, screenMode, desktopKey, touch])
+  }, [tab, running, sessionId, needsScreen, screenMode, desktopKey, touch, paneNav.active])
 
   useEffect(() => {
     setHeld(false)
@@ -7175,7 +7262,7 @@ export function Workspace({
           "/api/desktop/screen",
           {
             method: "POST",
-            body: JSON.stringify({ sessionId }),
+            body: JSON.stringify({ sessionId, observe: true }),
           },
         )
         if (!cancelled) setScreen(next)
@@ -7337,8 +7424,8 @@ export function Workspace({
     if (!running || stopping) {
       setError(
         stopping
-          ? "L’environnement se met en veille. Attendez, puis renvoyez."
-          : "L’environnement n’est pas prêt. Attendez qu’il fonctionne, puis renvoyez.",
+          ? tr("L’environnement se met en veille. Attendez, puis renvoyez.")
+          : tr("L’environnement n’est pas prêt. Attendez qu’il fonctionne, puis renvoyez."),
       )
       return false
     }
@@ -7380,7 +7467,7 @@ export function Workspace({
                     .split("\n")
                     .map((line) => line.trim())
                     .find(Boolean)
-                    ?.slice(0, 80) || "Bac à sable",
+                    ?.slice(0, 80) || tr("Bac à sable"),
                 display: true,
                 sandbox: newSandboxProfile,
                 ...(newPersonaId && newPersonaId !== "assistant"
@@ -7559,8 +7646,13 @@ export function Workspace({
       if (sendingDraftId && !draftConsumed) {
         draftClient.resumePush(sendingDraftId)
       }
-      if (guard.current())
-        setError(caught instanceof Error ? caught.message : "send failed")
+      if (guard.current()) {
+        if (caught instanceof ApiHttpError && caught.body.code === "sandbox_busy") {
+          void loadThreads()
+          setError(fr ? "Bac à sable occupé ou indisponible. Réessayez quand il sera libre."
+            : "Sandbox busy or unavailable. Try again when idle.")
+        } else setError(caught instanceof Error ? caught.message : tr("send failed"))
+      }
       return false
     } finally {
       if (sendingDraftId && !draftConsumed) {
@@ -7577,12 +7669,12 @@ export function Workspace({
     files: JoinedFile[],
     fromApp = false,
   ): Promise<"sent" | "queued" | false> {
-    if (sending || sendingRef.current) return false
+    if (sending || sendingRef.current || sandboxWaiting) return false
     armStopGuard()
     // A running turn or any non-empty persisted queue routes through
     // /api/thread-queue so user messages never jump ahead of a pending
     // council wake or race with flushThreadQueue.
-    if (sessionId && (canStop || queueItems.length > 0)) {
+    if (sessionId && !openSessionIsSandbox && (canStop || queueItems.length > 0)) {
       const targetId = sessionId
       const guard = messageReview.guard()
       setError("")
@@ -7606,7 +7698,7 @@ export function Workspace({
         }
       } catch (caught) {
         if (guard.current())
-          setError(caught instanceof Error ? caught.message : "queue failed")
+          setError(caught instanceof Error ? caught.message : tr("queue failed"))
         return false
       } finally {
         sendingRef.current = false
@@ -7999,7 +8091,7 @@ export function Workspace({
       await loadThreads()
     } catch (caught) {
       setError(
-        caught instanceof Error ? caught.message : "Échec du déplacement",
+        caught instanceof Error ? caught.message : tr("Échec du déplacement"),
       )
     }
   }
@@ -8065,13 +8157,13 @@ export function Workspace({
       // pretending the folder carries a project it does not.
       if (sentProject && saved && !saved.project)
         setError(
-          "Le projet n’a pas été enregistré sur le dossier (plan de contrôle plus ancien ?).",
+          tr("Le projet n’a pas été enregistré sur le dossier (plan de contrôle plus ancien ?)."),
         )
     } catch (caught) {
       setError(
         caught instanceof Error
           ? caught.message
-          : "Échec de l’enregistrement du dossier",
+          : tr("Échec de l’enregistrement du dossier"),
       )
     } finally {
       setActionBusy(false)
@@ -8091,7 +8183,7 @@ export function Workspace({
       setError(
         caught instanceof Error
           ? caught.message
-          : "Échec de la suppression du dossier",
+          : tr("Échec de la suppression du dossier"),
       )
     } finally {
       setActionBusy(false)
@@ -8111,7 +8203,7 @@ export function Workspace({
       setRenameTarget(null)
       await loadThreads()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Échec du renommage")
+      setError(caught instanceof Error ? caught.message : tr("Échec du renommage"))
     } finally {
       setActionBusy(false)
     }
@@ -8133,7 +8225,7 @@ export function Workspace({
     try {
       await api(`/api/opencode/session/${sessionId}/abort`, { method: "POST" })
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Échec de l’arrêt")
+      setError(caught instanceof Error ? caught.message : tr("Échec de l’arrêt"))
     } finally {
       setStopBusy(false)
     }
@@ -8227,7 +8319,7 @@ export function Workspace({
       // Gone server-side (already sent while this client was away):
       // the finally resync drops the ghost row; no banner for it.
       if (!isQueueItemGone(caught))
-        setError(caught instanceof Error ? caught.message : "send-now failed")
+        setError(caught instanceof Error ? caught.message : tr("send-now failed"))
     } finally {
       setQueueBusyId("")
       if (queueSessionRef.current === sessionId) void loadQueue(sessionId)
@@ -8253,7 +8345,7 @@ export function Workspace({
         if (isQueueItemGone(caught)) {
           setQueueItems((prev) => dropQueueItem(prev, itemId))
         } else {
-          setError(caught instanceof Error ? caught.message : "remove failed")
+          setError(caught instanceof Error ? caught.message : tr("remove failed"))
         }
       }
     } finally {
@@ -8295,7 +8387,7 @@ export function Workspace({
         setQueueItems((prev) => dropQueueItem(prev, item.id))
         return true
       }
-      setError(caught instanceof Error ? caught.message : "edit failed")
+      setError(caught instanceof Error ? caught.message : tr("edit failed"))
       return false
     } finally {
       setQueueBusyId("")
@@ -8309,7 +8401,7 @@ export function Workspace({
     try {
       await api(`/api/opencode/session/${id}/abort`, { method: "POST" })
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "abort failed")
+      setError(caught instanceof Error ? caught.message : tr("abort failed"))
     }
     setTimeout(() => void loadThreads(), 600)
   }
@@ -8363,7 +8455,7 @@ export function Workspace({
       }).catch(() => {})
     } catch (caught) {
       setError(
-        caught instanceof Error ? caught.message : "could not take control",
+        caught instanceof Error ? caught.message : tr("could not take control"),
       )
     } finally {
       setControlBusy(false)
@@ -8397,7 +8489,7 @@ export function Workspace({
       }
     } catch (caught) {
       setError(
-        caught instanceof Error ? caught.message : "could not return control",
+        caught instanceof Error ? caught.message : tr("could not return control"),
       )
     } finally {
       setControlBusy(false)
@@ -8829,7 +8921,7 @@ export function Workspace({
     <div className="ob-council-empty">
       <p className="ob-council-empty-title">
         {councilLang === "fr"
-          ? "L’environnement est en veille"
+          ? tr("L’environnement est en veille")
           : "Desktop is asleep"}
       </p>
       <p className="ob-council-empty-body">
@@ -8857,7 +8949,7 @@ export function Workspace({
           void loadCouncil()
         }}
       >
-        {councilLang === "fr" ? THREADS_UI.retry : "Retry"}
+        {councilLang === "fr" ? THREADS_UI.retry : tr("Retry")}
       </Button>
     </div>
   ) : (
@@ -8900,7 +8992,7 @@ export function Workspace({
           >
             {mobile && running && tab === "chat" && (
               <IconButton
-                aria-label={threadsOpen ? THREADS_UI.hideThreads : "Historique"}
+                aria-label={threadsOpen ? THREADS_UI.hideThreads : tr("Historique")}
                 aria-expanded={threadsOpen}
                 onClick={() => {
                   setHistoryInCouncil(councilMode !== "closed")
@@ -8913,7 +9005,7 @@ export function Workspace({
                     <span
                       className="ob-unread-dot"
                       role="img"
-                      aria-label="Unread"
+                      aria-label={tr("Unread")}
                     />
                   )}
               </IconButton>
@@ -8941,7 +9033,7 @@ export function Workspace({
                 repeated the page title at two levels. */}
               {tab === "chat"
                 ? activeThread
-                  ? threadTitle(activeThread)
+                  ? threadTitle(activeThread, tr)
                   : sessionId
                     ? THREAD.untitled
                     : activeSavedDraft
@@ -8951,9 +9043,9 @@ export function Workspace({
                           : `${THREADS_UI.draftBadge} · ${THREAD.untitled}`)
                       : running
                         ? mobile
-                          ? "Nouveau fil"
-                          : "Nouvelle conversation"
-                        : "Chat"
+                          ? tr("Nouveau fil")
+                          : tr.label("chat.new")
+                        : tr("Chat")
                 : ""}
             </Typography>
             {tab === "chat" && running && sessionId && (
@@ -9022,7 +9114,7 @@ export function Workspace({
                 aria-busy={stopping}
                 onClick={() => void sleep()}
               >
-                {stopping ? "Mise en veille…" : "Mettre en veille"}
+                {stopping ? tr("Mise en veille…") : tr("Mettre en veille")}
               </Button>
             ) : (
               <Button
@@ -9032,14 +9124,14 @@ export function Workspace({
                 disabled={phase === "starting"}
                 onClick={() => void start()}
               >
-                Démarrer
+                {tr("Démarrer")}
               </Button>
             )}
             {mobile && tab === "chat" ? null : (
               <IconButton
                 size="small"
                 data-ob-nav-tab={tab !== "desktop" ? "desktop" : undefined}
-                aria-label={tab === "desktop" ? "Back to chat" : "Desktop"}
+                aria-label={tab === "desktop" ? tr("Back to chat") : tr("Desktop")}
                 color={tab === "desktop" ? "primary" : undefined}
                 onClick={() => goTab(tab === "desktop" ? "chat" : "desktop")}
               >
@@ -9062,12 +9154,12 @@ export function Workspace({
               data-phase={stopping ? "stopping" : phase}
             >
               {stopping
-                ? "mise en veille…"
+                ? tr("mise en veille…")
                 : phase === "starting"
-                  ? "démarrage…"
+                  ? tr("démarrage…")
                   : phase === "running"
-                    ? "prêt"
-                    : "en veille"}
+                    ? tr("prêt")
+                    : tr("en veille")}
             </span>
           </Stack>
           {tab === "chat" && sessionId ? (
@@ -9114,14 +9206,14 @@ export function Workspace({
                     setThreadsOpen(!threadsOpen)
                   }}
                 >
-                  {threadsOpen ? THREADS_UI.hideThreads : "Historique"}
+                  {threadsOpen ? THREADS_UI.hideThreads : tr("Historique")}
                 </Button>
                 {!threadsOpen &&
                 sessions.some((item) => showUnread(item.id)) ? (
                   <span
                     className="ob-unread-dot"
                     role="img"
-                    aria-label="Unread"
+                    aria-label={tr("Unread")}
                   />
                 ) : null}
               </Stack>
@@ -9259,14 +9351,14 @@ export function Workspace({
                           aria-label={
                             openThreadProject.inherited &&
                             openThreadProject.folderName
-                              ? `Projet ${openThreadProject.kind === "local" ? "local " : "d’équipe "}hérité du dossier ${openThreadProject.folderName} : ${openThreadProject.name}${openThreadProject.archived ? " (archivé)" : ""}`
-                              : `Projet ${openThreadProject.kind === "local" ? "local " : "d’équipe "}actif : ${openThreadProject.name}${openThreadProject.archived ? " (archivé)" : ""}`
+                              ? tr("Projet {0}hérité du dossier {1} : {2}{3}", openThreadProject.kind === "local" ? "local " : tr.fr ? "d’équipe " : "team ", openThreadProject.folderName, openThreadProject.name, openThreadProject.archived ? tr.fr ? " (archivé)" : " (archived)" : "")
+                              : tr("Projet {0}actif : {1}{2}", openThreadProject.kind === "local" ? "local " : tr.fr ? "d’équipe " : "team ", openThreadProject.name, openThreadProject.archived ? tr.fr ? " (archivé)" : " (archived)" : "")
                           }
                           title={
                             openThreadProject.inherited &&
                             openThreadProject.folderName
-                              ? `Projet ${openThreadProject.kind === "local" ? "local " : "d’équipe "}hérité du dossier « ${openThreadProject.folderName} »${openThreadProject.path ? ` (${compactHomePath(openThreadProject.path)})` : ""}${openThreadProject.archived ? " · archivé" : ""} — cliquer pour modifier`
-                              : `Projet ${openThreadProject.kind === "local" ? "local " : "d’équipe "}actif sur ce fil${openThreadProject.path ? ` (${compactHomePath(openThreadProject.path)})` : ""}${openThreadProject.archived ? " · archivé" : ""} — cliquer pour modifier`
+                              ? tr("Projet {0}hérité du dossier « {1} »{2}{3} — cliquer pour modifier", openThreadProject.kind === "local" ? "local " : tr.fr ? "d’équipe " : "team ", openThreadProject.folderName, openThreadProject.path ? ` (${compactHomePath(openThreadProject.path)})` : "", openThreadProject.archived ? tr.fr ? " · archivé" : " · archived" : "")
+                              : tr("Projet {0}actif sur ce fil{1}{2} — cliquer pour modifier", openThreadProject.kind === "local" ? "local " : tr.fr ? "d’équipe " : "team ", openThreadProject.path ? ` (${compactHomePath(openThreadProject.path)})` : "", openThreadProject.archived ? tr.fr ? " · archivé" : " · archived" : "")
                           }
                           onClick={() =>
                             setProjectThread(
@@ -9289,11 +9381,11 @@ export function Workspace({
                           </span>
                           {openThreadProject.archived ? (
                             <span className="ob-thread-project-btn-tag">
-                              · archivé
+                              {tr("· archivé")}
                             </span>
                           ) : openThreadProject.inherited ? (
                             <span className="ob-thread-project-btn-tag">
-                              · dossier
+                              {tr("· dossier")}
                             </span>
                           ) : null}
                         </button>
@@ -9349,21 +9441,21 @@ export function Workspace({
                             blankProjectName.trim().toLowerCase(),
                       )
                       const contextSummary = [
-                        `Assistant : ${personaName(newPersonaId)}`,
+                        tr("Assistant : {0}", personaName(newPersonaId)),
                         ...(newSandboxProfile
-                          ? [`Bac à sable : ${newSandboxProfile}`]
+                          ? [tr("Bac à sable : {0}", newSandboxProfile)]
                           : [
                               ...(blankDirName
-                                ? [`Dossier : ${blankDirName}`]
+                                ? [tr("Dossier : {0}", blankDirName)]
                                 : []),
                               ...(blankProjectName
-                                ? [`Projet : ${blankProjectName}`]
+                                ? [tr("Projet : {0}", blankProjectName)]
                                 : []),
                               ...(newUnlimitedSteps
-                                ? ["Sans limite d’étapes"]
+                                ? [tr("Sans limite d’étapes")]
                                 : []),
                             ]),
-                        "Options du fil",
+                        tr("Options du fil"),
                       ].join(" · ")
                       return (
                         <div className="ob-context-bar">
@@ -9381,7 +9473,7 @@ export function Workspace({
                               </span>
                             </span>
                             {newSandboxProfile ? (
-                              <strong>Bac à sable : {newSandboxProfile}</strong>
+                              <strong>{tr("Bac à sable : ")}{newSandboxProfile}</strong>
                             ) : (
                               <>
                                 {blankDirName ? (
@@ -9431,7 +9523,7 @@ export function Workspace({
                                   </span>
                                 ) : null}
                                 {newUnlimitedSteps && (
-                                  <strong>Sans limite</strong>
+                                  <strong>{tr("Sans limite")}</strong>
                                 )}
                               </>
                             )}
@@ -9444,10 +9536,10 @@ export function Workspace({
                   {optionsOpen && !sessionId ? (
                     <AccessibleDialog
                       open
-                      aria-label="Options du fil"
+                      aria-label={tr("Options du fil")}
                       onClose={() => setOptionsOpen(false)}
                     >
-                      <DialogTitle>Options du fil</DialogTitle>
+                      <DialogTitle>{tr("Options du fil")}</DialogTitle>
                       <DialogContent>
                         <Box className="ob-blank-picks ob-thread-settings">
                           <div className="ob-blank-pick">
@@ -9491,7 +9583,7 @@ export function Workspace({
                               htmlFor="ob-blank-folder"
                               className="ob-blank-pick-label"
                             >
-                              Dossier
+                              {tr("Dossier")}
                             </label>
                             <select
                               id="ob-blank-folder"
@@ -9519,7 +9611,7 @@ export function Workspace({
                             >
                               {[
                                 <option key="none" value="">
-                                  Aucun dossier
+                                  {tr("Aucun dossier")}
                                 </option>,
                                 ...dirs.map((dir) => (
                                   <option key={dir.id} value={dir.id}>
@@ -9557,7 +9649,7 @@ export function Workspace({
                               checked={
                                 newSandboxProfile ? false : newUnlimitedSteps
                               }
-                              aria-label="Sans limite d'étapes"
+                              aria-label={tr("Sans limite d'étapes")}
                               disabled={
                                 actionBusy || Boolean(newSandboxProfile)
                               }
@@ -9571,18 +9663,18 @@ export function Workspace({
                             />
                             <span
                               className="ob-blank-pick-label"
-                              title="Sans la limite d'étapes par tour (512 par défaut, réglable dans Config → Chat) — pour les longues tâches (conseils, gros builds)"
+                              title={tr("Sans la limite d'étapes par tour (512 par défaut, réglable dans Config → Chat) — pour les longues tâches (conseils, gros builds)")}
                             >
-                              Sans limite d'étapes
+                              {tr("Sans limite d'étapes")}
                             </span>
                           </label>
                           <div className="ob-blank-pick">
                             <label
                               htmlFor="ob-blank-sandbox"
                               className="ob-blank-pick-label"
-                              title="Exécute ce fil dans un conteneur jetable, isolé du bureau — pour un prompt non fiable (texte collé, instructions inconnues). Profils dans Config → Bac à sable."
+                              title={tr("Exécute ce fil dans un conteneur jetable, isolé du bureau — pour un prompt non fiable (texte collé, instructions inconnues). Profils dans Config → Bac à sable.")}
                             >
-                              Bac à sable
+                              {tr("Bac à sable")}
                             </label>
                             <select
                               id="ob-blank-sandbox"
@@ -9598,7 +9690,7 @@ export function Workspace({
                             >
                               {[
                                 <option key="none" value="">
-                                  Aucun
+                                  {tr("Aucun")}
                                 </option>,
                                 ...sandboxProfiles.map((entry) => (
                                   <option key={entry.id} value={entry.name}>
@@ -9610,9 +9702,7 @@ export function Workspace({
                           </div>
                         </Box>
                         <Typography variant="body2">
-                          Le bac à sable isole ce fil du bureau. Son profil fixe
-                          la limite d’étapes et désactive le classement par
-                          dossier ainsi que le projet associé.
+                          {tr("Le bac à sable isole ce fil du bureau. Son profil fixe la limite d’étapes et désactive le classement par dossier ainsi que le projet associé.")}
                         </Typography>
                       </DialogContent>
                       <DialogActions>
@@ -9629,7 +9719,7 @@ export function Workspace({
                           variant="contained"
                           onClick={() => setOptionsOpen(false)}
                         >
-                          Terminé
+                          {tr("Terminé")}
                         </Button>
                       </DialogActions>
                     </AccessibleDialog>
@@ -9739,7 +9829,7 @@ export function Workspace({
                     {phase === "starting" ? (
                       <div className="ob-welcome">
                         <AgentOrb state="working" size={80} />
-                        <output>Préparation de votre environnement…</output>
+                        <output>{tr("Préparation de votre environnement…")}</output>
                       </div>
                     ) : phase === "sleeping" ? (
                       <Stack
@@ -9753,8 +9843,7 @@ export function Workspace({
                           {THREADS_UI.screenAsleep}
                         </Typography>
                         <Typography variant="body2" color="textSecondary">
-                          Démarrez votre bureau pour retrouver vos
-                          conversations.
+                          {tr("Démarrez votre bureau pour retrouver vos conversations.")}
                         </Typography>
                         <Button
                           variant="contained"
@@ -9762,7 +9851,7 @@ export function Workspace({
                           onClick={() => void start()}
                           sx={{ mt: 1 }}
                         >
-                          Démarrer l’environnement
+                          {tr("Démarrer l’environnement")}
                         </Button>
                       </Stack>
                     ) : messagesLoading && sessionId ? (
@@ -9803,23 +9892,23 @@ export function Workspace({
                     ) : showWelcome ? (
                       <div className="ob-welcome">
                         <OpenBotMark size={56} className="ob-welcome-logo" />
-                        <h2>Que souhaitez-vous faire ?</h2>
+                        <h2>{tr("Que souhaitez-vous faire ?")}</h2>
                         {model ? (
                           <div className="ob-starter-block">
-                            <p>Choisissez un exemple à personnaliser.</p>
+                            <p>{tr("Choisissez un exemple à personnaliser.")}</p>
                             <div className="ob-starters">
                               {[
                                 [
-                                  "Résumer un texte en 5 points",
-                                  "Résume ce texte en cinq points et relève les décisions à prendre : ",
+                                  tr("Résumer un texte en 5 points"),
+                                  tr("Résume ce texte en cinq points et relève les décisions à prendre : "),
                                 ],
                                 [
-                                  "Comparer deux devis en tableau",
-                                  "Compare ces deux devis dans un tableau : prix, délais et prestations incluses. Voici les devis : ",
+                                  tr("Comparer deux devis en tableau"),
+                                  tr("Compare ces deux devis dans un tableau : prix, délais et prestations incluses. Voici les devis : "),
                                 ],
                                 [
-                                  "Planifier un projet en 3 étapes",
-                                  "Propose un plan en trois étapes pour ce projet, avec un livrable par étape : ",
+                                  tr("Planifier un projet en 3 étapes"),
+                                  tr("Propose un plan en trois étapes pour ce projet, avec un livrable par étape : "),
                                 ],
                               ].map(([label, text]) => (
                                 <button
@@ -9846,7 +9935,7 @@ export function Workspace({
                                 ?.focus()
                             }}
                           >
-                            Choisir un modèle
+                            {tr("Choisir un modèle")}
                           </Button>
                         )}
                       </div>
@@ -10033,7 +10122,7 @@ export function Workspace({
                           }}
                         >
                           <ChevronDownIcon width={16} height={16} />
-                          Jump to latest
+                          {tr("Jump to latest")}
                         </button>
                       </div>
                     ) : null}
@@ -10143,11 +10232,11 @@ export function Workspace({
                             disabled={sending || stopping}
                             onClick={() => void prompt(RESUME_PROMPT)}
                           >
-                            Resume
+                            {tr("Resume")}
                           </Button>
                           <IconButton
                             size="small"
-                            aria-label="Close"
+                            aria-label={tr("Close")}
                             onClick={() => setDismissedTurnId(turnIssueKey)}
                           >
                             <CloseIcon width={18} height={18} />
@@ -10156,8 +10245,8 @@ export function Workspace({
                       }
                     >
                       {visibleTurnIssue.retryable
-                        ? "Connection dropped mid-reply. OpenBot will retry automatically; you can also resume now."
-                        : `Reply failed: ${visibleTurnIssue.detail}`}
+                        ? tr("Connection dropped mid-reply. OpenBot will retry automatically; you can also resume now.")
+                        : tr("Reply failed: {0}", visibleTurnIssue.detail)}
                     </Alert>
                   ) : null}
                   {/* The held screen lives in its handoff card now (ScreenCard);
@@ -10243,6 +10332,8 @@ export function Workspace({
                     stopBusy={stopBusy}
                     stopGuarded={stopGuarded}
                     canStop={canStop}
+                    context={context}
+                    sandboxWaiting={sandboxWaiting}
                     fr={fr}
                     mobile={chatMobile}
                     compact={chatMobile || chatDocked}
@@ -10374,7 +10465,7 @@ export function Workspace({
                     {...teaching}
                     onTouch={offerTouch ? showTouch : undefined}
                     title={screenTitle}
-                    path={screen?.sessionId === sessionId ? screen.path : ""}
+                    path={screen?.sessionId === screenRoot ? screen.path : ""}
                     error={screenError}
                     held={held}
                     reloadKey={desktopKey}
@@ -10383,6 +10474,7 @@ export function Workspace({
                     }
                     onToggleControl={toggleStageControl}
                     onReload={() => setDesktopKey((key) => key + 1)}
+                    chromeProfiles={chromeProfiles}
                     apps={screenApps}
                     width={panes.widths.screen}
                     paneRef={screenPaneRef}
@@ -10409,6 +10501,7 @@ export function Workspace({
               control={control}
               title={screenTitle}
               disabled={!running || sending || stopping}
+              chromeProfiles={chromeProfiles}
               apps={screenApps}
               notify={control.origin === "chat"}
               classic={() => viewer.select(false)}
@@ -10419,13 +10512,14 @@ export function Workspace({
               {...teaching}
               onTouch={offerTouch ? showTouch : undefined}
               title={screenTitle}
-              path={screen?.sessionId === sessionId ? screen.path : ""}
+              path={screen?.sessionId === screenRoot ? screen.path : ""}
               error={screenError}
               held={held}
               reloadKey={desktopKey}
               controlDisabled={!running || sending || stopping || controlBusy}
               onToggleControl={toggleStageControl}
               onReload={() => setDesktopKey((key) => key + 1)}
+              chromeProfiles={chromeProfiles}
               apps={screenApps}
               onClose={closeScreenStage}
             />
@@ -10496,6 +10590,7 @@ export function Workspace({
                   title={screenTitle}
                   control={control}
                   disabled={stopping}
+                  chromeProfiles={chromeProfiles}
                   apps={screenApps}
                   notify={control.origin === "chat"}
                   classic={() => viewer.select(false)}
@@ -10506,7 +10601,7 @@ export function Workspace({
                 {...teaching}
                 onTouch={offerTouch ? showTouch : undefined}
                 title={screenTitle}
-                path={screen?.sessionId === sessionId ? screen.path : ""}
+                path={screen?.sessionId === screenRoot ? screen.path : ""}
                 error={screenError}
                 held={held}
                 reloadKey={desktopKey}
@@ -10515,6 +10610,7 @@ export function Workspace({
                   void (held ? releaseControl(false) : takeControl())
                 }
                 onReload={() => setDesktopKey((key) => key + 1)}
+                chromeProfiles={tab === "desktop" ? chromeProfiles : undefined}
                 apps={screenApps}
               />
             )}
@@ -10581,12 +10677,12 @@ export function Workspace({
                 </Typography>
                 <Chip size="small" color={phaseColor}>
                   {stopping
-                    ? "mise en veille…"
+                    ? tr("mise en veille…")
                     : phase === "starting"
-                      ? "démarrage…"
+                      ? tr("démarrage…")
                       : phase === "running"
-                        ? "prêt"
-                        : "en veille"}
+                        ? tr("prêt")
+                        : tr("en veille")}
                 </Chip>
               </Stack>
               {tab === "chat" && (
@@ -10597,7 +10693,7 @@ export function Workspace({
                     goTab("desktop")
                   }}
                 >
-                  Ouvrir le bureau
+                  {tr("Ouvrir le bureau")}
                 </Button>
               )}
               {running ? (
@@ -10611,7 +10707,7 @@ export function Workspace({
                   disabled={stopping}
                   aria-busy={stopping}
                 >
-                  {stopping ? "Mise en veille…" : "Mettre en veille"}
+                  {stopping ? tr("Mise en veille…") : tr("Mettre en veille")}
                 </Button>
               ) : (
                 <Button
@@ -10652,7 +10748,7 @@ export function Workspace({
                 <ListItemButton
                   onClick={() => {
                     setRenameTarget(menuThread)
-                    setRenameTitle(threadTitle(menuThread))
+                    setRenameTitle(menuThread.title?.trim() || "")
                     setMenuThread(null)
                   }}
                 >
@@ -10733,10 +10829,10 @@ export function Workspace({
                         >
                           {activeIsLocal ? <ComputerIcon /> : <MemoryIcon />}
                           <ListItemText
-                            primary="Projet"
+                            primary={tr.fr ? "Projet" : "Project"}
                             secondary={
                               active
-                                ? `${active.name}${!own && fromDir ? " (dossier)" : ""}`
+                                ? `${active.name}${!own && fromDir ? tr.fr ? " (dossier)" : " (folder)" : ""}`
                                 : undefined
                             }
                           />
@@ -10745,7 +10841,7 @@ export function Workspace({
                     })()
                   : null}
                 <PlacementButtons slot="thread.contextMenu" plugins={installedPlugins} fr={fr}
-                  menuThread={{id: menuThread.id, title: threadTitle(menuThread)}}
+                  menuThread={{id: menuThread.id, title: menuThread.title?.trim() || ""}}
                   onClose={() => setMenuThread(null)} />
                 {onOpenPluginPanel && threadCommands.length > 0 ? (
                   <Box sx={{ maxHeight: "32vh", overflowY: "auto" }}>
@@ -10886,7 +10982,7 @@ export function Workspace({
                   <ListItemText
                     primary={
                       hasSelectableProjects || Boolean(folderMenuDir.project)
-                        ? "Modifier le dossier"
+                        ? tr("Modifier le dossier")
                         : THREADS_UI.renameFolder
                     }
                   />
@@ -10907,7 +11003,7 @@ export function Workspace({
           <ThreadRelayDialog
             target={
               relayTarget
-                ? { id: relayTarget.id, title: threadTitle(relayTarget) }
+                ? { id: relayTarget.id, title: threadTitle(relayTarget, tr) }
                 : null
             }
             onClose={() => setRelayTarget(null)}
@@ -10920,7 +11016,7 @@ export function Workspace({
               aria-labelledby={dialogIds.threadProject}
             >
               <DialogTitle id={dialogIds.threadProject}>
-                Projet du fil
+                {tr("Projet du fil")}
               </DialogTitle>
               <DialogContent>
                 <Typography
@@ -10928,7 +11024,7 @@ export function Workspace({
                   color="textSecondary"
                   sx={{ display: "block", mb: 1 }}
                 >
-                  {threadTitle(projectThread)}
+                  {threadTitle(projectThread, tr)}
                 </Typography>
                 <Box className="ob-blank-picks ob-thread-settings">
                   <ThreadProjectPicker
@@ -10941,9 +11037,7 @@ export function Workspace({
                   />
                 </Box>
                 <Typography variant="body2" sx={{ mt: 1 }}>
-                  Le projet choisi oriente l’agent sur ce fil : un projet local
-                  pointe vers son répertoire sur le bureau, tandis qu’un projet
-                  d’équipe associe aussi sa mémoire partagée.
+                  {tr("Le projet choisi oriente l’agent sur ce fil : un projet local pointe vers son répertoire sur le bureau, tandis qu’un projet d’équipe associe aussi sa mémoire partagée.")}
                 </Typography>
               </DialogContent>
               <DialogActions>
@@ -10951,7 +11045,7 @@ export function Workspace({
                   variant="contained"
                   onClick={() => setProjectThread(null)}
                 >
-                  Terminé
+                  {tr("Terminé")}
                 </Button>
               </DialogActions>
             </AccessibleDialog>
@@ -11028,14 +11122,14 @@ export function Workspace({
               </DialogContent>
               <DialogActions>
                 <Button variant="text" onClick={() => setRenameTarget(null)}>
-                  Cancel
+                  {tr("Cancel")}
                 </Button>
                 <Button
                   variant="contained"
                   disabled={actionBusy || !renameTitle.trim()}
                   onClick={() => void saveRename()}
                 >
-                  Save
+                  {tr("Save")}
                 </Button>
               </DialogActions>
             </AccessibleDialog>
@@ -11051,7 +11145,7 @@ export function Workspace({
                 {folderDialog.mode === "create"
                   ? THREADS_UI.newFolderTitle
                   : hasSelectableProjects || Boolean(folderDialog.dir?.project)
-                    ? "Modifier le dossier"
+                    ? tr("Modifier le dossier")
                     : THREADS_UI.renameFolderTitle}
               </DialogTitle>
               <DialogContent>
@@ -11091,7 +11185,7 @@ export function Workspace({
                         draftValue={folderProject}
                         draftFallbackName={folderDialog.dir?.project?.name}
                         onDraftChange={setFolderProject}
-                        emptyLabel="Aucun projet"
+                        emptyLabel={tr("Aucun projet")}
                         keepWhenEmpty={Boolean(folderDialog.dir?.project)}
                         disabled={actionBusy}
                         subscribe={subscribe}
@@ -11102,8 +11196,7 @@ export function Workspace({
                       color="textSecondary"
                       sx={{ display: "block" }}
                     >
-                      Les conversations placées dans ce dossier héritent
-                      automatiquement de ce projet.
+                      {tr("Les conversations placées dans ce dossier héritent automatiquement de ce projet.")}
                     </Typography>
                   </>
                 ) : null}

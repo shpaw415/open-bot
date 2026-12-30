@@ -1,3 +1,4 @@
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -21,7 +22,7 @@ import { readScopeCatalog, ScopePicker } from "./Personalities"
 import {
   emptySandboxProfile,
   SANDBOX_EDIT_CAPS,
-  SANDBOX_TOOL_LABELS,
+  sandboxTools,
   type SandboxProfile,
   type SandboxProfileEntry,
   sandboxModelLabel,
@@ -51,6 +52,8 @@ export function isBrokeredModelRef(model: string | undefined): boolean {
 }
 
 export function SandboxProfiles() {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [profiles, setProfiles] = useState<SandboxProfileEntry[] | null>(null)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
@@ -71,9 +74,9 @@ export function SandboxProfiles() {
       setProfiles(body.profiles ?? [])
       setError("")
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "échec du chargement")
+      setError(caught instanceof Error ? caught.message : liveText.current.tr("échec du chargement"))
     }
-  }, [])
+  }, [liveText])
 
   useEffect(() => {
     void load()
@@ -143,11 +146,11 @@ export function SandboxProfiles() {
       setDraft(null)
       setDraftId(null)
       setDraftBuiltin(false)
-      setNotice(`Profil « ${payload.name} » enregistré.`)
+      setNotice(tr("Profil « {0} » enregistré.", payload.name))
       await load()
     } catch (caught) {
       setError(
-        caught instanceof Error ? caught.message : "échec de la sauvegarde",
+        caught instanceof Error ? caught.message : tr("échec de la sauvegarde"),
       )
     } finally {
       setBusy(false)
@@ -169,11 +172,11 @@ export function SandboxProfiles() {
       await api(`/api/sandbox-profiles/${encodeURIComponent(entry.id)}`, {
         method: "DELETE",
       })
-      setNotice(`Profil « ${entry.name} » supprimé.`)
+      setNotice(tr("Profil « {0} » supprimé.", entry.name))
       await load()
     } catch (caught) {
       setError(
-        caught instanceof Error ? caught.message : "échec de la suppression",
+        caught instanceof Error ? caught.message : tr("échec de la suppression"),
       )
     } finally {
       setBusy(false)
@@ -198,8 +201,8 @@ export function SandboxProfiles() {
             <Stack direction="row" spacing={1} alignItems="center">
               <Typography variant="subtitle1">{entry.name}</Typography>
               {entry.builtin ? (
-                <Tip title="Intégré — se lit seulement, dupliquez-le pour l'adapter">
-                  <Chip label="intégré" size="small" />
+                <Tip title={tr("Intégré — se lit seulement, dupliquez-le pour l'adapter")}>
+                  <Chip label={tr("intégré")} size="small" />
                 </Tip>
               ) : null}
             </Stack>
@@ -209,7 +212,7 @@ export function SandboxProfiles() {
                 disabled={busy}
                 onClick={() => openEditor(entry)}
               >
-                {entry.builtin ? "Voir" : "Modifier"}
+                {entry.builtin ? tr("Voir") : tr("Modifier")}
               </Button>
               {entry.builtin ? null : (
                 <Button
@@ -218,14 +221,14 @@ export function SandboxProfiles() {
                   disabled={busy}
                   onClick={() => void remove(entry)}
                 >
-                  {confirmId === entry.id ? "Confirmer ?" : "Supprimer"}
+                  {confirmId === entry.id ? tr("Confirmer ?") : tr("Supprimer")}
                 </Button>
               )}
             </Stack>
           </Stack>
           <Typography variant="body2" color="textSecondary">
-            {sandboxProfileSummary(entry.profile)} ·{" "}
-            {sandboxModelLabel(entry.profile.model)}
+            {sandboxProfileSummary(entry.profile, tr.fr)} ·{" "}
+            {sandboxModelLabel(entry.profile.model, tr.fr)}
           </Typography>
           {entry.profile.instruction ? (
             <Typography
@@ -243,15 +246,15 @@ export function SandboxProfiles() {
 
   return (
     <ConfigSection
-      title="Bac à sable"
-      description="Un profil lance un fil dans un conteneur jetable. Vérifiez l’accès au réseau et aux secrets MCP avant de lancer le fil."
+      title={tr("Bac à sable")}
+      description={tr("Un profil lance un fil dans un conteneur jetable. Vérifiez l’accès au réseau et aux secrets MCP avant de lancer le fil.")}
     >
       <Stack spacing={2}>
         {error && !draft ? <Alert severity="error">{error}</Alert> : null}
         {notice ? <Alert severity="success">{notice}</Alert> : null}
         {profiles === null ? (
           <Typography variant="body2" color="textSecondary">
-            Chargement…
+            {tr("Chargement…")}
           </Typography>
         ) : (
           <>
@@ -262,7 +265,7 @@ export function SandboxProfiles() {
                 data-ob-tour="sandbox.new"
                 onClick={() => openEditor(null)}
               >
-                Nouveau profil
+                {tr("Nouveau profil")}
               </Button>
               {builtins.map((entry) => (
                 <Button
@@ -270,7 +273,7 @@ export function SandboxProfiles() {
                   disabled={busy || !!draft}
                   onClick={() => openEditor(null, entry.profile)}
                 >
-                  Créer à partir de {entry.name}
+                  {tr("Créer à partir de ")}{entry.name}
                 </Button>
               ))}
             </Stack>
@@ -278,8 +281,7 @@ export function SandboxProfiles() {
               {[...builtins, ...customs].map(renderCard)}
             </Stack>
             <Typography variant="caption" color="textSecondary">
-              Lancez un fil bac à sable depuis le composeur (menu « Bac à sable
-              ») ou depuis l'agent avec ob-thread start --sandbox PROFIL.
+              {tr("Lancez un fil bac à sable depuis le composeur (menu « Bac à sable ») ou depuis l'agent avec ob-thread start --sandbox PROFIL.")}
             </Typography>
           </>
         )}
@@ -332,6 +334,7 @@ function SandboxProfileForm({
   onPatch: (patch: Partial<SandboxProfile>) => void
   onSave: () => void
 }) {
+  const { tr } = useDashboardText()
   const [listError, setListError] = useState("")
   const [skillFilter, setSkillFilter] = useState("")
   const scope = useEditorCatalog(draftId ?? "new", readScopeCatalog)
@@ -350,7 +353,7 @@ function SandboxProfileForm({
     if (draft.skills.includes(name))
       onPatch({ skills: draft.skills.filter((item) => item !== name) })
     else if (draft.skills.length >= SANDBOX_EDIT_CAPS.skillsMax)
-      setListError(`Compétences : max ${SANDBOX_EDIT_CAPS.skillsMax}`)
+      setListError(tr("Compétences : max {0}", SANDBOX_EDIT_CAPS.skillsMax))
     else {
       setListError("")
       onPatch({ skills: [...draft.skills, name] })
@@ -365,7 +368,7 @@ function SandboxProfileForm({
     const adding = names.filter((name) => !draft.skills.includes(name))
     const room = SANDBOX_EDIT_CAPS.skillsMax - draft.skills.length
     if (adding.length > room) {
-      setListError(`Compétences : max ${SANDBOX_EDIT_CAPS.skillsMax}`)
+      setListError(tr("Compétences : max {0}", SANDBOX_EDIT_CAPS.skillsMax))
       return
     }
     setListError("")
@@ -376,7 +379,7 @@ function SandboxProfileForm({
     if (draft.mcp.includes(name))
       onPatch({ mcp: draft.mcp.filter((item) => item !== name) })
     else if (draft.mcp.length >= SANDBOX_EDIT_CAPS.mcpMax)
-      setListError(`Serveurs MCP : max ${SANDBOX_EDIT_CAPS.mcpMax}`)
+      setListError(tr("Serveurs MCP : max {0}", SANDBOX_EDIT_CAPS.mcpMax))
     else {
       setListError("")
       onPatch({ mcp: [...draft.mcp, name] })
@@ -391,7 +394,7 @@ function SandboxProfileForm({
     const adding = names.filter((name) => !draft.mcp.includes(name))
     const room = SANDBOX_EDIT_CAPS.mcpMax - draft.mcp.length
     if (adding.length > room) {
-      setListError(`Serveurs MCP : max ${SANDBOX_EDIT_CAPS.mcpMax}`)
+      setListError(tr("Serveurs MCP : max {0}", SANDBOX_EDIT_CAPS.mcpMax))
       return
     }
     setListError("")
@@ -423,10 +426,10 @@ function SandboxProfileForm({
     <>
       <DialogTitle id={titleId}>
         {viewOnly
-          ? `Profil intégré « ${draft.name} »`
+          ? tr("Profil intégré « {0} »", draft.name)
           : draftId
-            ? "Modifier le profil"
-            : "Nouveau profil de bac à sable"}
+            ? tr("Modifier le profil")
+            : tr("Nouveau profil de bac à sable")}
       </DialogTitle>
       <DialogContent>
         <Paper
@@ -434,16 +437,16 @@ function SandboxProfileForm({
           sx={{ p: 1.5, mb: 2, overflowWrap: "anywhere" }}
         >
           <Typography variant="subtitle2">
-            Accès du profil · {sandboxModelLabel(draft.model)}
+            {tr("Accès du profil · ")}{sandboxModelLabel(draft.model, tr.fr)}
           </Typography>
           <Typography variant="body2">
-            {sandboxProfileSummary(draft)} ·{" "}
+            {sandboxProfileSummary(draft, tr.fr)} ·{" "}
             {draft.mcpSecrets && draft.mcp.length
-              ? "secrets MCP autorisés"
-              : "sans secrets MCP"}
+              ? tr("secrets MCP autorisés")
+              : tr("sans secrets MCP")}
             <br />
-            Outils :{" "}
-            {SANDBOX_TOOL_LABELS.filter(
+            {tr("Outils :")}{" "}
+            {sandboxTools(tr.fr).filter(
               ({ key }) =>
                 key !== "task" &&
                 draft.tools[key] &&
@@ -452,34 +455,31 @@ function SandboxProfileForm({
               .map(({ key }) => key)
               .join(", ") || "aucun"}
             <br />
-            {draft.ttlMinutes} min maximum · {draft.idleMinutes} min
-            d’inactivité · {draft.limits.memoryMb} Mo · {draft.limits.cpus} CPU
-            · {draft.limits.pids} processus · {draft.limits.steps} étapes
+            {draft.ttlMinutes}{tr(" min maximum · ")}{draft.idleMinutes}{tr(" min d’inactivité · ")}{draft.limits.memoryMb}{tr(" Mo · ")}{draft.limits.cpus} CPU
+            · {draft.limits.pids}{tr(" processus · ")}{draft.limits.steps}{tr(" étapes")}
           </Typography>
           <Typography variant="caption">
-            Une personnalité peut restreindre ces accès. Hors ligne, les
-            serveurs MCP distants sont indisponibles.
+            {tr("Une personnalité peut restreindre ces accès. Hors ligne, les serveurs MCP distants sont indisponibles.")}
           </Typography>
         </Paper>
         <Stack spacing={2} sx={{ mt: 1 }}>
           {error ? <Alert severity="error">{error}</Alert> : null}
           {viewOnly ? (
             <Alert severity="info">
-              Les profils intégrés se lisent seulement — « Nouveau profil » part
-              de zéro pour en adapter un.
+              {tr("Les profils intégrés se lisent seulement — « Nouveau profil » part de zéro pour en adapter un.")}
             </Alert>
           ) : null}
           <TextField
             {...(!draftId && tourTarget('sandbox.name'))}
-            label={`Nom (max ${SANDBOX_EDIT_CAPS.nameMax})`}
+            label={tr("Nom (max {0})", SANDBOX_EDIT_CAPS.nameMax)}
             value={draft.name}
-            placeholder="recherche-non-fiable"
+            placeholder={tr.fr ? "recherche-non-fiable" : "untrusted-search"}
             disabled={busy || viewOnly}
             onChange={(event) => onPatch({ name: event.currentTarget.value })}
           />
           <Select
             name="sandbox-model"
-            label="Modèle"
+            label={tr("Modèle")}
             value={modelChoice}
             disabled={busy || viewOnly}
             onSelect={(value) => {
@@ -488,13 +488,13 @@ function SandboxProfileForm({
               else onPatch({ model: "" })
             }}
           >
-            <option value="chat">Modèle de l'instance (chat)</option>
-            <option value="small">Modèle de l'instance (small)</option>
-            <option value="broker">Clé du coffre (fournisseur/modèle)</option>
+            <option value="chat">{tr("Modèle de l'instance (chat)")}</option>
+            <option value="small">{tr("Modèle de l'instance (small)")}</option>
+            <option value="broker">{tr("Clé du coffre (fournisseur/modèle)")}</option>
           </Select>
           {brokered ? (
             <TextField
-              label="Fournisseur/modèle"
+              label={tr("Fournisseur/modèle")}
               value={brokeredValue}
               placeholder="xai/grok-4.5"
               disabled={busy || viewOnly}
@@ -505,31 +505,31 @@ function SandboxProfileForm({
           ) : null}
           <Typography variant="caption" color="textSecondary">
             {brokered
-              ? "Le plan de contrôle appelle le fournisseur avec votre clé du coffre — la clé n'entre jamais dans le conteneur. Fournisseurs : openai, xai, openrouter, google."
-              : "Le fil tourne sur le modèle de conversation de l'instance."}
+              ? tr("Le plan de contrôle appelle le fournisseur avec votre clé du coffre — la clé n'entre jamais dans le conteneur. Fournisseurs : openai, xai, openrouter, google.")
+              : tr("Le fil tourne sur le modèle de conversation de l'instance.")}
           </Typography>
           <TextField
-            label={`Consigne du profil (max ${SANDBOX_EDIT_CAPS.instructionMax})`}
+            label={tr("Consigne du profil (max {0})", SANDBOX_EDIT_CAPS.instructionMax)}
             value={draft.instruction}
             multiline
             rows={4}
-            placeholder="Examine les fichiers copiés et résume sans exécuter de code."
+            placeholder={tr("Examine les fichiers copiés et résume sans exécuter de code.")}
             disabled={busy || viewOnly}
             onChange={(event) =>
               onPatch({ instruction: event.currentTarget.value })
             }
           />
-          <CatalogRecovery {...scope} subject="du catalogue" />
+          <CatalogRecovery {...scope} subject={tr("du catalogue")} />
           <ScopePicker
-            sectionTitle="Compétences autorisées"
-            caption="Seules les compétences listées sont copiées dans le conteneur. Vide = aucune."
-            filterLabel="Chercher une compétence"
-            allChip="Toutes"
-            emptyBase="Aucune compétence (bac à sable minimal)"
-            noMatch="Aucune compétence ne correspond."
-            loading="Chargement des compétences…"
-            manualLabel="Ajouter par nom"
-            manualPlaceholder="research"
+            sectionTitle={tr("Compétences autorisées")}
+            caption={tr("Seules les compétences listées sont copiées dans le conteneur. Vide = aucune.")}
+            filterLabel={tr("Chercher une compétence")}
+            allChip={tr("Toutes")}
+            emptyBase={tr("Aucune compétence (bac à sable minimal)")}
+            noMatch={tr("Aucune compétence ne correspond.")}
+            loading={tr("Chargement des compétences…")}
+            manualLabel={tr("Ajouter par nom")}
+            manualPlaceholder={tr("research")}
             manualError={listError}
             entries={catalog?.skills ?? []}
             dirs={catalog?.skillDirs ?? []}
@@ -549,14 +549,14 @@ function SandboxProfileForm({
             onClearAll={() => onPatch({ skills: [] })}
           />
           <ScopePicker
-            sectionTitle="Serveurs MCP autorisés"
-            caption="Seuls les serveurs listés tournent dans le conteneur. Un serveur distant exige le réseau."
-            filterLabel="Chercher un serveur"
-            allChip="Tous"
-            emptyBase="Aucun serveur MCP"
-            noMatch="Aucun serveur ne correspond."
-            loading="Chargement des serveurs…"
-            manualLabel="Ajouter par nom"
+            sectionTitle={tr("Serveurs MCP autorisés")}
+            caption={tr("Seuls les serveurs listés tournent dans le conteneur. Un serveur distant exige le réseau.")}
+            filterLabel={tr("Chercher un serveur")}
+            allChip={tr("Tous")}
+            emptyBase={tr("Aucun serveur MCP")}
+            noMatch={tr("Aucun serveur ne correspond.")}
+            loading={tr("Chargement des serveurs…")}
+            manualLabel={tr("Ajouter par nom")}
             manualPlaceholder="stock"
             manualError={listError}
             entries={catalog?.mcp ?? []}
@@ -577,8 +577,8 @@ function SandboxProfileForm({
             onClearAll={() => onPatch({ mcp: [] })}
           />
           <Stack spacing={1}>
-            <Typography variant="subtitle2">Outils intégrés</Typography>
-            {SANDBOX_TOOL_LABELS.map((tool) => (
+            <Typography variant="subtitle2">{tr("Outils intégrés")}</Typography>
+            {sandboxTools(tr.fr).map((tool) => (
               <Stack
                 key={tool.key}
                 direction="row"
@@ -609,20 +609,19 @@ function SandboxProfileForm({
           </Stack>
           <Select
             name="sandbox-network"
-            label="Réseau"
+            label={tr("Réseau")}
             value={draft.network}
             disabled={busy || viewOnly}
             onSelect={(value) =>
               onPatch({ network: value === "on" ? "on" : "off" })
             }
           >
-            <option value="off">Hors ligne (réseau interne uniquement)</option>
-            <option value="on">Internet autorisé</option>
+            <option value="off">{tr("Hors ligne (réseau interne uniquement)")}</option>
+            <option value="on">{tr("Internet autorisé")}</option>
           </Select>
           {draft.network === "on" ? (
             <Alert severity="warning">
-              Réseau ouvert : l'invite non fiable peut joindre Internet (et en
-              extraire des données). Un serveur MCP distant l'exige.
+              {tr("Réseau ouvert : l'invite non fiable peut joindre Internet (et en extraire des données). Un serveur MCP distant l'exige.")}
             </Alert>
           ) : null}
           <Stack
@@ -633,10 +632,10 @@ function SandboxProfileForm({
           >
             <Box>
               <Typography variant="body2">
-                Secrets MCP dans le conteneur
+                {tr("Secrets MCP dans le conteneur")}
               </Typography>
               <Typography variant="caption" color="textSecondary">
-                Copie les en-têtes et clés des serveurs MCP dans le bac à sable.
+                {tr("Copie les en-têtes et clés des serveurs MCP dans le bac à sable.")}
               </Typography>
             </Box>
             <Switch
@@ -649,14 +648,13 @@ function SandboxProfileForm({
           </Stack>
           {draft.mcpSecrets ? (
             <Alert severity="warning">
-              Tout secret présent dans le conteneur est lisible par l'invite non
-              fiable — n'activez que pour des serveurs sans valeur sensible.
+              {tr("Tout secret présent dans le conteneur est lisible par l'invite non fiable — n'activez que pour des serveurs sans valeur sensible.")}
             </Alert>
           ) : null}
           <Stack direction="row" spacing={2} sx={{ flexWrap: "wrap", gap: 2 }}>
             <TextField
               {...(!draftId && tourTarget('sandbox.lifetime'))}
-              label="Durée de vie (min)"
+              label={tr("Durée de vie (min)")}
               type="number"
               value={draft.ttlMinutes}
               disabled={busy || viewOnly}
@@ -665,7 +663,7 @@ function SandboxProfileForm({
               }
             />
             <TextField
-              label="Inactivité avant arrêt (min)"
+              label={tr("Inactivité avant arrêt (min)")}
               type="number"
               value={draft.idleMinutes}
               disabled={busy || viewOnly}
@@ -676,7 +674,7 @@ function SandboxProfileForm({
           </Stack>
           <Stack direction="row" spacing={2} sx={{ flexWrap: "wrap", gap: 2 }}>
             <TextField
-              label="Mémoire (Mo)"
+              label={tr("Mémoire (Mo)")}
               type="number"
               value={draft.limits.memoryMb}
               disabled={busy || viewOnly}
@@ -690,7 +688,7 @@ function SandboxProfileForm({
               }
             />
             <TextField
-              label="CPU (cœurs)"
+              label={tr("CPU (cœurs)")}
               type="number"
               value={draft.limits.cpus}
               disabled={busy || viewOnly}
@@ -704,7 +702,7 @@ function SandboxProfileForm({
               }
             />
             <TextField
-              label="Processus max"
+              label={tr("Processus max")}
               type="number"
               value={draft.limits.pids}
               disabled={busy || viewOnly}
@@ -718,7 +716,7 @@ function SandboxProfileForm({
               }
             />
             <TextField
-              label="Étapes max"
+              label={tr("Étapes max")}
               type="number"
               value={draft.limits.steps}
               disabled={busy || viewOnly}
@@ -736,11 +734,11 @@ function SandboxProfileForm({
       </DialogContent>
       <DialogActions>
         <Button variant="text" disabled={busy} onClick={onClose}>
-          {viewOnly ? "Fermer" : "Annuler"}
+          {viewOnly ? tr("Fermer") : tr("Annuler")}
         </Button>
         {viewOnly ? null : (
           <Button {...(!draftId && tourTarget('sandbox.save'))} disabled={!canSave} onClick={onSave}>
-            {busy ? "Enregistrement…" : "Enregistrer"}
+            {busy ? tr("Enregistrement…") : tr("Enregistrer")}
           </Button>
         )}
       </DialogActions>

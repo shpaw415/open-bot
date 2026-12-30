@@ -10,6 +10,7 @@ export type ChatPart = {
   id?: string
   messageID?: string
   type?: string
+  auto?: boolean
   text?: string
   synthetic?: boolean
   ignored?: boolean
@@ -33,6 +34,17 @@ export type ChatMessage = {
   info?: {
     id?: string
     role?: string
+    parentID?: string
+    providerID?: string
+    modelID?: string
+    finish?: string
+    tokens?: {
+      total?: number
+      input?: number
+      output?: number
+      reasoning?: number
+      cache?: { read?: number; write?: number }
+    }
     summary?: boolean | { diffs?: unknown[] }
     time?: { created?: number; completed?: number }
     error?: {

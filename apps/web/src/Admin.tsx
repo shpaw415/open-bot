@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -57,6 +58,7 @@ export function Admin({
   meId: string
   scalingPilot?: boolean
 }) {
+  const { tr } = useDashboardText()
   // The active admin section rides ?tab= like every other app screen:
   // Back/Forward and reload restore it; "people" stays the bare default.
   const paneNav = usePaneNav()
@@ -118,13 +120,13 @@ export function Admin({
           timer = setTimeout(() => void check(id, label), 2000)
           return
         }
-        if (result.state === "done") setNotice(`${label} completed.`)
-        else setError(`${label}: ${result.error || "outcome unknown"}`)
+        if (result.state === "done") setNotice(tr("{0} completed.", label))
+        else setError(`${label}: ${result.error || tr("outcome unknown")}`)
         setRefresh((n) => n + 1)
       } catch {
         if (active)
           setError(
-            `${label}: completion could not be verified. Check the instance before retrying.`,
+            tr("{0}: completion could not be verified. Check the instance before retrying.", label),
           )
       }
       if (active) setOperation(null)
@@ -153,7 +155,7 @@ export function Admin({
       setCopy("")
       reload()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "invite failed")
+      setError(caught instanceof Error ? caught.message : tr("invite failed"))
     } finally {
       setBusy(false)
     }
@@ -176,10 +178,10 @@ export function Admin({
         return
       }
       if (path.startsWith("/api/admin/invites/")) setInvite("")
-      setNotice("Changes saved.")
+      setNotice(tr("Changes saved."))
       reload()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "failed")
+      setError(caught instanceof Error ? caught.message : tr("failed"))
     } finally {
       setBusy(false)
     }
@@ -197,9 +199,9 @@ export function Admin({
         },
       )
       setNotice("")
-      setOperation({ id: opId, label: `Desktop reset for ${user.email}` })
+      setOperation({ id: opId, label: tr("Desktop reset for {0}", user.email) })
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "reset failed")
+      setError(caught instanceof Error ? caught.message : tr("reset failed"))
     } finally {
       setBusy(false)
     }
@@ -218,10 +220,10 @@ export function Admin({
         body: JSON.stringify(body),
       })
       setNotice("")
-      setOperation({ id: opId, label: "Factory reset" })
+      setOperation({ id: opId, label: tr("Factory reset") })
     } catch (caught) {
       setError(
-        caught instanceof Error ? caught.message : "factory reset failed",
+        caught instanceof Error ? caught.message : tr("factory reset failed"),
       )
       throw caught
     } finally {
@@ -244,20 +246,20 @@ export function Admin({
           {notice}
         </Alert>
       ) : null}
-      {operation && <output>{operation.label} in progress…</output>}
+      {operation && <output>{operation.label}{tr(" in progress…")}</output>}
       {dataTab && (accounts.error || codes.error || stats.error) && (
         <Alert
           severity="warning"
-          action={<Button onClick={reload}>Retry</Button>}
+          action={<Button onClick={reload}>{tr("Retry")}</Button>}
         >
           {[
-            accounts.error && "Accounts",
+            accounts.error && tr("Accounts"),
             codes.error && "Invitations",
-            stats.error && "Usage",
+            stats.error && tr("Usage"),
           ]
             .filter(Boolean)
             .join(", ")}{" "}
-          unavailable.
+          {tr("unavailable.")}
         </Alert>
       )}
       {invite && tab === "people" ? (
@@ -278,11 +280,11 @@ export function Admin({
                 }
               }}
             >
-              Copy
+              {tr("Copy")}
             </Button>
           }
         >
-          Invite code: <code>{invite}</code> <output>{copy}</output>
+          {tr("Invite code: ")}<code>{invite}</code> <output>{copy}</output>
         </Alert>
       ) : null}
     </>
@@ -300,7 +302,7 @@ export function Admin({
           <Button
             key={value}
             aria-pressed={days === value}
-            aria-label={`Last ${value} days`}
+            aria-label={tr("Last {0} days", value)}
             variant={days === value ? "contained" : "outlined"}
             onClick={() => setDays(value)}
           >
@@ -309,17 +311,17 @@ export function Admin({
         ))}
         <Box sx={{ flex: 1 }} />
         {stats.loading ? (
-          <output>Loading usage…</output>
+          <output>{tr("Loading usage…")}</output>
         ) : usage ? (
           <>
             <Chip size="small">
-              {formatTokenCount(usage.totals.totalTokens)} tokens
+              {formatTokenCount(usage.totals.totalTokens)}{tr(" tokens")}
             </Chip>
-            <Chip size="small">{usage.totals.calls} calls</Chip>
+            <Chip size="small">{usage.totals.calls}{tr(" calls")}</Chip>
           </>
         ) : null}
         <Button disabled={loading || stats.loading || busy} onClick={reload}>
-          Refresh
+          {tr("Refresh")}
         </Button>
       </Stack>
     ) : null
@@ -344,10 +346,10 @@ export function Admin({
           onCopyInvite={async (code) => {
             try {
               await navigator.clipboard.writeText(code)
-              setNotice("Invitation copied.")
+              setNotice(tr("Invitation copied."))
             } catch {
               setError(
-                "Clipboard unavailable. Select the invitation code and copy it manually.",
+                tr("Clipboard unavailable. Select the invitation code and copy it manually."),
               )
             }
           }}
@@ -384,13 +386,13 @@ export function Admin({
   )
 
   return (
-    <div className="ob-scroll ob-admin" lang="en">
+    <div className="ob-scroll ob-admin">
       <Stack spacing={1.5} className="ob-admin-inner">
         <div className="ob-admin-heading">
           <h1>Administration</h1>
           {accounts.data && (
             <span>
-              {users.length} accounts · {running} desktops running
+              {users.length}{tr(" accounts · ")}{running}{tr(" desktops running")}
             </span>
           )}
         </div>
@@ -406,7 +408,7 @@ export function Admin({
               onClick={() => selectTab(entry.value)}
             >
               {entry.icon}
-              {entry.label}
+              {tr.fr ? ({ people: "Utilisateurs", usage: "Utilisation", improvements: "Améliorations", team: "Équipe", updates: "Mises à jour", scaling: "Mise à l’échelle" })[entry.value] : entry.label}
             </button>
           ))}
         </nav>

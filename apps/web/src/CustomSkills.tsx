@@ -1,3 +1,5 @@
+import { sourceText } from "./translate"
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
@@ -73,7 +75,7 @@ type SkillReceipt = {
   danglingRefs?: string[]
 }
 
-export function skillStatus(receipt: SkillReceipt) {
+export function skillStatus(receipt: SkillReceipt, tr = sourceText) {
   if (
     receipt.pending ||
     receipt.state === "accepted" ||
@@ -81,11 +83,21 @@ export function skillStatus(receipt: SkillReceipt) {
   ) {
     const sync = receipt.sync
     const error = sync?.lastError || receipt.syncError
-    return `Accepted. OpenViking sync ${sync ? `${sync.status.replaceAll("_", " ")} (${sync.attempts} attempts)` : "pending"}.${error ? ` Last attempt: ${error}` : ""}`
+    const states: Record<string, string> = {
+      pending: "en attente", blocked: "bloquée", retrying: "nouvelle tentative",
+      awaiting_confirmation: "en attente de confirmation", in_progress: "en cours",
+    }
+    const state = sync?.status ?? "pending"
+    const label = tr.base === "fr" && Object.hasOwn(states, state)
+      ? states[state] : state.replaceAll("_", " ")
+    return tr("Accepted. OpenViking sync {0}.{1}",
+      sync ? tr("{0} ({1} attempts)", label, sync.attempts) : label,
+      error ? tr(" Last attempt: {0}", error) : "",
+    )
   }
   return receipt.state === "synced"
-    ? "Synced with OpenViking."
-    : "Sync status unavailable."
+    ? tr("Synced with OpenViking.")
+    : tr("Sync status unavailable.")
 }
 
 /**
@@ -161,10 +173,10 @@ function skillRowKey(
   return `${skill.scope ?? "personal"}:${skill.projectSlug ?? ""}:${skill.runtimeName ?? skill.name}`
 }
 
-const UNGROUPED_LABEL = "Ungrouped"
-const BUILTIN_LABEL = "Built-in"
 
 export function CustomSkills() {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [skills, setSkills] = useState<SkillSummary[]>([])
   const [sharedViking, setSharedViking] = useState(false)
   const [companyWrite, setCompanyWrite] = useState(false)
@@ -247,7 +259,7 @@ export function CustomSkills() {
       }>("/api/skills")
       if (request !== latest.current) return
       setPartial(
-        body.partial ? body.note || "Only pending skills are available." : "",
+        body.partial ? body.note || liveText.current.tr("Only pending skills are available.") : "",
       )
       setSkills(body.skills ?? [])
       const isShared = Boolean(body.sharedViking)
@@ -267,13 +279,13 @@ export function CustomSkills() {
     } catch (caught) {
       if (request !== latest.current) return
       setError(
-        caught instanceof Error ? caught.message : "failed to load skills",
+        caught instanceof Error ? caught.message : liveText.current.tr("failed to load skills"),
       )
     } finally {
       if (request === latest.current) setLoading(false)
     }
     await loadDirs()
-  }, [loadDirs])
+  }, [liveText, loadDirs])
 
   useEffect(() => {
     void load()
@@ -325,7 +337,7 @@ export function CustomSkills() {
       setPristine(next)
     } catch (caught) {
       setError(
-        caught instanceof Error ? caught.message : "failed to load skill",
+        caught instanceof Error ? caught.message : tr("failed to load skill"),
       )
     } finally {
       setBusy(false)
@@ -371,7 +383,7 @@ export function CustomSkills() {
       setReceipt(result)
       await load()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
+      setError(caught instanceof Error ? caught.message : tr("save failed"))
     } finally {
       setBusy(false)
     }
@@ -406,7 +418,7 @@ export function CustomSkills() {
       setSaved("Removed.")
       await load()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "remove failed")
+      setError(caught instanceof Error ? caught.message : tr("remove failed"))
     } finally {
       setBusy(false)
     }
@@ -424,18 +436,18 @@ export function CustomSkills() {
           method: "PUT",
           body: JSON.stringify({ label }),
         })
-        setSaved("Group renamed.")
+        setSaved(tr("Group renamed."))
       } else {
         await api("/api/catalog/dirs", {
           method: "POST",
           body: JSON.stringify({ kind: "skill", label }),
         })
-        setSaved("Group created. Move skills into it from their card.")
+        setSaved(tr("Group created. Move skills into it from their card."))
       }
       setGroupDraft(null)
       await loadDirs()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
+      setError(caught instanceof Error ? caught.message : tr("save failed"))
     } finally {
       setBusy(false)
     }
@@ -449,10 +461,10 @@ export function CustomSkills() {
         method: "DELETE",
       })
       setGroupConfirm("")
-      setSaved("Group removed. Its skills moved to the ungrouped list.")
+      setSaved(tr("Group removed. Its skills moved to the ungrouped list."))
       await loadDirs()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "remove failed")
+      setError(caught instanceof Error ? caught.message : tr("remove failed"))
     } finally {
       setBusy(false)
     }
@@ -469,7 +481,7 @@ export function CustomSkills() {
       })
       await loadDirs()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "reorder failed")
+      setError(caught instanceof Error ? caught.message : tr("reorder failed"))
     } finally {
       setBusy(false)
     }
@@ -486,7 +498,7 @@ export function CustomSkills() {
       setMoveSkill(null)
       await loadDirs()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "move failed")
+      setError(caught instanceof Error ? caught.message : tr("move failed"))
     } finally {
       setBusy(false)
     }
@@ -519,7 +531,7 @@ export function CustomSkills() {
             key,
             group: {
               id: null,
-              label: `Team pack · ${skill.teamPack.name}`,
+              label: tr("Team pack · {0}", skill.teamPack.name),
               count: 0,
               locked: true,
             },
@@ -535,7 +547,7 @@ export function CustomSkills() {
             key: "scope:company",
             group: {
               id: null,
-              label: "Company skills",
+              label: tr("Company skills"),
               count: 0,
               locked: true,
             },
@@ -552,7 +564,7 @@ export function CustomSkills() {
             key,
             group: {
               id: null,
-              label: `Project · ${skill.projectName || skill.projectSlug}`,
+              label: tr("Project · {0}", skill.projectName || skill.projectSlug),
               count: 0,
               locked: true,
             },
@@ -571,8 +583,8 @@ export function CustomSkills() {
             group: {
               id: null,
               label: skill.group
-                ? `From ${skill.plugin.name} · ${skill.group}`
-                : `From ${skill.plugin.name}`,
+                ? tr("From {0} · {1}", skill.plugin.name, skill.group)
+                : tr("From {0}", skill.plugin.name),
               count: 0,
               locked: true,
               badge: <PluginBadge plugin={skill.plugin} />,
@@ -592,7 +604,7 @@ export function CustomSkills() {
         if (!builtin)
           builtin = {
             key: "builtin",
-            group: { id: null, label: BUILTIN_LABEL, count: 0, locked: true },
+            group: { id: null, label: tr("Built-in"), count: 0, locked: true },
             skills: [],
           }
         return builtin
@@ -600,7 +612,7 @@ export function CustomSkills() {
       if (!ungrouped)
         ungrouped = {
           key: "ungrouped",
-          group: { id: null, label: UNGROUPED_LABEL, count: 0 },
+          group: { id: null, label: tr("Ungrouped"), count: 0 },
           skills: [],
         }
       return ungrouped
@@ -625,7 +637,7 @@ export function CustomSkills() {
       ...(builtin ? [builtin] : []),
       ...(ungrouped ? [ungrouped] : []),
     ]
-  }, [shownSkills, dirs, dirOf])
+  }, [tr, shownSkills, dirs, dirOf])
 
   const groupActions = (dir: CatalogDir, index: number) => (
     <Stack direction="row" spacing={0.25} alignItems="center">
@@ -633,7 +645,7 @@ export function CustomSkills() {
         size="small"
         variant="text"
         disabled={busy || index === 0}
-        aria-label={`Move ${dir.label} up`}
+        aria-label={tr("Move {0} up", dir.label)}
         onClick={() => {
           const ids = dirs.map((d) => d.id)
           ;[ids[index - 1], ids[index]] = [ids[index], ids[index - 1]]
@@ -646,7 +658,7 @@ export function CustomSkills() {
         size="small"
         variant="text"
         disabled={busy || index === dirs.length - 1}
-        aria-label={`Move ${dir.label} down`}
+        aria-label={tr("Move {0} down", dir.label)}
         onClick={() => {
           const ids = dirs.map((d) => d.id)
           ;[ids[index + 1], ids[index]] = [ids[index], ids[index + 1]]
@@ -661,7 +673,7 @@ export function CustomSkills() {
         disabled={busy}
         onClick={() => setGroupDraft({ id: dir.id, label: dir.label })}
       >
-        Rename
+        {tr("Rename")}
       </Button>
       <Button
         size="small"
@@ -676,7 +688,7 @@ export function CustomSkills() {
           setGroupConfirm(dir.id)
         }}
       >
-        {groupConfirm === dir.id ? "Confirm delete" : "Delete"}
+        {groupConfirm === dir.id ? tr("Confirm delete") : tr("Delete")}
       </Button>
     </Stack>
   )
@@ -711,11 +723,11 @@ export function CustomSkills() {
         badge={
           skill.pending ? (
             <Chip size="small" color="warning">
-              Pending sync
+              {tr("Pending sync")}
             </Chip>
           ) : skill.teamPack ? (
             <Tip
-              title={`Team pack skill (${skill.teamPack.name}) — managed by your team pack; read-only here`}
+              title={tr("Team pack skill ({0}) — managed by your team pack; read-only here", skill.teamPack.name)}
             >
               <Chip size="small" color="secondary">
                 {skill.teamPack.name}
@@ -725,20 +737,20 @@ export function CustomSkills() {
             <PluginBadge plugin={skill.plugin} />
           ) : skill.scope === "company" ? (
             <Chip size="small" color="secondary">
-              {skill.writable ? "Company" : "Company · read-only"}
+              {skill.writable ? tr("Company") : tr("Company · read-only")}
             </Chip>
           ) : skill.scope === "project" ? (
             <Chip size="small" color="secondary">
-              {`${skill.projectSlug ?? "Project"}${skill.writable ? "" : " · read-only"}`}
+              {`${skill.projectSlug ?? tr("Project")}${skill.writable ? "" : tr(" · read-only")}`}
             </Chip>
           ) : skill.seed ? (
-            <Tip title="Desktop seed skill — updated with open-bot; can be filed into a group but not edited here">
+            <Tip title={tr("Desktop seed skill — updated with open-bot; can be filed into a group but not edited here")}>
               <Chip
                 size="small"
                 variant="outlined"
                 sx={{ borderRadius: "8px" }}
               >
-                Built-in
+                {tr("Built-in")}
               </Chip>
             </Tip>
           ) : undefined
@@ -754,7 +766,7 @@ export function CustomSkills() {
                 disabled={busy}
                 onClick={() => void openEdit(skill)}
               >
-                Edit
+                {tr("Edit")}
               </Button>
             ) : null}
             {skill.plugin || skill.teamPack || isSharedScope ? null : (
@@ -764,7 +776,7 @@ export function CustomSkills() {
                 disabled={busy}
                 onClick={() => setMoveSkill(skill.name)}
               >
-                Move
+                {tr("Move")}
               </Button>
             )}
             {canDelete ? (
@@ -781,7 +793,7 @@ export function CustomSkills() {
                   setConfirmName(rowKey)
                 }}
               >
-                {confirmName === rowKey ? "Confirm delete" : "Delete"}
+                {confirmName === rowKey ? tr("Confirm delete") : tr("Delete")}
               </Button>
             ) : null}
           </>
@@ -793,8 +805,8 @@ export function CustomSkills() {
   return (
     <ConfigSection
       icon={<ExtensionIcon />}
-      title="Custom skills"
-      description="Skills give the agent reusable instructions. Describe when to use them, then write the steps. Built-in and plugin skills are read-only here."
+      title={tr("Custom skills")}
+      description={tr("Skills give the agent reusable instructions. Describe when to use them, then write the steps. Built-in and plugin skills are read-only here.")}
       status={
         !loading && skills.length > 0
           ? {
@@ -810,25 +822,25 @@ export function CustomSkills() {
         {saved ? <Alert severity="success">{saved}</Alert> : null}
         {receipt && (
           <Alert severity={receipt.state === "synced" ? "success" : "info"}>
-            {skillStatus(receipt)}
+            {skillStatus(receipt, tr)}
           </Alert>
         )}
         {partial && (
-          <Alert severity="warning">Partial results: {partial}</Alert>
+          <Alert severity="warning">{tr("Partial results: ")}{partial}</Alert>
         )}
         <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
           <Select
             {...tourTarget('skill.owner')}
             name="skill-owner"
-            label="Owner"
+            label={tr("Owner")}
             value={owner}
             onSelect={setOwner}
           >
-            <option value="all">All owners</option>
-            <option value="custom">Custom</option>
-            <option value="pack">Team pack</option>
-            <option value="builtin">Built-in</option>
-            <option value="plugin">Plugin</option>
+            <option value="all">{tr("All owners")}</option>
+            <option value="custom">{tr("Custom")}</option>
+            <option value="pack">{tr("Team pack")}</option>
+            <option value="builtin">{tr("Built-in")}</option>
+            <option value="plugin">{tr("Plugin")}</option>
           </Select>
           <Button
             disabled={busy || loading}
@@ -837,7 +849,7 @@ export function CustomSkills() {
               void load()
             }}
           >
-            Refresh skills
+            {tr("Refresh skills")}
           </Button>
         </Stack>
         {skills.length > 0 ? (
@@ -853,8 +865,8 @@ export function CustomSkills() {
               onKeyDown={(event) => {
                 if (event.key === "Escape") setSkillQuery("")
               }}
-              placeholder="Filter skills"
-              aria-label="Filter skills"
+              placeholder={tr("Filter skills")}
+              aria-label={tr("Filter skills")}
               type="search"
               autoComplete="off"
             />
@@ -862,7 +874,7 @@ export function CustomSkills() {
               <button
                 type="button"
                 className="ob-filter-clear"
-                aria-label="Clear skill filter"
+                aria-label={tr("Clear skill filter")}
                 onClick={() => setSkillQuery("")}
               >
                 <CloseIcon width={13} height={13} />
@@ -873,7 +885,7 @@ export function CustomSkills() {
         {loading && skills.length === 0 ? (
           <>
             <Alert severity="info">
-              Loading skills — this starts your desktop if it was asleep…
+              {tr("Loading skills — this starts your desktop if it was asleep…")}
             </Alert>
             <GhostCards />
           </>
@@ -881,14 +893,14 @@ export function CustomSkills() {
           0 ? (
           <EmptyState
             icon={<PsychologyIcon width={24} height={24} />}
-            title="No skills yet"
-            subtext="Add one below, or ask the agent to create one. Plugins can install their own."
+            title={tr("No skills yet")}
+            subtext={tr("Add one below, or ask the agent to create one. Plugins can install their own.")}
           />
         ) : searchingSkills && shownSkills.length === 0 ? (
           <EmptyState
             icon={<PsychologyIcon width={24} height={24} />}
-            title="No skills match these filters"
-            subtext="Try another term, or clear the filter to see every skill."
+            title={tr("No skills match these filters")}
+            subtext={tr("Try another term, or clear the filter to see every skill.")}
           />
         ) : (
           <Stack spacing={2}>
@@ -903,6 +915,7 @@ export function CustomSkills() {
               return (
                 <DirectorySection
                   key={section.key}
+                  sectionKey={section.key}
                   group={
                     section.group.id !== null && dirIndex >= 0
                       ? {
@@ -918,10 +931,10 @@ export function CustomSkills() {
                   onToggle={toggleCollapsed}
                   emptyText={
                     section.group.locked
-                      ? "No skills in this group yet."
+                      ? tr("No skills in this group yet.")
                       : section.group.id !== null
-                        ? "No skills here — use Move on a skill card."
-                        : "Everything not in a group lands here."
+                        ? tr("No skills here — use Move on a skill card.")
+                        : tr("Everything not in a group lands here.")
                   }
                 >
                   {section.skills.map(skillCard)}
@@ -941,8 +954,8 @@ export function CustomSkills() {
           >
             <DialogTitle id={titleId}>
               {draft.previousName
-                ? `Edit skill${draft.scope === "company" ? " (Company)" : draft.scope === "project" && draft.projectSlug ? ` (Project: ${draft.projectSlug})` : ""}`
-                : "New skill"}
+                ? tr("Edit skill{0}", draft.scope === "company" ? (tr.base === "fr" ? " (Entreprise)" : " (Company)") : draft.scope === "project" && draft.projectSlug ? ` (${tr.base === "fr" ? "Projet" : "Project"}: ${draft.projectSlug})` : "")
+                : tr("New skill")}
             </DialogTitle>
             <DialogContent>
               <Stack spacing={2} sx={{ mt: 1 }}>
@@ -953,13 +966,13 @@ export function CustomSkills() {
                       detail.sync?.status === "blocked" ? "warning" : "info"
                     }
                   >
-                    {skillStatus(detail)}
+                    {skillStatus(detail, tr)}
                   </Alert>
                 )}
                 {detail && (detail.warning || detail.danglingRefs?.length) ? (
                   <Alert severity="warning">
                     {detail.warning ||
-                      `Missing files: ${detail.danglingRefs?.join(", ")}`}
+                      tr("Missing files: {0}", detail.danglingRefs?.join(", "))}
                   </Alert>
                 ) : null}
                 {sharedViking &&
@@ -967,7 +980,7 @@ export function CustomSkills() {
                 (companyWrite || writableProjects.length > 0) ? (
                   <Select
                     name="skill-scope"
-                    label="Scope"
+                    label={tr("Scope")}
                     disabled={busy}
                     value={
                       draft.scope === "project"
@@ -998,12 +1011,12 @@ export function CustomSkills() {
                   >
                     {[
                       <option key="personal" value="personal">
-                        Personal (only you)
+                        {tr("Personal (only you)")}
                       </option>,
                       ...(companyWrite
                         ? [
                             <option key="company" value="company">
-                              Company (all employees)
+                              {tr("Company (all employees)")}
                             </option>,
                           ]
                         : []),
@@ -1012,7 +1025,7 @@ export function CustomSkills() {
                           key={project.id}
                           value={`project:${project.slug}`}
                         >
-                          {`Project: ${project.name} (${project.slug})`}
+                          {tr("Project: {0} ({1})", project.name, project.slug)}
                         </option>
                       )),
                     ]}
@@ -1020,7 +1033,7 @@ export function CustomSkills() {
                 ) : null}
                 <TextField
                   {...(!draft.previousName && tourTarget('skill.name'))}
-                  label="Name"
+                  label={tr("Name")}
                   disabled={busy}
                   value={draft.name}
                   placeholder="my-skill"
@@ -1029,15 +1042,14 @@ export function CustomSkills() {
                   }
                 />
                 <Typography variant="caption" color="textSecondary">
-                  Kebab-case, up to 64 letters, numbers, hyphens, or
-                  underscores.
+                  {tr("Kebab-case, up to 64 letters, numbers, hyphens, or underscores.")}
                 </Typography>
                 <TextField
                   {...(!draft.previousName && tourTarget('skill.description'))}
-                  label="Description"
+                  label={tr("Description")}
                   disabled={busy}
                   value={draft.description}
-                  placeholder="When the agent should load this skill"
+                  placeholder={tr("When the agent should load this skill")}
                   onChange={(event) =>
                     setDraft({
                       ...draft,
@@ -1052,19 +1064,18 @@ export function CustomSkills() {
                   value={draft.body}
                   multiline
                   rows={12}
-                  placeholder="# My skill"
+                  placeholder={tr.base === "fr" ? "# Ma compétence" : "# My skill"}
                   onChange={(event) =>
                     setDraft({ ...draft, body: event.currentTarget.value })
                   }
                 />
                 <Typography variant="caption">
-                  Include all steps in one Markdown file. Companion files are
-                  not uploaded.
+                  {tr("Include all steps in one Markdown file. Companion files are not uploaded.")}
                 </Typography>
                 <details
                   style={{ overflowWrap: "anywhere", overflowX: "auto" }}
                 >
-                  <summary>Preview instructions</summary>
+                  <summary>{tr("Preview instructions")}</summary>
                   <Markdown
                     skipHtml
                     disallowedElements={["img", "a"]}
@@ -1077,7 +1088,7 @@ export function CustomSkills() {
             </DialogContent>
             <DialogActions>
               <Button variant="text" disabled={busy} onClick={requestClose}>
-                Cancel
+                {tr("Cancel")}
               </Button>
               <Button
                 {...(!draft.previousName && tourTarget('skill.save'))}
@@ -1090,7 +1101,7 @@ export function CustomSkills() {
                 }
                 onClick={() => void save()}
               >
-                Save skill
+                {tr("Save skill")}
               </Button>
             </DialogActions>
           </AccessibleDialog>
@@ -1102,16 +1113,16 @@ export function CustomSkills() {
             onClose={closeGroup}
           >
             <DialogTitle id={groupTitleId}>
-              {groupDraft.id ? "Rename group" : "New group"}
+              {groupDraft.id ? tr("Rename group") : tr("New group")}
             </DialogTitle>
             <DialogContent>
               <Stack spacing={2} sx={{ mt: 1 }}>
                 {error ? <Alert severity="error">{error}</Alert> : null}
                 <TextField
                   {...(!groupDraft.id && tourTarget('skill.group.name'))}
-                  label="Label"
+                  label={tr("Label")}
                   value={groupDraft.label}
-                  placeholder="Research, Writing…"
+                  placeholder={tr("Research, Writing…")}
                   autoFocus
                   onChange={(event) =>
                     setGroupDraft({
@@ -1127,14 +1138,13 @@ export function CustomSkills() {
                   }}
                 />
                 <Typography variant="caption" color="textSecondary">
-                  Organization only — groups never change which skills a persona
-                  can allow.
+                  {tr("Organization only — groups never change which skills a persona can allow.")}
                 </Typography>
               </Stack>
             </DialogContent>
             <DialogActions>
               <Button variant="text" disabled={busy} onClick={closeGroup}>
-                Cancel
+                {tr("Cancel")}
               </Button>
               <Button
                 {...(!groupDraft.id && tourTarget('skill.group.save'))}
@@ -1142,7 +1152,7 @@ export function CustomSkills() {
                 disabled={busy || !groupDraft.label.trim()}
                 onClick={() => void saveGroup()}
               >
-                {groupDraft.id ? "Save" : "Create group"}
+                {groupDraft.id ? tr("Save") : tr("Create group")}
               </Button>
             </DialogActions>
           </AccessibleDialog>
@@ -1153,12 +1163,12 @@ export function CustomSkills() {
             aria-labelledby={moveTitleId}
             onClose={() => setMoveSkill(null)}
           >
-            <DialogTitle id={moveTitleId}>Move « {moveSkill} »</DialogTitle>
+            <DialogTitle id={moveTitleId}>{tr("Move « ")}{moveSkill} »</DialogTitle>
             <DialogContent>
               <Stack spacing={2} sx={{ mt: 1 }}>
                 <Select
                   name="move-skill-dir"
-                  label="Group"
+                  label={tr("Group")}
                   value={dirOf.get(moveSkill) ?? ""}
                   onSelect={(value: string) => {
                     void assign(moveSkill, value || null)
@@ -1166,7 +1176,7 @@ export function CustomSkills() {
                 >
                   {[
                     <option key="none" value="">
-                      {UNGROUPED_LABEL}
+                      {tr("Ungrouped")}
                     </option>,
                     ...dirs.map((dir) => (
                       <option key={dir.id} value={dir.id}>
@@ -1176,13 +1186,13 @@ export function CustomSkills() {
                   ]}
                 </Select>
                 <Typography variant="caption" color="textSecondary">
-                  Picking a group moves the skill immediately.
+                  {tr("Picking a group moves the skill immediately.")}
                 </Typography>
               </Stack>
             </DialogContent>
             <DialogActions>
               <Button variant="text" onClick={() => setMoveSkill(null)}>
-                Close
+                {tr("Close")}
               </Button>
             </DialogActions>
           </AccessibleDialog>
@@ -1194,7 +1204,7 @@ export function CustomSkills() {
             data-ob-tour="skill.new"
             onClick={openNew}
           >
-            Add skill
+            {tr("Add skill")}
           </Button>
           <Button
             {...tourTarget('skill.group')}
@@ -1202,7 +1212,7 @@ export function CustomSkills() {
             disabled={busy || loading}
             onClick={() => setGroupDraft({ id: null, label: "" })}
           >
-            New group
+            {tr("New group")}
           </Button>
         </Stack>
       </Stack>

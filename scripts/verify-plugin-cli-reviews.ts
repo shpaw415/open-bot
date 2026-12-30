@@ -191,8 +191,11 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
   let retryDirective = true
   let requestChanges = false
   let invalidCheckpoint = true
+  let retryUiPage = true
   const blocker =
     "high: layout: src0.ts, missing label, inaccessible, add a label"
+  const pageBlocker = "high: navigation: missing keyboard handler, add one"
+  const laterBlocker = "high: focus: extra.ts, focus lost, restore focus"
   const calls: { claude: boolean; body: string; tools: unknown }[] = []
   const models = Bun.serve({
     hostname: "127.0.0.1",
@@ -220,6 +223,15 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
       if (body.includes("This is an intermediate page")) {
         if (invalidCheckpoint && security)
           return fixtureResponse(claude, '{"verdict":"approve"}')
+        // #643: after a confirmed blocker, the reviewer follows the pinned
+        // final-report format on an intermediate page. Repair just that page.
+        if (requestChanges && ui && retryUiPage && body.includes(blocker)) {
+          retryUiPage = false
+          return fixtureResponse(
+            claude,
+            `Score: 6/10\nRequired: ${pageBlocker}\nChecked: navigation`,
+          )
+        }
         const checked = sources.flatMap((_, i) =>
           body.includes(`section-${i}-marker`)
             ? [`checked-section-${i}-ok`]
@@ -255,14 +267,13 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
           JSON.stringify({ reads: [{ filePath: `${path}/extra.ts` }] }),
         )
       const reject = requestChanges && ui && body.includes(blocker)
-      const reply = {
-        verdict: reject ? "changes-requested" : "approve",
-        checked: [...sources, "extra.ts"],
-        recommendations: [],
-        blockers: reject ? [blocker] : [],
-        unverified: [],
-      }
-      return fixtureResponse(claude, JSON.stringify(reply))
+      // The reviewer explicitly requires a fix but only reports the new defect.
+      const reply = [
+        reject ? "Score: 6/10" : "Score: 10/10",
+        ...(reject ? [`Required: ${laterBlocker}`] : []),
+        ...[...sources, "extra.ts"].map((file) => `Checked: ${file}`),
+      ]
+      return fixtureResponse(claude, reply.join("\n"))
     },
   })
   const codexHome = `${home}/.codex`
@@ -461,6 +472,9 @@ requires_openai_auth = true
       const finished = await pluginCouncil(db, user, { action: "finish", path })
       assert.ok(finished.approvedAt)
       assert.equal(finished.diagnostics.length, 4)
+      assert.ok(
+        finished.diagnostics.every((d: { score: number }) => d.score === 10),
+      )
       await verifyStops(finished.members, finished.diagnostics)
       assert.ok(calls.every((c) => c.claude === (providerId === "claude-code")))
       for (const c of calls) {
@@ -498,7 +512,8 @@ requires_openai_auth = true
         await verifyStops(mixed.members, shown.reports)
         const ui = shown.reports.find((r) => r.role === "UI/UX")
         assert.equal(ui.status, "changes_requested")
-        assert.deepEqual(ui.blockers, [blocker])
+        assert.equal(retryUiPage, false)
+        assert.deepEqual(ui.blockers, [laterBlocker, blocker, pageBlocker])
         db.deleteCouncil(mixed.councilId, user.id)
         const history = await pluginCouncil(db, user, {
           action: "history",
@@ -508,7 +523,7 @@ requires_openai_auth = true
           history.rounds
             .at(-1)
             .reports.find((r) => r.messageId === ui.messageId).blockers,
-          [blocker],
+          [laterBlocker, blocker, pageBlocker],
         )
         await assert.rejects(
           pluginCouncil(db, user, { action: "check", path }),

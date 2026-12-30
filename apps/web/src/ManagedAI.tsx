@@ -14,20 +14,21 @@ type Status = {
   meshy?: string[]
   credits?: number
   plan?: string
+  autoAvailable?: boolean
   chat?: { id: string }[]
   unavailable?: boolean
   provider?: Provider
   providers?: { id: Exclude<Provider, "all">; plus: boolean; available: boolean; models: string[] }[]
 }
 
-type Provider = "all" | "workers-ai" | "openai" | "openrouter"
+type Provider = "all" | "workers-ai" | "openai" | "openrouter" | "google" | "anthropic" | `custom-${string}`
 
 function ProviderPicker({ fr, state, busy, choose }: { fr: boolean; state: Status; busy: boolean; choose: (provider: Provider) => void }) {
   const providers = state.providers ?? []
-  const names: Record<Provider, string> = {
+  const names: Partial<Record<Provider, string>> = {
     all: fr ? "Tous les fournisseurs" : "All providers",
     "workers-ai": "Cloudflare Workers AI",
-    openai: "OpenAI",
+    openai: "OpenAI", google: "Google", anthropic: "Anthropic",
     openrouter: "OpenRouter",
   }
   const current = providers.find(p => p.id === state.provider)
@@ -40,11 +41,11 @@ function ProviderPicker({ fr, state, busy, choose }: { fr: boolean; state: Statu
       return <label key={id} style={{ display: "flex", gap: 8, alignItems: "center", opacity: locked ? 0.6 : 1 }}>
         <input type="radio" name="managed-provider" value={id} checked={state.provider === id} disabled={locked}
           onChange={() => choose(id)} />
-        <span>{names[id]} · {count} {fr ? (count === 1 ? "modèle" : "modèles") : (count === 1 ? "model" : "models")}
-          {info?.plus && !info.available ? ` · ${fr ? "Plus requis" : "Plus required"}` : ""}</span>
+        <span>{names[id] ?? id} · {count} {fr ? (count === 1 ? "modèle" : "modèles") : (count === 1 ? "model" : "models")}
+          {info?.plus && state.plan !== "plus" && !info.available ? ` · ${fr ? "Plus requis" : "Plus required"}` : ""}</span>
       </label>
     })}
-    <small>{current && !current.available ? (fr ? "Ce fournisseur nécessite un forfait Plus. Choisissez-en un autre ou passez au forfait Plus." : "This provider needs a Plus plan. Pick another one or upgrade to Plus.") :
+    <small>{state.provider !== "all" && !current?.available ? (fr ? "Fournisseur indisponible. Choisissez-en un autre." : "Provider unavailable. Pick another one.") :
       (fr ? "Limite les modèles proposés dans le clavardage. Auto utilise toujours les modèles standards Workers AI." : "Limits the models offered in chat. Auto always uses standard Workers AI models.")}</small>
   </fieldset>
 }
@@ -207,20 +208,20 @@ export function ManagedAI({ fr, onChanged, onAuto }: { fr: boolean; onChanged?: 
     </>}
     {state && onAuto && state.editable && !state.connected ? <GuidedPair suite={suite} fr={fr} team={state.team} complete={status => {
       setState(status)
-      if (status.chat?.length && Number(status.credits) > 0) onAuto()
+      if (status.autoAvailable && Number(status.credits) > 0) onAuto()
     }} /> : state && <>
       {onAuto && !state.unavailable && <CueLine cue={
         !state.editable ? "shared" : pair ? failed ? "pair-retry" : "pair" :
-        !state.connected ? "managed" : !state.chat?.length ? "no-models" :
+        !state.connected ? "managed" : !state.autoAvailable ? "no-models" :
         Number(state.credits) > 0 ? "auto" : "no-credits"
       } />}
       <span>{state.team ? (fr ? "Équipe" : "Team") : (fr ? "Personnel" : "Personal")} · {state.connected ? (fr ? "Connecté" : "Connected") : (fr ? "Facultatif" : "Optional")} {state.plan && ` · ${state.plan} · ${state.credits} ${fr ? "crédits" : "credits"}`}</span>
       {state.editable ? <>
         {!pair && <a href={state.origin} target="_blank" rel="noreferrer">{fr ? "Forfaits et utilisation" : "Plans and usage"}</a>}
         {state.connected ? <>
-          {onAuto && !state.unavailable && (state.chat?.length && Number(state.credits)>0 ?
+          {onAuto && !state.unavailable && (state.autoAvailable && Number(state.credits)>0 ?
             <Button variant="contained" disabled={busy} onClick={onAuto}>{fr ? "Utiliser Open-bot AI · Auto" : "Use Open-bot AI · Auto"}</Button> :
-            <span role="status">{!state.chat?.length ? (fr ? "Aucun modèle disponible pour ce compte." : "No chat models available for this account.") : (fr ? "Solde insuffisant. Ajoute des crédits, puis actualise." : "Add credits, then refresh your balance.")}</span>)}
+            <span role="status">{!state.autoAvailable ? (fr ? "Auto est indisponible. Choisissez un autre modèle." : "Auto is unavailable. Choose another model.") : (fr ? "Solde insuffisant. Ajoute des crédits, puis actualise." : "Add credits, then refresh your balance.")}</span>)}
           <div><Button disabled={busy} onClick={() => update("PUT","refresh")}>{fr ? "Actualiser" : "Refresh"}</Button>
           <Button disabled={busy} onClick={() => update("DELETE")}>{fr ? "Déconnecter" : "Disconnect"}</Button></div>
           {!state.unavailable && !!state.providers?.length && state.provider && <ProviderPicker fr={fr} state={state} busy={busy}

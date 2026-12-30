@@ -386,11 +386,11 @@ export type AppTarget = {
 }
 
 export type AppOpenOptions = AppTarget & {
-  /** Open beside the current view in a split pane ("split", default), replace the current pane ("current"), or open in the host dashboard modal ("modal", API 1.8.0+). */
+  /** Open beside the current view in a split pane ("split", default), replace the current pane ("current"), or open in the host dashboard modal ("modal", API 1.9.0+). */
   target?: "split" | "current" | "modal"
   /** Optional split pane width share (0.25–0.75) when target is "split". */
   width?: number
-  /** Optional modal size preset when target is "modal" (API 1.8.0+). Fullscreen is user-toggle only. */
+  /** Optional modal size preset when target is "modal" (API 1.9.0+). Fullscreen is user-toggle only. */
   modalSize?: "compact" | "medium" | "large"
   /** Optional file extension, path, URL, MIME type, or format token to open via a host "Open with…" chooser when no specific app/pluginId is given. */
   extension?: string
@@ -503,9 +503,9 @@ export type OpenBotContext = {
   params?: Readonly<AppLaunchParams> | null
   /** True when this app is rendered embedded inside another plugin's iframe. */
   embedded?: boolean
-  /** Host surface hosting this frame (API 1.8.0+). Omitted for default full-tab frames. */
+  /** Host surface hosting this frame (API 1.9.0+). Omitted for default full-tab frames. */
   surface?: "modal" | "embed" | "floating"
-  /** Host embed slot when `surface === "embed"` (API 1.8.0+). */
+  /** Host embed slot when `surface === "embed"` (API 1.9.0+). */
   embedSlot?: "home" | "chat" | "chat-inline" | "dock" | "modal-embed"
 }
 

@@ -24,6 +24,14 @@ case "$cmd" in
     ;;
 esac
 
+# A named user-data directory never participates, even if a restored home
+# accidentally put a copy or an alias inside the legacy profile tree.
+legacy_profile() {
+  local dir=$1
+  [ ! -e "$dir/.pair" ] && [ ! -L "$dir" ] && [ ! -L "$dir/Default" ] &&
+    [ ! -L "$dir/Default/Network" ]
+}
+
 stamp() {
   local dir=$1
   local best=0
@@ -120,7 +128,7 @@ pull() {
   consider() {
     local dir=$1
     local modified
-    if [ ! -d "$dir" ] || empty "$dir"; then
+    if [ ! -d "$dir" ] || ! legacy_profile "$dir" || empty "$dir"; then
       return 0
     fi
     modified=$(stamp "$dir")
@@ -182,6 +190,10 @@ push() {
 mkdir -p "$root/.config"
 exec 7<"$root/.config"
 flock -x -w 45 7 || { echo "profile sync lock unavailable" >&2; exit 1; }
+if [ -L "$threads" ] || ! legacy_profile "$canonical" || ! legacy_profile "$threads/$session"; then
+  echo "profile sync refused a non-legacy directory" >&2
+  exit 1
+fi
 case "$cmd" in
   pull) pull ;;
   push) push ;;

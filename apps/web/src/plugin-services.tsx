@@ -143,7 +143,7 @@ export function PluginServices({
       )
       setItems(result.imports.filter((i) => i.consumer === plugin.pluginId))
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Service unavailable")
+      setError(e instanceof Error ? e.message : fr ? "Service indisponible" : "Service unavailable")
     } finally {
       setBusy(false)
     }

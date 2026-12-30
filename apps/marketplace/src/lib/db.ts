@@ -1,6 +1,7 @@
 import {
   declaresWorker,
   isDevVersion,
+  matchesPluginRange,
   type PluginManifest,
 } from "@open-bot/plugin-kit"
 import {
@@ -292,6 +293,60 @@ export async function getPluginDetail(
 const desktopListing = `EXISTS (SELECT 1 FROM plugin_versions pv
   WHERE pv.plugin_id=plugins.id AND pv.version=plugins.latest_version
   AND ${desktopManifest})`
+
+// Match the installer: use the review of the exact provider version, not
+// the listing's latest review. Old malformed or Worker pins are ineligible.
+const passedDependency = `plugins.status = 'approved' AND ${desktopListing}
+  AND pv.security_status = 'pass'
+  AND CASE WHEN ${desktopManifest} THEN
+    json_extract(pv.manifest, '$.id') = pv.plugin_id
+    AND json_extract(pv.manifest, '$.version') = pv.version
+    AND json_type(pv.manifest, '$.services.exports') IS NULL
+  ELSE 0 END`
+
+export async function publicationDependencies(
+  db: D1Database,
+  manifest: PluginManifest,
+) {
+  const requested = [
+    ...Object.entries(manifest.dependencies ?? {}),
+    ...Object.entries(manifest.optionalDependencies ?? {}),
+  ]
+  if (!requested.length) return { pins: null }
+  // One query for both maps, including older versions satisfying a range.
+  const { results } = await db
+    .prepare(
+      `SELECT pv.plugin_id, pv.version FROM plugin_versions pv
+       JOIN plugins ON plugins.id = pv.plugin_id
+      WHERE pv.plugin_id IN (SELECT value FROM json_each(?1))
+        AND ${passedDependency}`,
+    )
+    .bind(JSON.stringify(requested.map(([id]) => id)))
+    .all<{ plugin_id: string; version: string }>()
+  const pins: Record<string, string> = {}
+  const ranges = new Map(requested)
+  for (const row of results) {
+    const range = ranges.get(row.plugin_id)
+    if (range && matchesPluginRange(row.version, range)) {
+      pins[row.plugin_id] = row.version
+      ranges.delete(row.plugin_id)
+    }
+  }
+  for (const [id, range] of ranges)
+    return {
+      error: `No approved marketplace release of ${id} matches ${range}. Publish a compatible stable version that passes review first, or correct the dependency in open-bot.plugin.json.`,
+    }
+  return { pins: JSON.stringify(pins) }
+}
+
+// Check the chosen pins in the verdict write itself. A concurrent withdrawal
+// between selection and settlement must never produce a passed consumer.
+export const publicationPinsAvailable = `NOT EXISTS (
+  SELECT 1 FROM json_each(?12) pin WHERE NOT EXISTS (
+    SELECT 1 FROM plugin_versions pv JOIN plugins ON plugins.id = pv.plugin_id
+     WHERE pv.plugin_id = pin.key AND pv.version = pin.value AND ${passedDependency}
+  )
+)`
 
 export async function listAdminPlugins(
   db: D1Database,

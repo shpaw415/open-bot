@@ -1,3 +1,4 @@
+import { useDashboardText } from "../dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import { LinearProgress } from "@shpaw415/mui-lite/Progress"
@@ -5,13 +6,6 @@ import { useEffect, useId, useState } from "react"
 import { api } from "../api"
 
 const path = "/api/admin/updates"
-const phases = [
-  "Downloading and verifying the release",
-  "Building the control plane",
-  "Building desktop images",
-  "Restarting the control plane",
-  "Refreshing desktops",
-]
 type Status = {
   current: string
   starting: boolean
@@ -29,6 +23,14 @@ type Status = {
 }
 
 export function Updates() {
+  const { tr } = useDashboardText()
+  const phases = [
+    tr("Downloading and verifying the release"),
+    tr("Building the control plane"),
+    tr("Building desktop images"),
+    tr("Restarting the control plane"),
+    tr("Refreshing desktops"),
+  ]
   const warningId = useId()
   const [retry, setRetry] = useState(0)
   const [unknown, setUnknown] = useState(false)
@@ -65,7 +67,7 @@ export function Updates() {
           setNotice(
             next.job?.state === "running" || next.current === data?.latest
               ? ""
-              : "No active installation found. Check Docker and the host Compose configuration before retrying.",
+              : tr("No active installation found. Check Docker and the host Compose configuration before retrying."),
           )
         } else if (next.job?.state === "running") setNotice("")
         setData(next)
@@ -75,8 +77,8 @@ export function Updates() {
         if (!live) return
         setError(
           running
-            ? "Reconnecting to the control plane…"
-            : "Unable to read update status. Retrying automatically.",
+            ? tr("Reconnecting to the control plane…")
+            : tr("Unable to read update status. Retrying automatically."),
         )
         delay = 4000
       }
@@ -114,7 +116,7 @@ export function Updates() {
     } catch (e) {
       if (install) setUnknown(true)
       else
-        setNotice(e instanceof Error ? e.message : "Check update status again.")
+        setNotice(e instanceof Error ? e.message : tr("Check update status again."))
     } finally {
       setConfirm(false)
       setBusy(false)
@@ -127,41 +129,41 @@ export function Updates() {
     data.verifiedAsset &&
     !error
   return (
-    <section className="ob-release" aria-label="Open-bot updates">
+    <section className="ob-release" aria-label={tr("Open-bot updates")}>
       <div aria-live="polite">
         <small>
-          Open-bot · Stable channel{data && ` · Installed v${data.current}`}
+          {tr("Open-bot · Stable channel")}{data && tr(" · Installed v{0}", data.current)}
         </small>
         <h2>
           {data?.starting
-            ? "Starting installation…"
+            ? tr("Starting installation…")
             : running
-              ? `Installing v${job.target}`
+              ? tr("Installing v{0}", job.target)
               : busy
                 ? confirm
-                  ? "Starting update…"
-                  : "Checking GitHub…"
+                  ? tr("Starting update…")
+                  : tr("Checking GitHub…")
                 : error
-                  ? "Status unavailable"
+                  ? tr("Status unavailable")
                   : !data
-                    ? "Checking for updates…"
+                    ? tr("Checking for updates…")
                     : data.offline
-                      ? "Couldn’t reach GitHub"
+                      ? tr("Couldn’t reach GitHub")
                       : !data.latest
-                        ? "No stable release published yet"
+                        ? tr("No stable release published yet")
                         : data.available
-                          ? `Open-bot v${data.latest} is available`
-                          : "Open-bot is up to date"}
+                          ? tr("Open-bot v{0} is available", data.latest)
+                          : tr("Open-bot is up to date")}
         </h2>
       </div>
       {running && (
         <strong aria-live="polite">
-          Step {job.step} of 5 · {phases[job.step - 1]}
+          {tr("Step ")}{job.step}{tr(" of 5 · ")}{phases[job.step - 1]}
         </strong>
       )}
       {(running || data?.starting || busy || unknown || (!data && !error)) && (
         <LinearProgress
-          aria-label={running ? phases[job.step - 1] : "Checking update status"}
+          aria-label={running ? phases[job.step - 1] : tr("Checking update status")}
           variant="indeterminate"
         />
       )}
@@ -180,37 +182,35 @@ export function Updates() {
       )}
       {running && (
         <p>
-          The dashboard reconnects automatically after restart. You can leave
-          this page and return to follow progress.
+          {tr("The dashboard reconnects automatically after restart. You can leave this page and return to follow progress.")}
         </p>
       )}
       {error && <output>{error}</output>}
       {unknown && (
         <Alert severity="warning">
-          Installation outcome unknown — checking status…
+          {tr("Installation outcome unknown — checking status…")}
         </Alert>
       )}
       {(error || unknown) && (
         <Button variant="outlined" onClick={() => setRetry((n) => n + 1)}>
-          Check status
+          {tr("Check status")}
         </Button>
       )}
       {notice && !running && <Alert severity="error">{notice}</Alert>}
       {job?.state === "failed" && (
         <Alert severity="error">
-          Update to v{job.target} stopped at step {job.step}:{" "}
-          {phases[job.step - 1]}. Check host disk space, Docker and network
-          access before retrying.
+          {tr("Update to v")}{job.target}{tr(" stopped at step ")}{job.step}:{" "}
+          {phases[job.step - 1]}{tr(". Check host disk space, Docker and network access before retrying.")}
         </Alert>
       )}
       {job?.state === "warning" && (
         <Alert severity="warning">
-          v{job.target} installed. Restart affected desktops from the dashboard.
+          v{job.target}{tr(" installed. Restart affected desktops from the dashboard.")}
         </Alert>
       )}
       {job?.state === "done" && job.target === data?.current && (
         <Alert severity="success">
-          Update complete. <a href={window.location.href}>Reload dashboard</a>
+          {tr("Update complete. ")}<a href={window.location.href}>{tr("Reload dashboard")}</a>
         </Alert>
       )}
       {data && !data.starting && !running && !unknown && !error && (
@@ -218,8 +218,7 @@ export function Updates() {
           {confirm ? (
             <Alert severity="warning">
               <span id={warningId} role="alert">
-                Save work first. Installing v{data.latest} briefly disconnects
-                everyone and refreshes idle desktops. Busy desktops are skipped.
+                {tr("Save work first. Installing v{0} briefly disconnects everyone and refreshes idle desktops. Busy desktops are skipped.", data.latest)}
               </span>
             </Alert>
           ) : (
@@ -227,10 +226,10 @@ export function Updates() {
             !data.offline && (
               <p>
                 {!data.supported
-                  ? "Install from the host using Docker Compose."
+                  ? tr("Install from the host using Docker Compose.")
                   : !data.verifiedAsset
-                    ? "Release archive or checksum missing. Check again later."
-                    : "Review the changes before updating this instance."}
+                    ? tr("Release archive or checksum missing. Check again later.")
+                    : tr("Review the changes before updating this instance.")}
               </p>
             )
           )}
@@ -241,7 +240,7 @@ export function Updates() {
                 target="_blank"
                 rel="noreferrer"
               >
-                Release notes for v{data.latest} ↗
+                {tr("Release notes for v")}{data.latest} ↗
               </a>
               {ready && (
                 <div className="ob-release-row">
@@ -251,7 +250,7 @@ export function Updates() {
                       disabled={busy}
                       onClick={() => setConfirm(false)}
                     >
-                      Cancel
+                      {tr("Cancel")}
                     </Button>
                   )}
                   <Button
@@ -262,8 +261,8 @@ export function Updates() {
                     onClick={() => (confirm ? act(true) : setConfirm(true))}
                   >
                     {confirm
-                      ? "Install and restart"
-                      : `Update to v${data.latest}`}
+                      ? tr("Install and restart")
+                      : tr("Update to v{0}", data.latest)}
                   </Button>
                 </div>
               )}
@@ -272,15 +271,15 @@ export function Updates() {
           {!confirm && (
             <footer className="ob-release-row">
               <small>
-                {data.offline ? "Last attempt" : "Last checked"} ·{" "}
-                {new Date(data.checked).toLocaleString()}
+                {data.offline ? tr("Last attempt") : tr("Last checked")} ·{" "}
+                {new Date(data.checked).toLocaleString(tr.locale)}
               </small>
               <Button
                 variant="outlined"
                 disabled={busy}
                 onClick={() => act(false)}
               >
-                Check for updates
+                {tr("Check for updates")}
               </Button>
             </footer>
           )}

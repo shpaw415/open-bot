@@ -23,6 +23,8 @@ if (process.argv[2] !== "--inside") {
       `${root}/images/opencode/seed/plugins/tool-guards.ts:/tmp/tool-guards.ts:ro`,
       "-v",
       `${import.meta.path}:/tmp/transfer.ts:ro`,
+      "-v",
+      `${root}/scripts/chat-context-trace.json:/tmp/chat-context-trace.json:ro`,
       "--entrypoint",
       "bun",
       "open-bot-opencode:local",
@@ -56,12 +58,59 @@ Object.assign(process.env, {
 })
 let nativeReply = "native-reply"
 let nativePrompt = ""
+let scenario = ""
+const calls: string[] = []
 const native = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   async fetch(req) {
     nativePrompt = JSON.stringify((await req.json()).messages)
-    const chunks = [{ role: "assistant", content: nativeReply }, {}].map(
+    const step = scenario ? calls.push(nativePrompt) : 0
+    if (step === 1 && scenario === "overflow")
+      return Response.json(
+        {
+          error: {
+            message: "maximum context length exceeded",
+            code: "context_length_exceeded",
+          },
+        },
+        { status: 400 },
+      )
+    const tool = step === 1 && scenario !== "idle"
+    if (step === 2 && scenario === "failure")
+      return Response.json(
+        { error: { message: "summary refused" } },
+        { status: 400 },
+      )
+    // The native summarizer can absorb the most recent user request.
+    // Echo only markers it actually received, so a dropped task fails the test.
+    const text = !scenario
+      ? nativeReply
+      : step === 2
+        ? "summary-of-" +
+          ["original-task", "next-task", "recent test note"]
+            .filter((tag) => nativePrompt.includes(tag))
+            .join(" ")
+        : "fixture-reply"
+    const delta = tool
+      ? {
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: "call_1",
+              type: "function",
+              function: {
+                name: "read",
+                arguments: JSON.stringify({
+                  filePath: workspace + "/note.txt",
+                }),
+              },
+            },
+          ],
+        }
+      : { role: "assistant", content: text }
+    const chunks = [delta, {}].map(
       (delta, i) =>
         "data: " +
         JSON.stringify({
@@ -69,7 +118,21 @@ const native = Bun.serve({
           model: "mock",
           object: "chat.completion.chunk",
           created: 12345,
-          choices: [{ index: 0, delta, finish_reason: i ? "stop" : null }],
+          ...(step &&
+            i && {
+              usage: {
+                prompt_tokens: step === 1 ? 9900 : 1400,
+                completion_tokens: 100,
+                total_tokens: step === 1 ? 10000 : 1500,
+              },
+            }),
+          choices: [
+            {
+              index: 0,
+              delta,
+              finish_reason: i ? (tool ? "tool_calls" : "stop") : null,
+            },
+          ],
         }) +
         "\n\n",
     )
@@ -86,7 +149,10 @@ config.provider.native = {
   name: "Native",
   npm: "@ai-sdk/openai-compatible",
   options: { apiKey: "fixture", baseURL: `${native.url.origin}/v1` },
-  models: { mock: { name: "Mock", limit: { context: 125000, output: 10000 } } },
+  models: {
+    tiny: { name: "Tiny", limit: { context: 12000, output: 2000 } },
+    mock: { name: "Mock", limit: { context: 125000, output: 10000 } },
+  },
 }
 writeFileSync(`${configDir}/opencode.json`, JSON.stringify(config))
 let server = createBridge({ workspace, logPath: "/tmp/bridge.log" })
@@ -217,6 +283,94 @@ try {
   assert.doesNotMatch(nativePrompt, /\[ob-step\]|\[tool\]|ls -la/)
   const compacted = await recover("after compaction")
   assert.match(compacted, /summary-of-previous-work/)
+  writeFileSync(workspace + "/note.txt", "recent test note")
+  const settings = await call("config")
+  assert.notEqual(settings.compaction?.auto, false)
+  const catalog = await call("provider")
+  const tiny = catalog.all.find((p: { id: string }) => p.id === "native").models
+    .tiny
+  assert.equal(tiny.limit.context - tiny.limit.output, 10000)
+  const trace = await Bun.file("/tmp/chat-context-trace.json").json()
+  const stream = await fetch("http://127.0.0.1:4931/event")
+  const events: any[] = []
+  const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader()
+  const collect = (async () => {
+    let buffer = ""
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) return
+      const lines = (buffer + chunk.value).split("\n")
+      buffer = lines.pop()!
+      for (const line of lines)
+        if (line.startsWith("data:")) events.push(JSON.parse(line.slice(5)))
+    }
+  })()
+  for (scenario of ["tool", "idle", "failure", "overflow"]) {
+    calls.length = 0
+    const session = await call("session", { title: "Automatic " + scenario })
+    const send = (modelID: string, text: string) =>
+      call(`session/${session.id}/message`, {
+        model: { providerID: "native", modelID },
+        parts: [{ type: "text", text }],
+      })
+    if (scenario === "idle") await send("mock", "original-task")
+    await send("tiny", scenario === "idle" ? "next-task" : "original-task")
+    console.log("Testing auto-compaction:", scenario)
+    const rows = await call(`session/${session.id}/message`)
+    assert.equal(calls.length, scenario === "failure" ? 2 : 3)
+    if (scenario !== "overflow")
+      assert.ok(calls[1]!.includes("original-task"), scenario)
+    const summary = rows.find((r: any) => r.info.summary === true)
+    if (scenario === "failure") {
+      assert.ok(summary.info.error)
+      continue
+    }
+    assert.ifError(summary.info.error)
+    assert.ok(
+      calls[2]!.includes("summary-of-") && calls[2]!.includes("original-task"),
+      scenario,
+    )
+    if (scenario === "tool") assert.ok(calls[2]!.includes("recent test note"))
+    if (scenario === "idle") assert.ok(calls[2]!.includes("next-task"))
+    if (scenario !== "tool") continue
+    for (
+      let i = 0;
+      i < 100 &&
+      !events.some(
+        (e) =>
+          e.type === "session.idle" && e.properties.sessionID === session.id,
+      );
+      i++
+    )
+      await Bun.sleep(10)
+    const actual = events.filter((e) => {
+      const p = e.properties
+      return (
+        (p.info?.sessionID ?? p.part?.sessionID ?? p.sessionID) === session.id
+      )
+    })
+    const ids = new Map<string, string>()
+    let cursor = 0
+    for (const expected of trace) {
+      const matches = (value: any, sample: any, key = ""): boolean => {
+        if (["id", "parentID", "messageID"].includes(key))
+          return value && (!ids.has(sample) || ids.get(sample) === value)
+        if (typeof sample !== "object") return sample === value
+        return (
+          !!value &&
+          Object.keys(sample).every((k) => matches(value[k], sample[k], k))
+        )
+      }
+      while (cursor < actual.length && !matches(actual[cursor], expected))
+        cursor++
+      assert.ok(cursor < actual.length, JSON.stringify(expected))
+      const key = expected.properties.info ?? expected.properties.part
+      const row = actual[cursor++].properties
+      if (key) ids.set(key.id, (row.info ?? row.part).id)
+    }
+  }
+  await reader.cancel()
+  await collect
   console.log(
     "Passed all 20 switches, persisted activity, restart and compaction",
   )

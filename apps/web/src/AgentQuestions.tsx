@@ -1,3 +1,5 @@
+import { sourceText } from "./translate"
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
@@ -25,7 +27,6 @@ import { getNoticeFocus } from "./notify"
 import { ScreenTakeover } from "./ScreenView"
 import { SecureSignIn } from "./SecureSignIn"
 import { WebsiteLogin } from "./WebsiteLogin"
-import { THREADS_UI } from "./texts"
 
 export type GuardQuestionSpec = {
   pluginId: string
@@ -86,11 +87,11 @@ export function askedOf(question: Question, threadId: string): boolean {
 }
 
 /** Informational views share the inbox but never require an answer. */
-export function questionListLabel(items: Question[], fallback: string) {
+export function questionListLabel(items: Question[], fallback: string, tr = sourceText) {
   const views = items.filter((item) => item.source === "display").length
   if (!views) return fallback
-  if (views < items.length) return "Demandes et vues"
-  return views === 1 ? "Vue de l’agent" : "Vues des agents"
+  if (views < items.length) return tr("Demandes et vues")
+  return views === 1 ? tr("Vue de l’agent") : tr("Vues des agents")
 }
 
 /** A request no longer waiting: what became of the user's answer. */
@@ -428,16 +429,17 @@ export function QuestionsDialogHost() {
 }
 
 export function ThreadQuestions({ threadId }: { threadId: string }) {
+  const { tr } = useDashboardText()
   const { pending, open } = useQuestions()
   const own = pending.filter((q) => askedOf(q, threadId))
   if (!own.length) return null
   return (
     <Button size="small" variant="outlined" onClick={() => open(threadId)}>
       {own.every((q) => q.source === "display")
-        ? "Voir la demande"
+        ? tr("Voir la demande")
         : own.some((q) => q.source === "thread")
-          ? "Répondre à la demande"
-          : "Répondre à l’automatisation"}{" "}
+          ? tr("Répondre à la demande")
+          : tr("Répondre à l’automatisation")}{" "}
       ({own.length})
     </Button>
   )
@@ -477,6 +479,7 @@ export function ThreadQuestionCards({
 /** The thread list's mark: this conversation waits for the user — its own
  * request, or one of its councils' members'. */
 export function ThreadWaitingMark({ threadId }: { threadId: string }) {
+  const { tr } = useDashboardText()
   const { pending } = useQuestions()
   if (!pending.some((q) => q.source !== "display" && askedOf(q, threadId)))
     return null
@@ -484,7 +487,7 @@ export function ThreadWaitingMark({ threadId }: { threadId: string }) {
     <span
       className="ob-waiting-dot"
       role="img"
-      aria-label="En attente de votre réponse"
+      aria-label={tr("En attente de votre réponse")}
     />
   )
 }
@@ -527,6 +530,7 @@ export function QuestionCard({
   /** The screen was handed over: a view that would cover it closes. */
   onScreen?: () => void
 }) {
+  const { THREADS_UI, tr } = useDashboardText()
   const {
     answered,
     takeScreen,
@@ -809,7 +813,7 @@ export function QuestionCard({
           {digest && (
             <details>
               <summary>
-                Empreinte <code>{digest[1]?.slice(0, 8)}…</code>
+                {tr("Empreinte ")}<code>{digest[1]?.slice(0, 8)}…</code>
               </summary>
               <code>{digest[1]}</code>
             </details>
@@ -864,7 +868,7 @@ export function QuestionCard({
       )}
       {!help && spec.kind === "decision" && (
         <fieldset disabled={busy}>
-          <legend>Votre choix</legend>
+          <legend>{tr("Votre choix")}</legend>
           {spec.options.map((option, i) => (
             <label key={option}>
               <input
@@ -875,7 +879,7 @@ export function QuestionCard({
               />
               <span>
                 {option}
-                {spec.recommended === i + 1 ? " · Recommandé" : ""}
+                {spec.recommended === i + 1 ? tr(" · Recommandé") : ""}
               </span>
             </label>
           ))}
@@ -887,14 +891,14 @@ export function QuestionCard({
                 checked={choice === -1}
                 onChange={() => setChoice(-1)}
               />
-              Autre réponse
+              {tr("Autre réponse")}
             </label>
           )}
         </fieldset>
       )}
       {free && (
         <label>
-          Votre réponse (sans mot de passe ni clé)
+          {tr("Votre réponse (sans mot de passe ni clé)")}
           <textarea
             rows={3}
             maxLength={2000}
@@ -911,9 +915,9 @@ export function QuestionCard({
             (en
               ? "This choice applies only to this task. "
               : "Ce choix vaut uniquement pour cette tâche. ")}
-          {approval ? "Autorisation limitée à cette action. " : ""}
+          {approval ? tr("Autorisation limitée à cette action. ") : ""}
           {screen
-            ? "L’agent a arrêté son travail sur cet écran et attend. "
+            ? tr("L’agent a arrêté son travail sur cet écran et attend. ")
             : ""}
           <span className="ob-request-expiry">
             {en ? "Expires" : "Expire le"} {when(item.expiresAt)}.
@@ -971,7 +975,7 @@ export function QuestionCard({
               disabled={busy}
               onClick={() => void send("reject")}
             >
-              Je ne peux pas
+              {tr("Je ne peux pas")}
             </Button>
             {/* What was needed is done — said only once the screen was
                 taken and given back. */}
@@ -983,7 +987,7 @@ export function QuestionCard({
                 void send("reply")
               }}
             >
-              {busy ? "Envoi…" : THREADS_UI.screenDoneYours}
+              {busy ? tr("Envoi…") : THREADS_UI.screenDoneYours}
             </Button>
           </>
         ) : (
@@ -996,8 +1000,8 @@ export function QuestionCard({
               onClick={() => void send("reject")}
             >
               {approval || item.source === "thread"
-                ? "Refuser"
-                : "Arrêter cette exécution"}
+                ? tr("Refuser")
+                : tr("Arrêter cette exécution")}
             </Button>
             <Button
               variant="contained"
@@ -1010,10 +1014,10 @@ export function QuestionCard({
               }}
             >
               {busy
-                ? "Envoi…"
+                ? tr("Envoi…")
                 : approval
-                  ? "Approuver une fois"
-                  : "Envoyer la réponse"}
+                  ? tr("Approuver une fois")
+                  : tr("Envoyer la réponse")}
             </Button>
           </>
         )}
@@ -1035,6 +1039,7 @@ export function QuestionsDialog({
   onClose: () => void
   onOpenThread?: (id: string) => void
 }) {
+  const { tr } = useDashboardText()
   const inbox = useQuestions()
   const [view, setView] = useState(tab)
   const title = useId()
@@ -1077,10 +1082,10 @@ export function QuestionsDialog({
     >
       <div className="ob-request-center">
         <div className="ob-request-header">
-          <h2 id={title}>Demandes des agents</h2>
+          <h2 id={title}>{tr("Demandes des agents")}</h2>
           <button
             type="button"
-            aria-label="Fermer"
+            aria-label={tr("Fermer")}
             disabled={inbox.inFlight > 0}
             onClick={close}
           >
@@ -1093,14 +1098,14 @@ export function QuestionsDialog({
             aria-pressed={view === "pending"}
             onClick={() => setView("pending")}
           >
-            {questionListLabel(inbox.pending, "À traiter")} ({inbox.pending.length})
+            {questionListLabel(inbox.pending, tr("À traiter"), tr)} ({inbox.pending.length})
           </button>
           <button
             type="button"
             aria-pressed={view === "history"}
             onClick={() => setView("history")}
           >
-            Historique
+            {tr("Historique")}
           </button>
         </div>
         <div className="ob-request-list" key={view}>
@@ -1116,7 +1121,7 @@ export function QuestionsDialog({
                 />
               ))
             ) : (
-              <p>Aucune demande en attente.</p>
+              <p>{tr("Aucune demande en attente.")}</p>
             )
           ) : (
             <QuestionHistory onOpenThread={jump} />
@@ -1132,6 +1137,7 @@ function QuestionHistory({
 }: {
   onOpenThread?: (id: string) => void
 }) {
+  const { tr } = useDashboardText()
   const { revision, lang } = useQuestions()
   const [rows, setRows] = useState<SettledQuestion[] | null>(null)
   const [failed, setFailed] = useState(false)
@@ -1169,8 +1175,8 @@ function QuestionHistory({
       live = false
     }
   }, [revision, clearing])
-  if (!rows) return <p>{failed ? "Historique indisponible." : "Chargement…"}</p>
-  if (!rows.length) return <p>Aucune demande traitée pour l’instant.</p>
+  if (!rows) return <p>{failed ? tr("Historique indisponible.") : tr("Chargement…")}</p>
+  if (!rows.length) return <p>{tr("Aucune demande traitée pour l’instant.")}</p>
   return (
     <>
       <div style={{ textAlign: "right", padding: "8px var(--inset) 0" }}>

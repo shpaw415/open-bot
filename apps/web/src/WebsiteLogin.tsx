@@ -1,4 +1,6 @@
+import { useDashboardText } from "./dashboard-language"
 import { useCallback, useEffect, useRef, useState } from "react"
+import { chromeProfilesUrl } from "./chrome-profiles"
 import type { Question } from "./AgentQuestions"
 import { useOverlayA11y } from "./dialog-a11y"
 import { LockIcon } from "./icons"
@@ -48,25 +50,21 @@ export type WebsiteResult = {
 }
 type Result = WebsiteResult
 
-const messages: Record<string, string> = {
-  forbidden: "Ouvrez le tableau de bord dans une fenêtre sécurisée.",
-  interrupted:
-    "Connexion interrompue. Annulez cette demande et recommencez dans le fil.",
-  offline: "Réponse perdue. Vérifiez l’état avant de poursuivre.",
-  otherDevice: "Continuez sur l’appareil où vous avez ouvert Chrome.",
-  stale: "La demande a changé. Vérifiez son état.",
-  limited: "Trop de tentatives. Attendez 15 minutes.",
-}
 async function request(
   id: string,
   body: Record<string, unknown>,
   desktop = false,
+  manageProfile = false,
 ): Promise<Result> {
   if (!window.isSecureContext || window.top !== window)
     return { state: "forbidden" }
   try {
     const response = await fetch(
-      id ? `/api/questions/${id}/website` : "/api/questions/websites",
+      manageProfile
+        ? `${chromeProfilesUrl}/${encodeURIComponent(id)}/website`
+        : id
+          ? `/api/questions/${id}/website`
+          : "/api/questions/websites",
       {
         method: "POST",
         credentials: "same-origin",
@@ -98,6 +96,7 @@ const clock = (seconds: number) =>
   Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
 
 export type WebsiteLoginProps = {
+  manageProfile?: boolean
   item: Question
   answered: (id: string, receipt?: string) => void
   en?: boolean
@@ -106,9 +105,11 @@ export type WebsiteLoginProps = {
 export function useWebsiteRequest({
   item,
   answered,
+  manageProfile = false,
   en = false,
 }: WebsiteLoginProps) {
   const desktop = !!item.spec.signIn?.desktop
+  const key = manageProfile ? "profile:" + item.id : item.id
   const t = useCallback(
     (fr: string, english: string) => (en ? english : fr),
     [en],
@@ -131,7 +132,7 @@ export function useWebsiteRequest({
     ) => {
       // A visibility change and a viewer reconnect can ask for status at
       // once. Share that read, never an action or a one-use viewer ticket.
-      const current = inflight.get(item.id)
+      const current = inflight.get(key)
       if (current && action !== "cancel") {
         if (desktop && current.action === "status" && action === "status")
           return current.response
@@ -145,35 +146,43 @@ export function useWebsiteRequest({
       // The desktop card submits a viewer receipt, never website field values.
       const body = !desktop
         ? { action, revision, ...data }
-        : action === "commit"
-          ? { action, revision, epoch: data?.epoch, sequence: data?.sequence }
-          : [
-                "retry",
-                "refresh",
-                "review",
-                "back",
-                "finish",
-                "stay",
-                "once",
-                "enterEmail",
-                "openLogin",
-                "chooseEmail",
-                "sendCode",
-              ].includes(action)
-            ? { action, revision }
-            : { action }
+        : action === "open" && !manageProfile && data?.profileId
+          ? {
+              action,
+              profileId: data.profileId,
+              profileGeneration: data.profileGeneration,
+              profileRevision: data.profileRevision,
+              profileLabel: data.profileLabel,
+            }
+          : action === "commit"
+            ? { action, revision, epoch: data?.epoch, sequence: data?.sequence }
+            : [
+                  "retry",
+                  "refresh",
+                  "review",
+                  "back",
+                  "finish",
+                  "stay",
+                  "once",
+                  "enterEmail",
+                  "openLogin",
+                  "chooseEmail",
+                  "sendCode",
+                ].includes(action)
+              ? { action, revision }
+              : { action }
       const op: Pending = {
         action,
-        response: request(item.id, body, desktop).then((next) =>
-          inflight.get(item.id) === op ? next : undefined,
+        response: request(item.id, body, desktop, manageProfile).then((next) =>
+          inflight.get(key) === op ? next : undefined,
         ),
       }
-      inflight.set(item.id, op)
-      for (const receive of updates) receive(item.id, action)
+      inflight.set(key, op)
+      for (const receive of updates) receive(key, action)
       const next = await op.response
-      if (!next || inflight.get(item.id) !== op) return
-      inflight.delete(item.id)
-      for (const receive of updates) receive(item.id, action, next)
+      if (!next || inflight.get(key) !== op) return
+      inflight.delete(key)
+      for (const receive of updates) receive(key, action, next)
       if (desktop) {
         if (["cancelled", "completed", "gone"].includes(next.state))
           done.current(
@@ -214,14 +223,14 @@ export function useWebsiteRequest({
         return
       }
     },
-    [item.id, item.spec.signIn?.origin, en, desktop, t],
+    [key, item.id, item.spec.signIn?.origin, en, desktop, manageProfile, t],
   )
   useEffect(() => {
     const sync = () => {
       if (!document.hidden) void send("status")
     }
     const receive = (id: string, action: string, next?: Result) => {
-      if (id !== item.id) return
+      if (id !== key) return
       // Both surfaces may have scheduled the same status check. Stop the
       // second timer now, even if the first reply beats React's cleanup.
       clearTimeout(poll.current)
@@ -248,8 +257,8 @@ export function useWebsiteRequest({
         })
     }
     updates.add(receive)
-    const current = inflight.get(item.id)
-    if (current) receive(item.id, current.action)
+    const current = inflight.get(key)
+    if (current) receive(key, current.action)
     else sync()
     const tick = setInterval(() => setNow(Date.now()), 1000)
     document.addEventListener("visibilitychange", sync)
@@ -259,7 +268,7 @@ export function useWebsiteRequest({
       document.removeEventListener("visibilitychange", sync)
       updates.delete(receive)
     }
-  }, [send, item.id])
+  }, [send, key])
   useEffect(() => {
     if (!desktop || !live || result.state !== "offline") return
     const online = () => {
@@ -319,6 +328,7 @@ export function useWebsiteRequest({
         item.id,
         { action: "attach", revision: result.revision, en },
         desktop,
+        manageProfile,
       ),
   }
 }
@@ -1048,6 +1058,16 @@ export function WebsiteAccess({ thread, en }: { thread: string; en: boolean }) {
 }
 
 export function WebsiteAccounts() {
+  const { tr } = useDashboardText()
+  const messages: Record<string, string> = {
+    forbidden: tr("Ouvrez le tableau de bord dans une fenêtre sécurisée."),
+    interrupted:
+      tr("Connexion interrompue. Annulez cette demande et recommencez dans le fil."),
+    offline: tr("Réponse perdue. Vérifiez l’état avant de poursuivre."),
+    otherDevice: tr("Continuez sur l’appareil où vous avez ouvert Chrome."),
+    stale: tr("La demande a changé. Vérifiez son état."),
+    limited: tr("Trop de tentatives. Attendez 15 minutes."),
+  }
   const [result, setResult] = useState<Result>()
   const load = useCallback(async (data?: Record<string, unknown>) => {
     if (data) {
@@ -1064,22 +1084,21 @@ export function WebsiteAccounts() {
   }, [load])
   return (
     <section className="ob-web-accounts" data-ob-ui-protected="true">
-      <strong>Comptes de sites web</strong>
+      <strong>{tr("Comptes de sites web")}</strong>
       <p>
-        Chaque connexion par le coffre demande votre accord. Supprimer les
-        identifiants ferme aussi les sessions privées du site.
+        {tr("Chaque connexion par le coffre demande votre accord. Supprimer les identifiants ferme aussi les sessions privées du site.")}
       </p>
       {result && messages[result.state] && (
         <p role="alert">{messages[result.state]}</p>
       )}
       {result?.sessions?.map((s) => (
         <div key={s.id}>
-          {s.origin} · jusqu’à {new Date(s.expires).toLocaleTimeString()}{" "}
+          {s.origin}{tr(" · jusqu’à ")}{new Date(s.expires).toLocaleTimeString(tr.locale)}{" "}
           <button
             type="button"
             onClick={() => void load({ action: "stop", id: s.id })}
           >
-            Fermer la session
+            {tr("Fermer la session")}
           </button>
         </div>
       ))}
@@ -1089,16 +1108,16 @@ export function WebsiteAccounts() {
           <button
             type="button"
             onClick={() => {
-              if (window.confirm(`Supprimer les identifiants de ${s.origin} ?`))
+              if (window.confirm(tr("Supprimer les identifiants de {0} ?", s.origin)))
                 void load({ action: "delete", ...s })
             }}
           >
-            Supprimer
+            {tr("Supprimer")}
           </button>
         </div>
       ))}
       <button type="button" onClick={() => void load()}>
-        Actualiser
+        {tr("Actualiser")}
       </button>
     </section>
   )

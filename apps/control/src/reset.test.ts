@@ -30,6 +30,7 @@ esac`,
       import {restoreDesktopVolumes, resetDesktop, startFactoryReset} from './reset'
       let paused = 0, cancelled = 0
       const db = {
+        chrome: {list:()=>[],bindings:()=>[],unfinished:()=>[]},
         assertLocalBackup() {},
         clearThreadDeletion(id) {assert.equal(id, "test"); cancelled++},
         atomic(fn) { return fn() }, workers: {pause(id) {assert.equal(id,"test"); paused++}},

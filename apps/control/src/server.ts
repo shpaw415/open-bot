@@ -1,3 +1,7 @@
+import { compactionSettings, contextBudget } from "./context-budget"
+import { bloodJob, bloodMetrics } from "./blood"
+import { chromeProfileRequest } from "./chrome-profile-api"
+import { viewerAllowed as chromeViewerAllowed } from "./chrome-binding"
 import { syncInference } from "./plugin-providers"
 import { createReadStream } from "node:fs"
 import { stat } from "node:fs/promises"
@@ -320,6 +324,9 @@ import {
   touchSandbox,
 } from "./sandbox"
 import {
+  browserModes,
+  parseScreenList,
+  vncViewPath,
   ensureThreadScreen,
   resolveRootSession,
   screenHeld,
@@ -3312,6 +3319,31 @@ async function api(
       )
     }
   }
+  // Agent-only. Never fall through to the cookie-authenticated dashboard.
+  if (url.pathname === "/api/blood" && req.method === "POST") {
+    const agent = userFromLlmToken(req, db)
+    if (!agent || agent.mustChangePassword) return json({ error: "unauthorized" }, 401)
+    holdOpen?.()
+    const body = await readJson(req, 160_000)
+    if (!body || typeof body.sessionId !== "string") return json({error:"invalid_request"},400)
+    const sid = body.sessionId
+    const authorized = async () => {
+      const current = userFromLlmToken(req, db)
+      if (!current || current.id !== agent.id || current.mustChangePassword ||
+          db.sandboxBySession(sid) || (await desktopPhase(agent.id)) !== "running") return false
+      const desktop = db.desktop(agent.id)
+      if (!desktop) return false
+      const base = await opencodeBase(agent.id)
+      const root = await resolveRootSession(base, basic(desktop.opencodePassword), sid)
+      if (root !== sid || desktopLoginHeld(agent.id, root) ||
+          db.placement.active().some(p => p.owner === agent.id && p.kind === "desktop") ||
+          await screenHeldBounded(agent.id, root) !== "free") return false
+      const latest = userFromLlmToken(req, db)
+      return latest?.id === agent.id && !latest.mustChangePassword && !db.sandboxBySession(sid)
+    }
+    const reply = await bloodJob(agent.id, body, req.signal, () => authorized().catch(() => false))
+    return Response.json(reply, { headers: { "cache-control": "no-store" } })
+  }
   const isBackupPath =
     url.pathname.startsWith("/api/backup") ||
     url.pathname.startsWith("/api/reset-requests") ||
@@ -3607,7 +3639,11 @@ async function api(
   const authHeaders = inventory || workspaceKind ? { "cache-control": "no-store" } : undefined
   if (!user)
     return json(
-      { error: "unauthorized", reason: sessionAuthError(req, db) },
+      {
+        error: "unauthorized",
+        reason: sessionAuthError(req, db),
+        ...(url.pathname === "/api/me" && { language: instanceLanguage(db) }),
+      },
       401,
       authHeaders,
     )
@@ -4646,8 +4682,64 @@ async function api(
       isolated: minted.isolated,
     })
   }
+  if (
+    /^\/api\/desktop\/chrome-profiles(?:\/[0-9a-f-]{36}\/website)?$/.test(
+      url.pathname,
+    )
+  ) {
+    return chromeProfileRequest(
+      req,
+      url,
+      db,
+      hub,
+      user.id,
+      sha256(readCookie(req)),
+      rpInfoFor(req, url, db).origin,
+      async (id, wake) => {
+        if (scalingPilot || assignedPhase?.(user.id))
+          throw new HttpError(409, "Local desktop required", "update_required")
+        if (!wake && (await desktopPhase(user.id)) !== "running")
+          throw new HttpError(409, "Open the screen first", "desktop_sleeping")
+        const desktop = wake ? await ensure(user, db) : requireDesktop(user, db)
+        const base = await opencodeBase(user.id)
+        const res = await fetch(base + "/session/" + encodeURIComponent(id), {
+          headers: basic(desktop.opencodePassword),
+          signal: AbortSignal.timeout(10000),
+          redirect: "error",
+        })
+        const root = res.ok
+          ? ((await res.json().catch(() => null)) as {
+              id?: unknown
+              parentID?: unknown
+            } | null)
+          : null
+        if (!root || root.id !== id || root.parentID != null)
+          throw new HttpError(404, "Desktop chat unavailable", "thread_missing")
+        return id
+      },
+      () => readJson(req, 8192),
+    )
+  }
+  if (url.pathname === "/api/desktop/browser-modes" && req.method === "GET") {
+    return json({ ...await browserModes(user.id), ...(user.role === "admin" ? { jobs: bloodMetrics() } : {}) })
+  }
   if (url.pathname === "/api/desktop/screen" && req.method === "POST") {
     const body = await readJson(req)
+    // Historical handoff cards and view-only refreshes may attach, never provision.
+    if (body.observe === true) {
+      const desktop = db.desktop(user.id)
+      if (!desktop || (await desktopPhase(user.id)) !== "running")
+        return json({ sessionId: "", path: "", held: false })
+      const root = await resolveRootSession(await opencodeBase(user.id),
+        basic(desktop.opencodePassword), String(body.sessionId ?? ""))
+      const epoch = db.chrome.binding(user.id, root)?.epoch ?? null
+      const listing = await opencodeExec(user.id, ["/opt/open-bot/screen-list.sh"], 3000)
+      const rows = listing.code === 0 ? parseScreenList(listing.stdout) : []
+      const live = rows.find(row => row.sessionId === root)
+      if (!live || !chromeViewerAllowed(db, user.id, root, epoch, null) || rows.some(row => row !== live && row.display === live.display))
+        return json({ sessionId: "", path: "", held: false })
+      return json({ sessionId: root, path: vncViewPath(root) + (epoch ? "&epoch=" + epoch : ""), held: !!live.held })
+    }
     const desktop = await ensure(user, db)
     const base = await opencodeBase(user.id)
     const root = await resolveRootSession(
@@ -7063,6 +7155,8 @@ async function api(
       )
     }
     db.setSetting("language", body.language)
+    for (const account of db.listUsers())
+      if (!account.disabled) hub.emit(account.id, { type: "language.changed" })
     // Fan out: every enabled plugin's config file gains the new language.
     // Sync failures stay pending (the queue flushes at desktop-up) and are
     // reported instead of failing the save.
@@ -7284,7 +7378,7 @@ async function api(
       if (phase !== "running")
         return json({ error: "desktop_asleep", phase }, 503)
     }
-    return json(await connectedModels(user, db, passive))
+    return json(await connectedModels(user, db, passive, { context: true }))
   }
   if (workspaceKind) {
     const checkWindow = desktopRequestCheck(
@@ -7523,14 +7617,12 @@ async function api(
             modelID: wantedModel === "small" ? "small" : "chat",
           }
           delete outbound.system
-          touchSandbox(db, sbxRow.id)
-          return proxy(
-            req,
-            daemon.base,
-            "/api/opencode",
-            sbxAuth,
-            JSON.stringify(outbound),
-          )
+          return withSessionSendLock(user.id, sbxId, async () => {
+            if ((await sessionBusy({ base: daemon.base, headers: sbxAuth }, sbxId)) !== false)
+              return json({ code: "sandbox_busy", error: "Sandbox is busy or unavailable. Try again when idle." }, 409)
+            touchSandbox(db, sbxRow.id)
+            return proxy(req, daemon.base, "/api/opencode", sbxAuth, JSON.stringify(outbound))
+          })
         }
         if (req.method === "GET" && suffix === "/message") {
           const pageQuery = parseMessagePageQuery(url.searchParams)
@@ -7917,7 +8009,12 @@ mv "$tmp" "$dir/opencode.json"`,
   return false
 }
 
-async function connectedModels(user: User, db: Db, passive = false) {
+async function connectedModels(
+  user: User,
+  db: Db,
+  passive = false,
+  options?: { context: boolean },
+) {
   // A desktop can stop after the phase check. Never start it on a passive read.
   const desktop = passive ? db.desktop(user.id) : await ensure(user, db)
   if (!desktop) throw new Error("desktop record missing")
@@ -7926,6 +8023,9 @@ async function connectedModels(user: User, db: Db, passive = false) {
   // restarting (an in-place relaunch) it can hang past any client deadline
   // and surface as a transport error (#279). Bound it and answer a
   // retryable 504 the CLIs re-request instead of a dropped socket.
+  const settings = options?.context
+    ? compactionSettings(base, basic(desktop.opencodePassword))
+    : undefined
   let response: Response
   try {
     response = await fetch(`${base}/provider`, {
@@ -7949,7 +8049,7 @@ async function connectedModels(user: User, db: Db, passive = false) {
   const body = (await response.json()) as {
     all?: {
       id?: string
-      models?: Record<string, ProviderModel & { status?: string }>
+      models?: Record<string, ProviderModel & { status?: string; limit?: unknown }>
     }[]
     connected?: unknown
   }
@@ -7966,7 +8066,9 @@ async function connectedModels(user: User, db: Db, passive = false) {
     connectedSet.has("openai") && openaiOauthBrokerActive(db)
       ? await codexCatalog(db)
       : undefined
+  const compaction = await settings
   const models: {
+    budget?: ReturnType<typeof contextBudget>
     providerID: string
     modelID: string
     name?: string
@@ -7993,6 +8095,9 @@ async function connectedModels(user: User, db: Db, passive = false) {
         providerID: provider.id,
         modelID,
         name: info?.name,
+        ...(compaction && {
+          budget: contextBudget(info?.limit, compaction, isCliProviderId(provider.id)),
+        }),
         ...(chatModelDeprecated(user.id, provider.id, modelID, info?.status) && { deprecated: true }),
         variants,
       })
@@ -8678,7 +8783,20 @@ async function desktopProxy(
       // The upstream only needs the regular screen token. Keep the
       // dashboard request binding on this side of the proxy.
       search = "?token=" + thread
-      onActivity = () => desktopViewerAllowed(user.id, thread, login, browser)
+      const epoch = url.searchParams.get("epoch")
+      if (
+        url.searchParams.getAll("epoch").length > 1 ||
+        url.searchParams.getAll("login").length > 1 ||
+        (epoch !== null &&
+          (req.headers.has("authorization") ||
+            req.headers.get("origin") !== rpInfoFor(req, url, db).origin))
+      )
+        return json({ error: "invalid_screen" }, 403)
+      onActivity = () =>
+        (epoch === null ||
+          db.dashboardSessionActive(user.id, browser, Date.now())) &&
+        chromeViewerAllowed(db, user.id, thread, epoch, login) &&
+        desktopViewerAllowed(user.id, thread, login, browser)
       if (!onActivity()) return json({ error: "login_in_progress" }, 403)
     }
     const wsBase = (await resolve()).replace(/^http/, "ws")

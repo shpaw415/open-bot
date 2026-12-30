@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import { type RefObject, useLayoutEffect, useRef, useState } from "react"
 import {
@@ -397,6 +398,7 @@ export function usePluginIntents(
   split: boolean,
   desktop?: DesktopPeer,
 ) {
+  const { tr } = useDashboardText()
   const owner = useRef(desktop)
   owner.current = desktop
   const [review, setReview] = useState<Review | null>(null)
@@ -488,7 +490,7 @@ export function usePluginIntents(
   }, [account, pluginId, installId, tabId, title, ref, src])
 
   if (!review || !review.options.length) return null
-  const heading = review.returning ? "Partager la réponse ?" : "Envoyer ces données ?"
+  const heading = review.returning ? tr("Partager la réponse ?") : tr("Envoyer ces données ?")
   const first = review.options[0]!
   const uniformReview = review.options.every(
     (opt) => opt.json === first.json && opt.format === first.format &&
@@ -502,7 +504,7 @@ export function usePluginIntents(
       <DialogTitle>{heading}</DialogTitle>
       <DialogContent>
         <div>
-          De <bdi>{review.from}</bdi> · <code>{review.intent}</code>
+          {tr("De ")}<bdi>{review.from}</bdi> · <code>{review.intent}</code>
           {activeOption.format ? (
             <>
               {" · "}
@@ -517,7 +519,7 @@ export function usePluginIntents(
           ) : null}
         </div>
         {!uniformReview && review.options.length > 1 ? (
-          <div role="tablist" aria-label="Destinataire" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8, marginBottom: 8 }}>
+          <div role="tablist" aria-label={tr("Destinataire")} style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8, marginBottom: 8 }}>
             {review.options.map((option, index) => (
               <Button
                 key={option.key}
@@ -550,7 +552,7 @@ export function usePluginIntents(
         </pre>
       </DialogContent>
       <DialogActions>
-        <Button onClick={review.cancel}>Annuler</Button>
+        <Button onClick={review.cancel}>{tr("Annuler")}</Button>
         {uniformReview ? (
           review.options.map((option) => (
             <Button
@@ -561,7 +563,7 @@ export function usePluginIntents(
                 option.approve()
               }}
             >
-              {review.returning ? "Répondre à" : "Envoyer à"} <bdi>{option.label}</bdi>
+              {review.returning ? tr("Répondre à") : tr("Envoyer à")} <bdi>{option.label}</bdi>
             </Button>
           ))
         ) : (
@@ -572,7 +574,7 @@ export function usePluginIntents(
               activeOption.approve()
             }}
           >
-            Envoyer à <bdi>{activeOption.label}</bdi>
+            {tr("Envoyer à ")}<bdi>{activeOption.label}</bdi>
             {activeOption.format ? ` (${activeOption.format})` : ""}
           </Button>
         )}

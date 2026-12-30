@@ -1019,6 +1019,20 @@ describe("built-in roster", () => {
     expect(instruction).toContain("#1 priority")
     expect(instruction).toContain("~/plugins-create/<slug>")
     expect(instruction).toContain("overriding AGENTS.md")
+    expect(instruction).toContain("including when to pause")
+    expect(instruction).toContain("personas[].instruction")
+    expect(instruction).toContain("opencode.agentsMd for global behavior only")
+    expect(instruction).toContain("before scaffolding or coding")
+    for (const part of [
+      "7/10",
+      "8.5/10",
+      "10/10",
+      "AI usage",
+      "explicit start",
+    ]) {
+      expect(instruction).toContain(part)
+      expect(builtins[0]?.instruction).not.toContain(part)
+    }
     expect(instruction).toContain(
       "FIRST ACTION before replying, planning, or running other tools: load and read the plugin-creator skill's guide",
     )

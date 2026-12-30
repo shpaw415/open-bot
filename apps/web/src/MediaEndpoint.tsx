@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 type Props = {
   provider: string
   model: string
@@ -38,11 +39,12 @@ function endpoint({ provider, accountId, model, vaulted }: Props) {
 }
 
 export function MediaEndpoint(props: Props) {
+  const { tr } = useDashboardText()
   const url = endpoint(props)
   if (!url) return null
   return (
     <small className="ob-endpoint-preview">
-      Automatic endpoint <code>{url}</code>
+      {tr("Automatic endpoint ")}<code>{url}</code>
     </small>
   )
 }

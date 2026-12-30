@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import Snackbar from "@shpaw415/mui-lite/Snackbar"
 import Typography from "@shpaw415/mui-lite/Typography"
@@ -79,9 +80,8 @@ import {
   subscribeServiceWorkerClicks,
   syncPushSubscription,
 } from "./push"
-import { CONFIG_TAB_LABELS, isConfigTab } from "./routes"
+import { configLabels, isConfigTab } from "./routes"
 import Stack from "./stack"
-import { STATES } from "./texts"
 
 type Toast = {
   delivery: string
@@ -117,12 +117,13 @@ export function noticeIcon(kind: NoticeKind, size = 16): React.ReactNode {
   }
 }
 
-function noticeDestinationLabel(href: string): string {
+function noticeDestinationLabel(href: string, tr: ReturnType<typeof useDashboardText>["tr"]): string {
+  const { CONFIG_TAB_LABELS } = configLabels(tr)
   const match = href.match(/^\/config\/([^/?#]+)/)
   if (match && isConfigTab(match[1])) {
-    return `Ouvrir ${CONFIG_TAB_LABELS[match[1]]}`
+    return tr("Ouvrir {0}", CONFIG_TAB_LABELS[match[1]])
   }
-  return "Ouvrir"
+  return tr("Ouvrir")
 }
 
 export function NoticeDialog({
@@ -134,6 +135,7 @@ export function NoticeDialog({
   onClose: () => void
   onNavigate?: (href: string) => void
 }) {
+  const { STATES, tr } = useDashboardText()
   const titleId = useId()
   const notices = useSyncExternalStore(
     subscribeNotices,
@@ -162,8 +164,8 @@ export function NoticeDialog({
           <DialogContent>
             <Stack spacing={1.5} className="ob-notice-dialog-content">
               <Typography variant="caption" color="textSecondary">
-                {NOTICE_KIND_LABELS[current.kind]}
-                {current.at ? ` · ${formatFrWhen(current.at)}` : ""}
+                {tr.fr ? NOTICE_KIND_LABELS[current.kind] : ({ reply: "Conversation", plugin: "Plugin", security: "Security", hardware: "Resources", permission: "Permission", question: "Request", subscription: "Subscription" })[current.kind]}
+                {current.at ? ` · ${formatFrWhen(current.at, tr)}` : ""}
               </Typography>
               {current.body ? (
                 <Typography
@@ -175,7 +177,7 @@ export function NoticeDialog({
                 </Typography>
               ) : (
                 <Typography variant="body2" color="textSecondary" component="p">
-                  Aucun détail supplémentaire.
+                  {tr("Aucun détail supplémentaire.")}
                 </Typography>
               )}
               {current.progress !== undefined && (
@@ -196,7 +198,7 @@ export function NoticeDialog({
                   onClose()
                 }}
               >
-                {noticeDestinationLabel(href)}
+                {noticeDestinationLabel(href, tr)}
               </Button>
             ) : null}
             <Button variant="contained" onClick={onClose}>
@@ -343,6 +345,7 @@ export function AgentNotices({
   onOpenNotice: (notice: NoticeItem) => void
   onNavigate?: (href: string) => void
 }) {
+  const { tr } = useDashboardText()
   const { subscribe } = useEventStream(true)
   const armed = useRef(new Map<string, number>())
   const replies = useRef(new Map<string, AbortController>())
@@ -472,11 +475,11 @@ export function AgentNotices({
             }
           | undefined
         const id = `security-notice-${++sequence}`
-        show(deliver(noticeFromSecurityEvent(props, id), openFromNative))
+        show(deliver(noticeFromSecurityEvent(props, id, tr), openFromNative))
         return
       }
       if(event.type==='pack.notice'){
-        pushNotice(noticeFromPluginEvent({name:'Équipe',title:'Packs synchronisés',body:(event.properties as {body:string}).body},`packs-${++sequence}`))
+        pushNotice(noticeFromPluginEvent({name:tr.fr ? "Équipe" : "Team",title:tr("Packs synchronisés"),body:(event.properties as {body:string}).body},`packs-${++sequence}`))
         return
       }
       if (event.type === "plugin.notice") {
@@ -504,7 +507,7 @@ export function AgentNotices({
           | undefined
         const id = `hardware-notice-${++sequence}`
         show(
-          deliver(noticeFromHardwareEvent(props, id), openFromNative, {
+          deliver(noticeFromHardwareEvent(props, id, tr), openFromNative, {
             claimTtlMs: REPEATABLE_CLAIM_TTL_MS,
           }),
         )
@@ -513,7 +516,7 @@ export function AgentNotices({
       if (event.type === "subscription.notice") {
         const props = event.properties as SubscriptionNoticeProps | undefined
         const id = `subscription-notice-${++sequence}`
-        show(deliver(noticeFromSubscriptionEvent(props, id), openFromNative))
+        show(deliver(noticeFromSubscriptionEvent(props, id, Date.now(), tr), openFromNative))
         return
       }
       if (event.type === "permission.notice") {
@@ -526,7 +529,7 @@ export function AgentNotices({
           | undefined
         const id = `permission-notice-${++sequence}`
         show(
-          deliver(noticeFromPermissionEvent(props, id), openFromNative, {
+          deliver(noticeFromPermissionEvent(props, id, tr), openFromNative, {
             claimTtlMs: REPEATABLE_CLAIM_TTL_MS,
           }),
         )
@@ -539,7 +542,7 @@ export function AgentNotices({
         const id = `question-reminder-${++sequence}`
         show(
           deliver(
-            noticeFromQuestionEvent(props, id),
+            noticeFromQuestionEvent(props, id, tr),
             openFromNative,
             { claimTtlMs: REPEATABLE_CLAIM_TTL_MS },
           ),
@@ -571,7 +574,7 @@ export function AgentNotices({
           return
         }
         if (!claimNotice(localStorage, `question:${qid}`)) return
-        const notice = noticeFromNewQuestionEvent(created, qid)
+        const notice = noticeFromNewQuestionEvent(created, qid, tr)
         show(deliver(notice, openFromNative, { alreadyClaimed: true }))
         return
       }
@@ -591,7 +594,7 @@ export function AgentNotices({
           return
         }
         if (!claimNotice(localStorage, `cron:${rawId}`)) return
-        const notice = noticeFromCronEvent(props, rawId)
+        const notice = noticeFromCronEvent(props, rawId, tr)
         show(deliver(notice, openFromNative, { alreadyClaimed: true }))
         return
       }
@@ -610,13 +613,13 @@ export function AgentNotices({
         }
         if (!claimNotice(localStorage, `reset:${reqId}`)) return
         const kind =
-          props?.kind === "restore" ? "restauration" : "réinitialisation"
+          props?.kind === "restore" ? (tr.fr ? "restauration" : "restore") : (tr.fr ? "réinitialisation" : "reset")
         void showBrowserNotification({
           id: `reset:${reqId}`,
           channel: "reset",
           kind: "security",
-          title: `Approbation requise (${kind})`,
-          body: "L’agent demande votre confirmation par mot de passe.",
+          title: tr("Approbation requise ({0})", kind),
+          body: tr("L’agent demande votre confirmation par mot de passe."),
           dedupeKey: `reset:${reqId}`,
         })
         playNotifySound()
@@ -642,8 +645,8 @@ export function AgentNotices({
           id: `trust:${reqId}`,
           channel: "trust",
           kind: "plugin",
-          title: `Évaluer ${pluginName} ?`,
-          body: "L’agent vous propose de publier un avis de fiabilité.",
+          title: tr("Évaluer {0} ?", pluginName),
+          body: tr("L’agent vous propose de publier un avis de fiabilité."),
           href: "/config/plugins?tab=policies",
           dedupeKey: `trust:${reqId}`,
         })
@@ -686,7 +689,7 @@ export function AgentNotices({
           if (replies.current.get(idleId) === request) replies.current.delete(idleId)
         })
     })
-  }, [mobile, subscribe])
+  }, [mobile, subscribe, tr])
 
   if (mobile) {
     return (
@@ -738,7 +741,7 @@ export function AgentNotices({
               closeToast()
             }}
           >
-            Ouvrir
+            {tr("Ouvrir")}
           </Button>
         ) : undefined
       }
@@ -759,6 +762,7 @@ function MobileToast({
   onDismiss: (toast: Toast) => void
   onOpenNotice: (notice: NoticeItem) => void
 }) {
+  const { tr } = useDashboardText()
   const start = useRef<{ id: number; x: number; y: number } | null>(null)
   const moved = useRef(false)
   const [drag, setDrag] = useState<number | null>(null)
@@ -866,11 +870,11 @@ function MobileToast({
             onOpenNotice(toast.notice)
           }}
         >
-          Ouvrir
+          {tr("Ouvrir")}
         </button>
         <button
           type="button"
-          aria-label="Fermer la notification"
+          aria-label={tr("Fermer la notification")}
           onClick={() => setExit("down")}
         >
           <CloseIcon width={20} height={20} />

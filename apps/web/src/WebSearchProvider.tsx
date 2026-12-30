@@ -1,9 +1,18 @@
 import Button from "@shpaw415/mui-lite/Button"
-import Paper from "@shpaw415/mui-lite/Paper"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ApiHttpError, api } from "./api"
 import { useDirtyFlag } from "./dirty-form"
-import TextField from "./TextField"
+import {
+  CheckCircleIcon,
+  GroupsIcon,
+  LockIcon,
+  RefreshIcon,
+  SaveIcon,
+  SearchIcon,
+  WarningIcon,
+} from "./icons"
+import { ProviderActions, ProviderCard, ProviderSelect } from "./ProviderCard"
+import "./web-search.css"
 
 const path = "/api/web-search/settings"
 const providers = {
@@ -160,191 +169,262 @@ export function WebSearchProvider({ fr }: { fr: boolean }) {
 
   const name = (id: Provider) =>
     id === "off" ? t("Off", "Désactivée") : providers[id]
+  const cost = t(
+    "Searches may incur charges.",
+    "Des frais peuvent s’appliquer.",
+  )
+  const changeProvider = (value: Provider) => {
+    if (!saved) return
+    reset(saved)
+    setManaged("checking")
+    setProvider(value)
+    setStatus("ready")
+  }
+
   return (
     <div data-ob-ui-protected="true">
-      <Paper
-        variant="outlined"
-        sx={{ display: "grid", gap: 1.5, p: 2, mb: 1.5 }}
+      <ProviderCard
+        className="ob-web-search"
+        title={t("Web search", "Recherche Web")}
+        icon={<SearchIcon />}
+        description={
+          <>
+            {t("The desktop command", "La commande du bureau")}{" "}
+            <code>ob-web-search</code>{" "}
+            {t(
+              "sends queries to the selected provider.",
+              "envoie les requêtes au fournisseur sélectionné.",
+            )}
+            {!saved?.editable && ` ${cost}`}
+          </>
+        }
+        aside={
+          saved?.team &&
+          saved.editable && (
+            <span className="ob-search-scope">
+              <GroupsIcon width={18} height={18} />
+              {t("Applies to the whole team", "Pour toute l’équipe")}
+            </span>
+          )
+        }
       >
-        <strong>{t("Web search", "Recherche Web")}</strong>
-        <small>
-          {t("The desktop command", "La commande du bureau")}{" "}
-          <code>ob-web-search</code>{" "}
-          {t(
-            "sends queries to this provider. Searches may incur charges.",
-            "transmet les requêtes à ce fournisseur. Des frais peuvent s’appliquer.",
-          )}
-        </small>
         {status === "loading" && (
           <output>{t("Loading…", "Chargement…")}</output>
         )}
-        {showManaged && (
-          <div>
-            <output>{managedLabels[managed][Number(fr)]}</output>
-            {managed !== "checking" && managed !== "available" && (
-              <>
-                <small style={{ display: "block" }}>
-                  {!saved.editable
-                    ? t(
-                        "Contact your team administrator.",
-                        "Contactez votre administrateur d’équipe.",
-                      )
-                    : managed === "disconnected" || managed === "disabled"
-                      ? t(
-                          "Connect Open-bot AI and enable all services in Providers.",
-                          "Connectez Open-bot AI et activez tous les services dans Services IA.",
-                        )
-                      : t(
-                          "Try again or choose another provider.",
-                          "Réessayez ou choisissez un autre fournisseur.",
-                        )}
-                </small>
-                <Button disabled={busy} onClick={recheck}>
-                  {t("Check again", "Vérifier à nouveau")}
-                </Button>
-              </>
-            )}
-          </div>
-        )}
-        {saved &&
-          (!saved.editable ? (
-            <span>
-              {name(saved.provider)} ·{" "}
-              {t("Managed by your team", "Géré par votre équipe")}
-            </span>
-          ) : (
-            <>
-              {saved.team && (
-                <strong>
-                  {t(
-                    "Changes apply to the whole team.",
-                    "Ce choix s’applique à toute l’équipe.",
-                  )}
-                </strong>
-              )}
-              <label style={{ display: "grid", gap: 6 }}>
-                {t("Search provider", "Fournisseur de recherche")}
-                <select
-                  style={{ maxWidth: "100%", padding: 8 }}
+        {saved && (
+          <>
+            <div className="ob-search-fields" data-provider={provider}>
+              {saved.editable ? (
+                <ProviderSelect
+                  label={t("Search provider", "Fournisseur de recherche")}
                   value={provider}
                   disabled={busy}
-                  onChange={(event) => {
-                    reset(saved)
-                    setManaged("checking")
-                    setProvider(event.currentTarget.value as Provider)
-                    setStatus("ready")
-                  }}
+                  onChange={(event) =>
+                    changeProvider(event.currentTarget.value as Provider)
+                  }
                 >
                   {(Object.keys(providers) as Provider[]).map((id) => (
                     <option key={id} value={id}>
                       {name(id)}
                     </option>
                   ))}
-                </select>
-              </label>
-              {cloudflare && (
+                </ProviderSelect>
+              ) : (
+                <div className="ob-search-locked">
+                  <LockIcon width={17} height={17} />
+                  <span>
+                    <strong>{name(saved.provider)}</strong> ·{" "}
+                    {t("Managed by your team", "Géré par votre équipe")}
+                  </span>
+                </div>
+              )}
+              {showManaged && (
+                <ManagedStatus
+                  fr={fr}
+                  managed={managed}
+                  editable={saved.editable}
+                  busy={busy}
+                  onCheck={recheck}
+                />
+              )}
+              {saved.editable && cloudflare && (
                 <>
-                  <small>
+                  <label className="ob-provider-field">
                     {t(
-                      "Use a token with Workers AI Read and AI Gateway Read. Changing the account or gateway requires the token again.",
-                      "Utilisez un jeton avec les droits de lecture Workers AI et AI Gateway. Saisissez-le à nouveau si vous changez de compte ou de passerelle.",
-                    )}
-                  </small>
-                  <TextField
-                    label={t(
                       "Cloudflare account ID",
                       "Identifiant du compte Cloudflare",
                     )}
-                    placeholder={t(
-                      "32 hexadecimal characters",
-                      "32 caractères hexadécimaux",
-                    )}
-                    disabled={busy}
-                    value={accountId}
-                    onChange={(e) =>
-                      setAccountId((e.target as HTMLInputElement).value)
-                    }
-                  />
-                  <TextField
-                    label={t("AI Gateway ID", "Identifiant AI Gateway")}
-                    placeholder="default"
-                    disabled={busy}
-                    value={gatewayId}
-                    onChange={(e) =>
-                      setGatewayId((e.target as HTMLInputElement).value)
-                    }
-                  />
+                    <input
+                      autoComplete="off"
+                      placeholder={t(
+                        "32 hexadecimal characters",
+                        "32 caractères hexadécimaux",
+                      )}
+                      disabled={busy}
+                      value={accountId}
+                      onChange={(e) => setAccountId(e.currentTarget.value)}
+                    />
+                  </label>
+                  <label className="ob-provider-field">
+                    {t("AI Gateway ID", "Identifiant AI Gateway")}
+                    <input
+                      autoComplete="off"
+                      placeholder="default"
+                      disabled={busy}
+                      value={gatewayId}
+                      onChange={(e) => setGatewayId(e.currentTarget.value)}
+                    />
+                  </label>
                 </>
               )}
-              {direct && (
-                <TextField
-                  key={provider}
-                  type="password"
-                  disabled={busy}
-                  label={
-                    cloudflare
-                      ? t("Cloudflare API token", "Jeton API Cloudflare")
-                      : t("API key", "Clé API")
-                  }
-                  placeholder={
-                    reuse
-                      ? t(
-                          "Saved · enter a replacement",
-                          "Enregistrée · saisir pour remplacer",
-                        )
-                      : undefined
-                  }
-                  value={apiKey}
-                  onChange={(e) =>
-                    setApiKey((e.target as HTMLInputElement).value)
-                  }
-                />
-              )}
-              {saved.hasKey && provider !== saved.provider && (
-                <small>
-                  {t(
-                    "Saving removes the previous search key.",
-                    "L’enregistrement efface l’ancienne clé de recherche.",
-                  )}
-                </small>
-              )}
-              <div>
-                <Button
-                  variant="contained"
-                  disabled={!dirty || busy || invalid}
-                  onClick={save}
-                >
-                  {t("Save search provider", "Enregistrer le fournisseur")}
-                </Button>
-                {dirty && (
-                  <Button
+              {saved.editable && direct && (
+                <label className="ob-provider-field">
+                  {cloudflare
+                    ? t("Cloudflare API token", "Jeton API Cloudflare")
+                    : t("API key", "Clé API")}
+                  <input
+                    key={provider}
+                    type="password"
+                    autoComplete="new-password"
                     disabled={busy}
-                    onClick={() => {
-                      reset(saved)
-                      setManaged("checking")
-                      setStatus("ready")
-                    }}
-                  >
-                    {t("Cancel", "Annuler")}
-                  </Button>
+                    placeholder={
+                      reuse
+                        ? t(
+                            "Saved · enter a replacement",
+                            "Enregistrée · saisir pour remplacer",
+                          )
+                        : undefined
+                    }
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.currentTarget.value)}
+                  />
+                </label>
+              )}
+            </div>
+            {saved.editable && cloudflare && (
+              <p>
+                {t(
+                  "Use a token with Workers AI Read and AI Gateway Read. Changing the account or gateway requires the token again.",
+                  "Utilisez un jeton avec les droits de lecture Workers AI et AI Gateway. Saisissez-le à nouveau si vous changez de compte ou de passerelle.",
                 )}
-              </div>
-            </>
-          ))}
+              </p>
+            )}
+            {saved.editable && saved.hasKey && provider !== saved.provider && (
+              <output className="ob-search-removal">
+                <WarningIcon width={17} height={17} />
+                {t(
+                  "Saving removes the previous search key.",
+                  "L’enregistrement efface l’ancienne clé de recherche.",
+                )}
+              </output>
+            )}
+            {saved.editable && (
+              <ProviderActions cost={cost}>
+                <div className="ob-search-buttons">
+                  {dirty && (
+                    <Button
+                      variant="text"
+                      color="secondary"
+                      disabled={busy}
+                      onClick={() => changeProvider(saved.provider)}
+                    >
+                      {t("Cancel", "Annuler")}
+                    </Button>
+                  )}
+                  <Button
+                    variant="contained"
+                    startIcon={<SaveIcon width={18} height={18} />}
+                    disabled={!dirty || busy || invalid}
+                    onClick={save}
+                  >
+                    {busy
+                      ? t("Saving…", "Enregistrement…")
+                      : t("Save search provider", "Enregistrer le fournisseur")}
+                  </Button>
+                </div>
+              </ProviderActions>
+            )}
+          </>
+        )}
         {status === "saved" && !dirty && (
-          <output>
+          <output className="ob-search-saved">
+            <CheckCircleIcon width={18} height={18} />
             {t("Search provider saved.", "Fournisseur enregistré.")}
           </output>
         )}
         {status === "error" && (
-          <span role="alert">
-            {t(
-              "Could not load or save search settings. Check the fields and reload the page.",
-              "Impossible de charger ou d’enregistrer la configuration. Vérifiez les champs et rechargez la page.",
-            )}
-          </span>
+          <p role="alert">
+            {saved
+              ? t(
+                  "Could not save search settings. Check the fields and try again.",
+                  "Enregistrement impossible. Vérifiez les champs et réessayez.",
+                )
+              : t(
+                  "Could not load search settings. Reload the page to try again.",
+                  "Chargement des paramètres de recherche impossible. Rechargez la page.",
+                )}
+          </p>
         )}
-      </Paper>
+      </ProviderCard>
+    </div>
+  )
+}
+
+function ManagedStatus({
+  fr,
+  managed,
+  editable,
+  busy,
+  onCheck,
+}: {
+  fr: boolean
+  managed: Availability
+  editable: boolean
+  busy: boolean
+  onCheck: () => void
+}) {
+  const t = (en: string, french: string) => (fr ? french : en)
+  const unavailable = managed !== "checking" && managed !== "available"
+  const Icon = unavailable
+    ? WarningIcon
+    : managed === "available"
+      ? CheckCircleIcon
+      : RefreshIcon
+  return (
+    <div className="ob-search-status" data-state={managed}>
+      <Icon width={20} height={20} />
+      <div>
+        <output>{managedLabels[managed][Number(fr)]}</output>
+        {unavailable && (
+          <p>
+            {!editable
+              ? t(
+                  "Contact your team administrator.",
+                  "Contactez votre administrateur d’équipe.",
+                )
+              : managed === "disconnected" || managed === "disabled"
+                ? t(
+                    "Connect Open-bot AI and enable all services in Providers.",
+                    "Connectez Open-bot AI et activez tous les services dans Services IA.",
+                  )
+                : t(
+                    "Try again or choose another provider.",
+                    "Réessayez ou choisissez un autre fournisseur.",
+                  )}
+          </p>
+        )}
+      </div>
+      {unavailable && (
+        <Button
+          variant="outlined"
+          color="secondary"
+          startIcon={<RefreshIcon width={18} height={18} />}
+          disabled={busy}
+          onClick={onCheck}
+        >
+          {t("Check again", "Vérifier à nouveau")}
+        </Button>
+      )}
     </div>
   )
 }

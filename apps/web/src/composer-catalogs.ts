@@ -1,3 +1,4 @@
+import type { ContextBudget } from "../../../packages/message-sync/compaction"
 import { useEffect, useLayoutEffect, useReducer, useState } from "react"
 import { api, ApiHttpError } from "./api"
 import type { CronJobInfo } from "./CronView"
@@ -8,6 +9,7 @@ export type ComposerModel = {
   modelID: string
   name?: string
   variants?: string[]
+  budget?: ContextBudget
 }
 
 // Thread selection only gates first paint. Once loaded, the lists belong
@@ -35,7 +37,7 @@ export function useComposerCatalogs(
   useSettledTask(() => setReady(account), !!account && !enabled && !messagesLoading)
 
   useEffect(() => subscribe(({ type }) => {
-    if (type === "models.changed" || type === "team.changed") loadModels()
+    if (type === "models.changed" || type === "config.changed" || type === "team.changed") loadModels()
     if (type === "cron.changed" || type === "team.changed") scheduleCron()
   }), [subscribe, scheduleCron])
 

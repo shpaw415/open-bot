@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
@@ -80,6 +81,7 @@ function BuildReview({
   run: Run
   t: Translate
 }) {
+  const { tr } = useDashboardText()
   // Every new revision starts with the owner's existing audience. Public
   // access is always confirmed again, including when restoring an old build.
   const [isPublic, setPublic] = useState(site.public)
@@ -107,7 +109,7 @@ function BuildReview({
     <Stack spacing={1}>
       <Typography variant="body2">
         {t("Revision", "Version")} <code>{build.id}</code> ·{" "}
-        {new Date(build.createdAt).toLocaleString()}
+        {new Date(build.createdAt).toLocaleString(tr.locale)}
         {build.spaFallback && " · SPA"}
       </Typography>
       <Typography variant="caption">
@@ -201,7 +203,7 @@ function BuildReview({
             {t("Private preview", "Aperçu privé")}
           </Button>{" "}
           {t("Expires", "Expire le")}{" "}
-          {new Date(build.expiresAt).toLocaleString()}
+          {new Date(build.expiresAt).toLocaleString(tr.locale)}
           <Typography variant="caption" component="div">
             {build.preview}
           </Typography>
@@ -287,6 +289,7 @@ function SiteCard({
   run: Run
   t: Translate
 }) {
+  const { tr } = useDashboardText()
   const { id, builds, traffic, operations } = site
   const [choice, select] = useState(builds[0]?.id ?? "")
   const selected = choice ? builds.find((b) => b.id === choice) : builds[0]
@@ -397,7 +400,7 @@ function SiteCard({
             <ul>
               {site.failures.map((f) => (
                 <li key={f.at}>
-                  {new Date(f.at).toLocaleString()} · {f.message}
+                  {new Date(f.at).toLocaleString(tr.locale)} · {f.message}
                 </li>
               ))}
             </ul>

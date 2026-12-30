@@ -158,7 +158,7 @@ printf '%s\\n' "$REPLY"
           type: "result",
           subtype: "success",
           stop_reason: "end_turn",
-          result: JSON.stringify(reply),
+          result: typeof reply === "string" ? reply : JSON.stringify(reply),
         }),
       },
     )
@@ -222,8 +222,50 @@ printf '%s\\n' "$REPLY"
     expect(
       await ask({ ...notes, verdict: "changes-requested" }, [], paged),
     ).toContain("changes-requested")
+    // #643: rewording or omitting an earlier blocker must not lose it, or
+    // discard a later finding. The reviewer must still explicitly reject.
+    const later = "high: labels: missing accessible name"
+    const rejected = await ask(
+      { ...notes, verdict: "changes-requested", blockers: [later] },
+      [],
+      paged,
+    )
+    const chunks = rejected
+      .split("\n")
+      .filter((line) => line.startsWith("data: {"))
+      .map((line) => JSON.parse(line.slice(6)).choices[0])
+    expect(chunks.at(-1).finish_reason).toBe("stop")
+    expect(JSON.parse(chunks[1].delta.content)).toEqual({
+      ...notes,
+      verdict: "changes-requested",
+      blockers: [later, blocker],
+    })
+    const scored = [
+      {
+        role: "system",
+        content: reviewEnvelope({
+          root,
+          viewDir,
+          directive: true,
+          scored: true,
+          system: "Checklist",
+        }),
+      },
+      ...paged.slice(1),
+    ]
+    const ignored = await ask("Score: 10/10\nChecked: guard", [], scored)
+    expect(ignored).toContain("could not verify a page checkpoint")
+    expect(ignored).not.toMatch(/high: access|finish_reason|Score: /)
+    const changes = await ask(
+      `Score: 8/10\nRequired: ${later}\nChecked: guard`,
+      [],
+      scored,
+    )
+    expect(changes).toContain("Score: 8/10")
+    expect(changes).toContain(`Required: ${later}`)
+    expect(changes).toContain(`Required: ${blocker}`)
     const starts = readFileSync(join(home, "starts"), "utf8").trim().split("\n")
-    expect(starts).toHaveLength(invalid.length + 4)
+    expect(starts).toHaveLength(invalid.length + 7)
     for (const args of starts) {
       expect(args).toContain(
         "--safe-mode --restricted --tools  --strict-mcp-config",

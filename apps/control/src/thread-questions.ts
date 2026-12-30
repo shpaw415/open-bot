@@ -329,7 +329,8 @@ async function fileQuestion(
         { status: 409 },
       )
     register?.(row)
-    if (spec.signIn?.desktop) registerDesktopLogin(db, hub, row)
+    if (spec.signIn?.desktop)
+      registerDesktopLogin(db, hub, row, () => loginTaskReady(db, row))
     if (site) registerSignIn(row, site)
     const coordinator = withCoordinators(db, userId, [row])[0]?.coordinator
     hub.emit(userId, {
@@ -501,6 +502,31 @@ export function resumeVerdict(
     if (created === null || created >= askedAt) return "thread-moved-on"
   }
   return "ok"
+}
+
+// A profile change can close tabs. Check the original task before touching
+// Chrome, independently of the delivery-time check after owner approval.
+async function loginTaskReady(db: Db, q: AgentQuestion) {
+  const ctx = await opencodeContext(db, q.userId)
+  if (!ctx) return false
+  const [root, status, tail] = await Promise.all([
+    rootSession(ctx, q.threadId),
+    fetchSessionStatusMap(ctx.base, ctx.headers),
+    fetchJson(
+      ctx.base,
+      ctx.headers,
+      `/session/${encodeURIComponent(q.threadId)}/message?limit=${TAIL_MESSAGES}`,
+    ),
+  ])
+  const running = status?.[q.threadId]
+  return (
+    root?.id === q.threadId &&
+    !!status &&
+    (!running || running.type === "idle") &&
+    resumeVerdict(tail, q.createdAt) === "ok" &&
+    Array.isArray(tail) &&
+    tail.some((m) => m?.info?.role === "assistant" && m.info.id === q.messageId)
+  )
 }
 
 const resuming = new Set<string>()

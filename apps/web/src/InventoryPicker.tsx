@@ -1,3 +1,5 @@
+import { providerText } from "./provider-copy"
+import { useDashboardText } from "./dashboard-language"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { retiredModel } from "../../../packages/ai/src/model-lifecycle"
 import type { SpeechProfile } from "./voice-catalog"
@@ -59,16 +61,6 @@ type Inventory = {
   error?: InventoryError
 }
 
-const FAILED_REASON: Record<InventoryError, string> = {
-  unauthorized: "Refresh failed (API key rejected)",
-  forbidden: "Refresh failed (key lacks model-list permission)",
-  rate_limited: "Refresh failed (rate limited)",
-  timeout: "Refresh failed (timed out)",
-  network: "Refresh failed (provider unreachable)",
-  upstream: "Refresh failed (provider error)",
-  invalid: "Refresh failed (unexpected model list)",
-  invalid_account: "Refresh failed (invalid Cloudflare account ID)",
-}
 
 const interval = 15 * 60_000
 const empty: Inventory = {
@@ -232,6 +224,17 @@ export function InventoryPicker({
   placeholder,
   credentialsDirty = inventory.credentialsDirty,
 }: Props) {
+  const { tr } = useDashboardText()
+  const failedReasons: Record<InventoryError, string> = {
+    unauthorized: tr("Refresh failed (API key rejected)"),
+    forbidden: tr("Refresh failed (key lacks model-list permission)"),
+    rate_limited: tr("Refresh failed (rate limited)"),
+    timeout: tr("Refresh failed (timed out)"),
+    network: tr("Refresh failed (provider unreachable)"),
+    upstream: tr("Refresh failed (provider error)"),
+    invalid: tr("Refresh failed (unexpected model list)"),
+    invalid_account: tr("Refresh failed (invalid Cloudflare account ID)"),
+  }
   const id = useId()
   const [mode, setMode] = useState<"list" | "custom" | "search">("list")
   const trigger = useRef<HTMLButtonElement>(null)
@@ -245,7 +248,7 @@ export function InventoryPicker({
     loading,
     error: failureReason,
   } = credentialsDirty ? { ...empty, loading: false } : inventory
-  const labels = new Map(options.map((o) => [o.id, o.label]))
+  const labels = new Map(options.map((o) => [o.id, providerText(o.label, tr)]))
   const listed = status === "live" || status === "cached" || models.length > 0
   const choices = new Map<string, Choice>()
   const excluded = new Set(credentialsDirty ? [] : inventory.retiredIds)
@@ -266,7 +269,7 @@ export function InventoryPicker({
       const name = labels.get(m.id) || m.name || m.id
       choices.set(m.id, {
         name,
-        badge: [m.deprecated && "Deprecated", m.preview && "Preview"]
+        badge: [m.deprecated && tr("Deprecated"), m.preview && tr("Preview")]
           .filter(Boolean)
           .join(" · "),
       })
@@ -300,60 +303,60 @@ export function InventoryPicker({
   }
   const current = models.find((m) => m.id === value)
   const failedNote =
-    failureReason && Object.hasOwn(FAILED_REASON, failureReason)
-      ? FAILED_REASON[failureReason]
-      : "Refresh failed"
+    failureReason && Object.hasOwn(failedReasons, failureReason)
+      ? failedReasons[failureReason]
+      : tr("Refresh failed")
   const notes = [
     {
-      loading: "Loading models…",
-      live: "Provider list",
-      cached: "Cached list",
-      builtin: "Built-in list",
-      missing: "Credentials missing",
+      loading: tr("Loading models…"),
+      live: tr("Provider list"),
+      cached: tr("Cached list"),
+      builtin: tr("Built-in list"),
+      missing: tr("Credentials missing"),
       failed: failedNote,
     }[status],
   ]
   if ((status === "failed" || status === "missing") && choices.size) {
-    notes.push(listed ? "Using last known list" : "Using built-in list")
+    notes.push(listed ? tr("Using last known list") : tr("Using built-in list"))
   }
-  if (loading && status !== "loading") notes.push("Refreshing…")
+  if (loading && status !== "loading") notes.push(tr("Refreshing…"))
   if (updatedAt !== null) {
     const date = new Date(updatedAt)
-    const time = date.toLocaleTimeString([], {
+    const time = date.toLocaleTimeString(tr.locale, {
       hour: "numeric",
       minute: "2-digit",
     })
     const stamp =
       date.toDateString() === new Date().toDateString()
         ? time
-        : date.toLocaleDateString()
+        : date.toLocaleDateString(tr.locale)
     notes.push(stamp)
-    if (Date.now() - updatedAt >= interval) notes.push("May be stale")
+    if (Date.now() - updatedAt >= interval) notes.push(tr("May be stale"))
   }
-  if (hidden.size) notes.push(`${hidden.size} unsupported hidden`)
+  if (hidden.size) notes.push(tr("{0} unsupported hidden", hidden.size))
   const warnings: string[] = []
   const retired = current?.retired || retiredModel(value) || excluded.has(value)
-  if (retired) warnings.push("Retired · choose a replacement")
-  else if (hidden.has(value)) warnings.push("Unsupported")
-  else if (value && listed && !current) warnings.push("Not listed")
+  if (retired) warnings.push(tr("Retired · choose a replacement"))
+  else if (hidden.has(value)) warnings.push(tr("Unsupported"))
+  else if (value && listed && !current) warnings.push(tr("Not listed"))
   if (!retired && current?.deprecated)
     warnings.push(
       current.retiresAt
-        ? "Deprecated · " + new Date(current.retiresAt).toLocaleDateString()
-        : "Deprecated",
+        ? tr("Deprecated · ") + new Date(current.retiresAt).toLocaleDateString(tr.locale)
+        : tr("Deprecated"),
     )
   if (status === "cached" && failureReason) notes.push(failedNote)
-  if (current?.preview) warnings.push("Preview")
+  if (current?.preview) warnings.push(tr("Preview"))
   if (credentialsDirty) {
     if (!choices.size) notes.length = 0
-    notes.push("Save credentials to refresh models")
-  } else if (!loading && !choices.size) notes.push("No models available")
+    notes.push(tr("Save credentials to refresh models"))
+  } else if (!loading && !choices.size) notes.push(tr("No models available"))
 
   return (
     <div className="ob-inventory">
       <div className="ob-inventory-row">
         <div className="ob-inventory-field">
-          <label htmlFor={id}>{editing ? `${label} · custom ID` : label}</label>
+          <label htmlFor={id}>{editing ? tr("{0} · custom ID", label) : label}</label>
           {editing ? (
             <input
               id={id}
@@ -364,7 +367,7 @@ export function InventoryPicker({
               spellCheck={false}
               disabled={disabled}
               value={value}
-              placeholder={placeholder ?? "Model ID"}
+              placeholder={placeholder ?? tr("Model ID")}
               onInput={(e) => onChange(e.currentTarget.value)}
             />
           ) : (
@@ -379,7 +382,7 @@ export function InventoryPicker({
             >
               {!choices.has(value) && (
                 <option disabled value={value}>
-                  {value || placeholder || "Select a model"}
+                  {value || placeholder || tr("Select a model")}
                 </option>
               )}
               {[...choices].map(([key, { name, badge }]) => (
@@ -398,18 +401,18 @@ export function InventoryPicker({
             type="button"
             disabled={disabled}
             aria-expanded={searching}
-            aria-label={searching ? `Close ${label} search` : `Search ${label}`}
+            aria-label={searching ? tr("Close {0} search", label) : tr("Search {0}", label)}
             onClick={() => (searching ? closeSearch() : setMode("search"))}
           >
             {searching ? (
               <>
                 <CloseIcon />
-                Close
+                {tr("Close")}
               </>
             ) : (
               <>
                 <SearchIcon />
-                Search
+                {tr("Search")}
               </>
             )}
           </button>
@@ -423,7 +426,7 @@ export function InventoryPicker({
               setMode(editing ? "list" : "custom")
             }}
           >
-            {editing ? "List" : "Custom"}
+            {editing ? tr("List") : tr("Custom")}
           </button>
         )}
         <button
@@ -431,10 +434,10 @@ export function InventoryPicker({
           disabled={disabled || loading || credentialsDirty}
           title={
             credentialsDirty
-              ? "Save credentials to refresh models"
-              : "Refresh models"
+              ? tr("Save credentials to refresh models")
+              : tr("Refresh models")
           }
-          aria-label={`Refresh ${label} inventory`}
+          aria-label={tr("Refresh {0} inventory", label)}
           onClick={inventory.refresh}
         >
           <RefreshIcon />
@@ -468,8 +471,8 @@ export function InventoryPicker({
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
-            aria-label={`Search ${label} by name or ID`}
-            placeholder="Search by name or ID"
+            aria-label={tr("Search {0} by name or ID", label)}
+            placeholder={tr("Search by name or ID")}
             aria-describedby={`${id}-hint`}
             onInput={(e) => {
               setQuery(e.currentTarget.value)
@@ -484,14 +487,14 @@ export function InventoryPicker({
           <div id={`${id}-hint`} role="status">
             {matches.length ? (
               <>
-                {matches.length} of {choices.size}
+                {matches.length}{tr(" of ")}{choices.size}
                 <span className="ob-inventory-keys">
                   {" "}
-                  · ↑ ↓ navigate · Enter selects · Esc closes
+                  {tr("· ↑ ↓ navigate · Enter selects · Esc closes")}
                 </span>
               </>
             ) : (
-              "No matches. Try another name or ID."
+              tr("No matches. Try another name or ID.")
             )}
           </div>
           <div ref={results} className="ob-inventory-results">
@@ -541,6 +544,7 @@ function SpeechFallbacks({
   policy: AutoPolicy
   refresh: () => void
 }) {
+  const { tr } = useDashboardText()
   const [ids, setIds] = useState(policy.choices)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState("")
@@ -556,11 +560,11 @@ function SpeechFallbacks({
           body: JSON.stringify({ model, revision, choices: ids }),
         },
       )
-      setMessage("Saved")
+      setMessage(tr("Saved"))
       refresh()
     } catch (error) {
       setMessage(
-        error instanceof Error ? error.message : "Could not save replacements",
+        error instanceof Error ? error.message : tr("Could not save replacements"),
       )
     } finally {
       setBusy(false)
@@ -571,13 +575,11 @@ function SpeechFallbacks({
     <details className="ob-inventory-auto">
       <summary>
         {policy.choices.length
-          ? "Auto · approved replacements"
-          : "Pinned · configure automatic replacements"}
+          ? tr("Auto · approved replacements")
+          : tr("Pinned · configure automatic replacements")}
       </summary>
       <p>
-        After a confirmed retirement, use the first compatible choice in the
-        order you select. Provider rates may differ. Clear all choices to stay
-        pinned.
+        {tr("After a confirmed retirement, use the first compatible choice in the order you select. Provider rates may differ. Clear all choices to stay pinned.")}
       </p>
       {[...new Set([...ids, ...available])].map((id) => (
         <label key={id}>
@@ -596,7 +598,7 @@ function SpeechFallbacks({
           />
           {ids.includes(id) && ids.indexOf(id) + 1 + ". "}
           {id}
-          {!available.includes(id) && " (unavailable)"}
+          {!available.includes(id) && tr(" (unavailable)")}
         </label>
       ))}
       <button
@@ -606,7 +608,7 @@ function SpeechFallbacks({
         }
         onClick={() => void save()}
       >
-        Save replacements
+        {tr("Save replacements")}
       </button>
       <span role="status">{message}</span>
     </details>

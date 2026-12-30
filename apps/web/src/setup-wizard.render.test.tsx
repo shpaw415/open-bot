@@ -16,6 +16,7 @@ async function walk(
   ) => Promise<void>,
   step = "welcome",
   role: Me["role"] = "admin",
+  autoAvailable = true,
 ) {
   const { act } = await import("react")
   const { createRoot } = await import("react-dom/client")
@@ -51,9 +52,10 @@ async function walk(
       if (init?.method === "POST") return Response.json({code:"ABC123ABC123",url:`${origin}/#pair=ABC123ABC123.${"a".repeat(43)}`})
       if (init?.method === "PUT" && calls.filter(c => c.includes('"claim"')).length === 1)
         return Response.json({error:"not_approved"}, {status:409})
-      return Response.json({origin,editable:true,team:false,connected:init?.method==="PUT",chat:[{id:"inkling"}],credits:400,plan:"payg"})
+      return Response.json({origin,editable:true,team:false,connected:init?.method==="PUT",autoAvailable,
+        chat:[{id:autoAvailable ? "inkling" : "custom-acme.fast"}],credits:400,plan:autoAvailable ? "payg" : "plus"})
     }
-    if (url === "/api/models") return Response.json({ models: [model,{providerID:"open-bot-ai",modelID:"obai-auto"}] })
+    if (url === "/api/models") return Response.json({ models: [model,{providerID:"open-bot-ai",modelID:autoAvailable ? "obai-auto" : "obai-custom-acme.fast"}] })
     if (url === "/api/setup/laya") {
       if (failed) {
         failed = false
@@ -150,6 +152,21 @@ test("both plans carry pairing through a blocked popup; only approval saves Auto
     expect(calls.some(c=>c.startsWith("/api/setup/laya"))).toBe(false)
     expect(calls).toContain('/api/model {"providerID":"open-bot-ai","modelID":"obai-auto"}')
   }, "chat")
+})
+
+test("pairing with a custom model and no Workers AI never selects Auto", async () => {
+  localStorage.removeItem("setup-guide:wizard")
+  await walk(async (click, host, calls) => {
+    await click("Reprendre")
+    await click("Tout-en-un")
+    await click("Abonnement")
+    const { act } = await import("react")
+    for (let i = 0; i < 2; i++)
+      await act(async () => { window.dispatchEvent(new Event("focus")); await Bun.sleep(30) })
+    expect(calls.filter(c => c.includes('"claim"'))).toHaveLength(2)
+    expect(host.textContent).toContain("Auto est indisponible")
+    expect(calls.some(c => c.startsWith("/api/model "))).toBe(false)
+  }, "chat", "admin", false)
 })
 
 test("guide and voice are independent and the selected guide reaches setup chat", async () => {

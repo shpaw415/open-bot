@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { parseFavorites, toggleFavorite } from "./apps-grid"
@@ -200,6 +201,7 @@ export function PluginActionRow({
   threadId: string
   onOpen: (url: string, width: number | null) => void
 }) {
+  const { tr } = useDashboardText()
   const storageKey = `ob-plugin-action-favorites:${userId}`
   const counts = useBadges(actions, userId, threadId, subscribe)
   const [saved, setSaved] = useState<string[]>(() => {
@@ -278,7 +280,7 @@ export function PluginActionRow({
         aria-describedby={waiting ? `${id}-waiting` : undefined}
         title={
           waiting
-            ? "Ouvrez une conversation pour utiliser cette action"
+            ? tr("Ouvrez une conversation pour utiliser cette action")
             : `${action.pluginName} — ${action.label}`
         }
         onClick={() => {
@@ -330,7 +332,7 @@ export function PluginActionRow({
         {total > 0 && <span className="ob-plugin-action-badge">{total > 99 ? '99+' : total}</span>}
       </button>
       {open && createPortal(<div className="ob-toolbox-layer" onPointerDown={event => {if(event.target === event.currentTarget) close()}}>
-        <div className="ob-plugin-dropdown" role="dialog" aria-modal="true" aria-label="Outils" id={id} ref={panel} style={position}
+        <div className="ob-plugin-dropdown" role="dialog" aria-modal="true" aria-label={tr("Outils")} id={id} ref={panel} style={position}
           onKeyDown={event => {
             if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
             const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('.ob-plugin-action:enabled'))
@@ -339,19 +341,19 @@ export function PluginActionRow({
             const i = rows.indexOf(document.activeElement as HTMLButtonElement)
             rows[event.key === 'ArrowDown' ? (i+1)%rows.length : i <= 0 ? rows.length-1 : i-1]?.focus()
           }}>
-          <div className="ob-toolbox-title"><strong>Outils</strong><kbd>{keys}</kbd></div>
-          {actions.length >= 8 && <input type="search" autoComplete="off" aria-label="Rechercher un outil" placeholder="Rechercher un outil…" value={query} onChange={event => setQuery(event.target.value)} />}
+          <div className="ob-toolbox-title"><strong>{tr("Outils")}</strong><kbd>{keys}</kbd></div>
+          {actions.length >= 8 && <input type="search" autoComplete="off" aria-label={tr("Rechercher un outil")} placeholder={tr("Rechercher un outil…")} value={query} onChange={event => setQuery(event.target.value)} />}
       {!threadId && actions.some((action) => action.thread) && (
         <span id={`${id}-waiting`} className="ob-plugin-waiting">
-          Ouvrez un fil pour activer {actions.length === 1 ? "ce raccourci" : "les raccourcis grisés"}.
+          {tr("Ouvrez un fil pour activer ")}{actions.length === 1 ? tr("ce raccourci") : tr("les raccourcis grisés")}.
         </span>
       )}
           <div className="ob-plugin-hint" aria-live="polite">
             {favorites.length === LIMIT
-              ? "Retirez un favori pour en ajouter un autre."
-              : `Favoris · ${favorites.length}/${LIMIT}`}
+              ? tr("Retirez un favori pour en ajouter un autre.")
+              : tr("Favoris · {0}/{1}", favorites.length, LIMIT)}
           </div>
-          {!matches.length && <p>Aucun outil trouvé.</p>}
+          {!matches.length && <p>{tr("Aucun outil trouvé.")}</p>}
           {matches.map(action => {
             const key = action.key
             const selected = favorites.includes(key)
@@ -362,7 +364,7 @@ export function PluginActionRow({
                 <button
                   type="button"
                   className="ob-plugin-star"
-                  aria-label={`Favori : ${action.label} — ${action.pluginName}`}
+                  aria-label={tr("Favori : {0} — {1}", action.label, action.pluginName)}
                   aria-pressed={selected}
                   disabled={!selected && favorites.length === LIMIT}
                   onClick={() => star(key)}
@@ -372,7 +374,7 @@ export function PluginActionRow({
               </div>
             )
           })}
-          <button type="button" className="ob-toolbox-close" aria-label="Fermer" onClick={close}><CloseIcon /></button>
+          <button type="button" className="ob-toolbox-close" aria-label={tr("Fermer")} onClick={close}><CloseIcon /></button>
         </div>
       </div>,document.body)}
     </>

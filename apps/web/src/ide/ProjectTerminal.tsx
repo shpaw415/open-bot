@@ -1,3 +1,4 @@
+import { useDashboardText } from "../dashboard-language"
 import { useEffect, useMemo, useRef } from "react"
 import { useThemeMode } from "../theme"
 import { ensureDesktopReady } from "../api"
@@ -17,6 +18,7 @@ export function ProjectTerminal({
   project: ProjectInfo
   active?: boolean
 }) {
+  const { tr } = useDashboardText()
   const tokens = useToolPalette("terminal")
   const { mode } = useThemeMode()
   const hostRef = useRef<HTMLDivElement>(null)
@@ -89,11 +91,11 @@ export function ProjectTerminal({
           ws.send(JSON.stringify({ op: "resize", cols, rows }))
       })
 
-      term.write("Connecting to desktop…\r\n")
+      term.write(tr("Connecting to desktop…\r\n"))
       try {
         await ensureDesktopReady()
       } catch (e) {
-        if (!disposed) term.write(`Desktop unavailable: ${String(e).replace(/[\x00-\x1f]/g, " ")}\r\nReopen the terminal to retry.\r\n`)
+        if (!disposed) term.write(tr("Desktop unavailable: {0}\r\nReopen the terminal to retry.\r\n", String(e).replace(/[\x00-\x1f]/g, " ")))
         return
       }
       if (disposed) return
@@ -117,7 +119,7 @@ export function ProjectTerminal({
             }
             if (body.op === "exit") {
               if (body.note) term.write(`\r\n${body.note}\r\n`)
-              term.write("\r\nshell exited\r\n")
+              term.write(tr("\r\nshell exited\r\n"))
             }
           } catch {
             // ignore malformed control frames
@@ -131,10 +133,10 @@ export function ProjectTerminal({
         if (bytes.length > 0) term.write(bytes)
       }
       ws.onerror = () => {
-        term?.write("\r\nterminal connection failed\r\n")
+        term?.write(tr("\r\nterminal connection failed\r\n"))
       }
       ws.onclose = () => {
-        if (!disposed) term?.write("\r\nconnection closed\r\n")
+        if (!disposed) term?.write(tr("\r\nconnection closed\r\n"))
       }
     })()
 

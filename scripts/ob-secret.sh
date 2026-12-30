@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-OB_SECRET_CLI_CAPABILITIES="custom-slots,endpoints,plugin-store,provider-store,fetch,list-vault,capabilities,github-git"
-REQUEST_FLAGS="--session --operation --target --source --destination --method --expires-in --auth-header --query --endpoint --json --account --base-url"
+OB_SECRET_CLI_CAPABILITIES="custom-slots,endpoints,plugin-store,plugin-key-site,provider-store,fetch,list-vault,capabilities,github-git"
+REQUEST_FLAGS="--session --operation --target --source --destination --method --expires-in --auth-header --query --endpoint --json --account --base-url --key-site"
 FETCH_FLAGS="--endpoint --query --json"
 usage() {
   cat <<'HELP'
@@ -32,7 +32,13 @@ ob-secret request --session SESSION --operation OP [--target TARGET] [--source S
     SLUG is one of the plugin's manifest vaultCreate keys; config/KEY is one of
     its secret-typed settings. Optional --account A and --base-url URL ride a
     vault slug (never a config key). Approval saves the token straight into the
-    plugin's own configuration; the agent never sees the value.
+    plugin's own configuration without showing it to the agent.
+    For hands-free plugin setup only, add --key-site HTTPS_ORIGIN to offer
+    one-time approval for a missing API key in shared Chrome (less secure).
+    No account or base URL overrides. Never use for sign-in or other secrets.
+ob-secret plugin-save SESSION REQUEST_ID
+  After browser-approved only. Read one JSON object {origin,key} from stdin
+  and save it once to the approved plugin. Never put the key in arguments.
 ob-secret fetch SLOT [--endpoint 'GET https://api.example.com/items'] [--query name=value ... | --json JSON]
   Only for api/SERVICE/ALIAS or quick-tool/SERVICE/ALIAS with owner-enabled automation.
   Use exact approved parameter names (GET query or flat POST JSON scalars).
@@ -50,7 +56,7 @@ ob-secret list | vault      List protected slot metadata. Use --source SLOT for 
   cloudflare.token.verify   (no target)
   cloudflare.pages.retry    ACCOUNT_ID/PROJECT/DEPLOYMENT_ID (redeploys)
 ob-secret list SESSION | status REQUEST_ID | cancel REQUEST_ID
-Never pass credentials. End your turn after requesting; approval runs the
+Never pass credentials in arguments. End your turn after requesting; approval runs the
 operation once and the chat resumes with a status only.
 HELP
   exit "$1"
@@ -64,7 +70,7 @@ bad_flag() {
 }
 bad_cmd() {
   local cmd="$1"
-  printf 'ob-secret: unknown command %q (supported: capabilities, providers, vault, list, fetch, git, request, status, cancel)\n' "$cmd" >&2
+  printf 'ob-secret: unknown command %q (supported: capabilities, providers, vault, list, fetch, git, request, plugin-save, status, cancel)\n' "$cmd" >&2
   printf 'ob-secret: if a documented subcommand is missing, this desktop CLI may be stale — refresh the desktop image (`bun run images && bun run update`). Do not hand-roll curl to /api/secrets/*.\n' >&2
   usage 2
 }
@@ -99,8 +105,8 @@ case ${1:-} in
       '{
         cli: "ob-secret",
         capabilities: ($caps | split(",")),
-        commands: ["capabilities","providers","vault","list","fetch","git","request","status","cancel"],
-        requestFlags: ["--session","--operation","--target","--source","--destination","--method","--expires-in","--auth-header","--query","--endpoint","--json","--account","--base-url"],
+        commands: ["capabilities","providers","vault","list","fetch","git","request","plugin-save","status","cancel"],
+        requestFlags: ["--session","--operation","--target","--source","--destination","--method","--expires-in","--auth-header","--query","--endpoint","--json","--account","--base-url","--key-site"],
         fetchFlags: ["--endpoint","--query","--json"],
         gitCommands: ["grants","clone","fetch","pull","push","ls-remote"],
         operations: ["vault.store","vault.link","vault.revoke","api.request","quick-tool.use","chat.select","chat.default","voice.select","voice.speaker","voice.language","voice.test","provider.store","plugin.store","github.repo.check","github.git.read","github.git.push","cloudflare.token.verify","cloudflare.pages.retry"]
@@ -405,16 +411,33 @@ case ${1:-} in
     fi
     printf '%s\n' "$result"
     exit 0 ;;
+  plugin-save)
+    [[ $# == 3 && $2 =~ ^ses_[a-zA-Z0-9_-]+$ && $3 =~ ^sr_[a-f0-9-]+$ && ! -t 0 ]] || usage 2
+    # Only the fixed result reaches stdout. Never put the secret in argv,
+    # echo upstream input or print a server error body.
+    if ! head -c 8193 | jq -Rcse --arg sessionId "$2" '
+      if utf8bytelength > 8192 then error("too large") else fromjson end |
+      if type == "object" and keys == ["key","origin"]
+        and (.origin | type == "string") and (.key | type == "string" and length > 0 and length <= 4096)
+      then . + {$sessionId} else error("invalid input") end' 2>/dev/null |
+      curl -q -sf --max-time 45 -H "Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}" \
+        -H 'Content-Type: application/json' --data-binary @- "$base/$3/plugin-key" |
+      jq -e '.status == "accepted"' >/dev/null 2>&1; then
+      echo "Plugin key save unconfirmed. Check status before continuing. Do not replay." >&2
+      exit 1
+    fi
+    echo "Plugin key saved. Verify the connection."
+    exit 0 ;;
   request)
     shift
     session='' operation='' target='' source=''
     destination='' method='' expiry=''
     auth_header='' json='' query=()
-    account='' base_url=''
+    account='' base_url='' key_site=''
     endpoints=()
     while (( $# )); do
       case $1 in
-        --session|--operation|--target|--source|--destination|--method|--expires-in|--auth-header|--query|--endpoint|--json|--account|--base-url) ;;
+        --session|--operation|--target|--source|--destination|--method|--expires-in|--auth-header|--query|--endpoint|--json|--account|--base-url|--key-site) ;;
         *) bad_flag request "$1" "$REQUEST_FLAGS" ;;
       esac
       (( $# >= 2 )) || usage 2
@@ -430,6 +453,7 @@ case ${1:-} in
         --query) query+=("$2") ;;
         --endpoint) [[ -n $2 ]] || usage 2; endpoints+=("$2") ;;
         --json) [[ -n $2 ]] || usage 2; json=$2 ;;
+        --key-site) [[ $2 =~ ^https://[a-z0-9.-]+$ ]] || usage 2; key_site=$2 ;;
         --account) [[ -n $2 ]] || usage 2; account=$2 ;;
         --base-url) [[ -n $2 ]] || usage 2; base_url=$2 ;;
         *) bad_flag request "$1" "$REQUEST_FLAGS" ;;
@@ -437,6 +461,9 @@ case ${1:-} in
       shift 2
     done
     [[ -n $session && -n $operation ]] || usage 2
+    if [[ -n $key_site ]]; then
+      [[ $operation == plugin.store && -z $account$base_url ]] || usage 2
+    fi
     if [[ $operation == provider.store ]]; then
       [[ $target =~ ^(voice/[a-z0-9-]+|keys/[a-z0-9-]+(/gatewayToken)?)$ ]] || usage 2
       [[ -z $source$destination$method$expiry$auth_header$json$account$base_url ]] || usage 2
@@ -461,7 +488,7 @@ case ${1:-} in
     body=$(jq -cn --arg sessionId "$session" --arg operation "$operation" --arg target "$target" --arg source "$source" \
       --arg destination "$destination" --arg method "$method" --arg expiry "$expiry" \
       --arg authHeader "$auth_header" --arg json "$json" --argjson routes "$routes" \
-      --arg account "$account" --arg baseUrl "$base_url" --args \
+      --arg account "$account" --arg baseUrl "$base_url" --arg keySite "$key_site" --args \
       '{sessionId:$sessionId,operation:$operation,target:$target,source:$source}
        + (if $expiry == "" then {} else {expiresIn:($expiry|tonumber)} end)
        + (if $destination == "" then {} else {destination:$destination,method:$method} end)
@@ -469,6 +496,7 @@ case ${1:-} in
        + (if $authHeader == "" then {} else {authHeader:$authHeader} end)
        + (if $json == "" then {} else {json:$json} end)
        + (if $account == "" then {} else {account:$account} end)
+       + (if $keySite == "" then {} else {keySite:$keySite} end)
        + (if $baseUrl == "" then {} else {baseUrl:$baseUrl} end)
        + (if ($ARGS.positional|length)>0 then {query:$ARGS.positional} else {} end)' -- "${query[@]}")
     set -- -H 'Content-Type: application/json' --data "$body" "$base" ;;

@@ -1,0 +1,168 @@
+.ob-web-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.ob-web-search code {
+  color: var(--ob-text);
+}
+
+.ob-search-scope,
+.ob-search-locked,
+.ob-search-removal,
+.ob-search-saved,
+.ob-search-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ob-search-scope {
+  justify-self: start;
+  width: fit-content;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ob-accent) 11%, transparent);
+  color: var(--ob-text);
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.ob-web-search svg {
+  flex: none;
+}
+
+.ob-search-scope svg {
+  color: var(--ob-accent);
+}
+
+.ob-search-fields {
+  display: grid;
+  align-items: center;
+  gap: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ob-search-fields[data-provider="open-bot-ai"] {
+  grid-template-columns: minmax(16rem, 1fr) minmax(0, 2fr);
+}
+
+.ob-search-fields > :only-child {
+  grid-column: 1 / -1;
+}
+
+.ob-search-fields input::placeholder {
+  color: var(--ob-muted);
+  opacity: 1;
+}
+
+.ob-search-status {
+  --status-color: var(--ob-warning);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px 10px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--status-color) 36%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--status-color) 7%, transparent);
+}
+
+.ob-provider-field + .ob-search-status {
+  align-self: end;
+}
+
+.ob-search-status[data-state="checking"] {
+  --status-color: var(--ob-text-2);
+}
+
+.ob-search-status[data-state="available"],
+.ob-search-saved {
+  --status-color: var(--ob-success);
+}
+
+.ob-search-status > svg {
+  align-self: start;
+  color: var(--status-color);
+}
+
+.ob-search-status output {
+  font-weight: 600;
+}
+
+.ob-search-status p {
+  margin-top: 2px;
+  font-size: 0.8125rem;
+}
+
+.ob-search-removal {
+  color: var(--ob-warning);
+}
+
+.ob-search-saved {
+  color: var(--status-color);
+}
+
+.ob-web-search [role="alert"] {
+  color: var(--ob-danger);
+}
+
+.ob-search-buttons {
+  flex-shrink: 0;
+}
+
+@container provider-card (width < 50rem) {
+  .ob-search-fields[data-provider="open-bot-ai"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container provider-card (width < 38rem) {
+  .ob-search-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ob-web-search .ob-provider-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .ob-search-buttons {
+    justify-content: end;
+  }
+}
+
+@container provider-card (width < 30rem) {
+  .ob-search-status {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .ob-search-status button {
+    grid-column: 1 / -1;
+  }
+
+  .ob-search-buttons {
+    flex-wrap: wrap;
+  }
+  .ob-search-buttons button {
+    flex: 1 0 auto;
+    max-width: 100%;
+  }
+}
+
+/* The setup sheet stays dark even when the dashboard uses its light theme. */
+.ly-sheet .ob-web-search {
+  --text-secondary: 203, 168, 255;
+  --text-secondary-main: var(--text-secondary);
+  --bg-secondary: var(--text-secondary);
+  --bg-secondary-main: var(--text-secondary);
+  --ob-text-2: var(--ob-muted);
+  --ob-elevated: #20192a;
+  --ob-border: #50465d;
+  --ob-accent: rgb(var(--text-secondary));
+  --ob-warning: #e5b56f;
+  --ob-success: #7fd39a;
+  --ob-danger: #ffc2b7;
+  margin: 0;
+}

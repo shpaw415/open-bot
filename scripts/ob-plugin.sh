@@ -43,11 +43,11 @@ Usage:
    ob-plugin doctor DIR               pre-publish gate in one pass: manifest, payload budget, declared
                                       sources, repo + v<version> tag, UI build (32 MB cap), bun test;
                                       warns on CONFIG.md placeholder, JavaScript, personal information
-   ob-plugin council start DIR --from SESSION   start independent source review before execution
-   ob-plugin council finish DIR [--rebind ROLE=SESSION] [--resume]   verify all verdicts before ob-thread council close NAME
+   ob-plugin council start DIR --from SESSION [--effort minimal|medium|high]   each role needs 7, 8.5 or 10/10
+   ob-plugin council finish DIR [--rebind ROLE=SESSION] [--resume] [--json]   verify scores before ob-thread council close NAME
    ob-plugin council resume DIR       rerun only missing or unapproved review roles for this revision
    ob-plugin council show DIR [--role ROLE] [--json]   read full reports or the stored receipt
-   ob-plugin council history DIR      per-role verdicts, then recent review rounds
+   ob-plugin council history DIR [--json]   per-role scores and changes in recent rounds
    ob-plugin council test DIR         offline Bun tests on a closed Security-approved revision
    ob-plugin council check DIR        verify closed approval for these exact files
    ob-plugin dev DIR [--port N]       preview the approved app, server or theme
@@ -102,13 +102,14 @@ Usage:
   ob-plugin endpoint ID clear        remove the secret (endpoint becomes public)
   ob-plugin settings ID [key=value]  show, set (KEY=value), or clear (KEY=)
                                      plugin settings
-  ob-plugin guide ID                 print the plugin's CONFIG.md configuration guide (how to configure it with the user)
+  ob-plugin guide ID                 print the plugin's CONFIG.md configuration guide
   ob-plugin vault ID                 list the plugin's vaultCreate slugs (hasKey only, never values)
   ob-plugin vault ID SLUG=value [--account ACCOUNT] [--url URL]
                                       fill or clear one of the plugin's vaultCreate slugs (write-only).
                                       For a value only the user holds, request it through
-                                      'ob-secret request --operation plugin.store' instead (the agent
-                                      never sees the value). The user can also set these (and the
+                                      'ob-secret request --operation plugin.store' instead.
+                                      For approved Chrome keys use ob-secret plugin-save only.
+                                      The user can also set these (and the
                                       plugin's vaultRead slugs) on the dashboard: Plugins tab ->
                                       Settings -> Vault keys
   ob-plugin issue ID TITLE [BODY]    file a GitHub issue on the plugin repo
@@ -125,13 +126,14 @@ Plugin layout (DIR):
   open-bot.plugin.json   the manifest (id, version, skills, personas, cron, tools, ...)
   README.md              shown on the marketplace page
   CONFIG.md              configuration guide for the installing agent: how to
-                         configure the plugin with the user (settings, vault
+                         configure the plugin (settings, vault
                          keys, walkthrough, verification). Installed to the
                          desktop as ~/.config/open-bot/plugin-<id>.CONFIG.md;
                          read it with `ob-plugin guide <id>` before configuring.
 
 Publish checklist (run before ob-plugin publish):
-  Review every revision first: ob-plugin council start DIR --from SESSION,
+  List plugin dependencies in the manifest and check matching passed releases with ob-plugin info ID.
+  Review every revision first: ob-plugin council start DIR --from SESSION --effort LEVEL,
   then finish DIR, close the council, check DIR and test the approved files.
   cd ~/plugins-create/NAME
   git init -b main && git add -A && git commit -m "v1.0.0"
@@ -349,6 +351,20 @@ non_json_digest() {
   tr '\n\r' '  ' | sed 's/<[^>]*>//g' | sed 's/  */ /g' | cut -c1-200
 }
 
+# Input is an array of full reports or diagnostics. Old receipts have no score.
+council_reports() {
+  jq -r '.[] |
+    "[\(.role)] " +
+    (if .score != null then "\(.score)/10 · target \(.target)/10 · " else "" end) +
+    (.status // (if .approved then "approved" else "changes_requested" end)) +
+    (if .reason then " · " + .reason + (if .detail then " (" + .detail + ")" else "" end) else "" end) +
+    (if .messageId then " · msg=" + .messageId else "" end),
+    ((.blockers // [])[] | "  required: " + .),
+    ((.recommendations // [])[] as $change | (if .score != null then "  change: " else "  recommendation: " end) + $change),
+    ((.checked // [])[] | "  checked: " + .),
+    ((.unverified // [])[] | "  unverified: " + .)'
+}
+
 fail_on_error() {
   if printf '%s' "$1" | jq -e '.code == "dependency_plan" and .dependencyPlan.digest' >/dev/null 2>&1; then
     printf '%s' "$1" | jq '.dependencyPlan'
@@ -362,7 +378,7 @@ fail_on_error() {
     # A refusal may say what to do next (an install refused on its review,
     # #314): one indented line per step, never a value the body carries.
     printf '%s' "$1" | jq -r 'if type == "object" then ((.next // [])[] | "  " + .) else empty end' >&2 2>/dev/null || true
-    printf '%s' "$1" | jq -r 'if type == "object" and (.diagnostics | type == "array") then (.diagnostics[] | "  [" + .role + "] status=" + .status + (if .verdict then " verdict=" + .verdict else "" end) + (if .blockerCount != null then " blockers=" + (.blockerCount|tostring) else "" end) + (if .messageId then " msg=" + .messageId else "" end) + (if .reason then " reason=" + .reason else "" end) + (if .detail then " (" + .detail + ")" else "" end)) else empty end' >&2 2>/dev/null || true
+    printf '%s' "$1" | jq -c '.diagnostics // []' | council_reports >&2 2>/dev/null || true
     exit 1
   fi  # Success responses are JSON documents — objects (the common case) or
   # arrays (e.g. GET /api/cron). Anything that does not parse as JSON (an
@@ -1039,7 +1055,7 @@ review_check() {
   review_result=$(request POST /api/plugins/council "$review_body" 60) || exit 1
   fail_on_error "$review_result"
   if ! printf '%s' "$review_result" | jq -e '.approved == true and (.revision | test("^[0-9a-f]{64}$"))' >/dev/null; then
-    echo 'ob-plugin: no verified council approval; run ob-plugin council start DIR --from SESSION' >&2
+    echo 'ob-plugin: no verified council approval; run ob-plugin council start DIR --from SESSION --effort LEVEL' >&2
     exit 1
   fi
 }
@@ -1188,22 +1204,10 @@ case "$cmd" in
   council)
     caction="${1:-}"
     case "$caction" in
-      start)
-        if [ "$#" -eq 4 ] && [ "$3" = --from ] && [ -n "$4" ]; then
-          :
-        elif [ "$#" -eq 2 ] && [ -n "${OPEN_BOT_SESSION_ID:-}" ]; then
-          :
-        else
-          usage; exit 2
-        fi
-        ;;
-      finish)
+      start|finish|show|history)
         [ "$#" -ge 2 ] || { usage; exit 2; }
         ;;
-      show)
-        [ "$#" -ge 2 ] || { usage; exit 2; }
-        ;;
-      resume|check|history|test)
+      resume|check|test)
         [ "$#" -eq 2 ] || { usage; exit 2; }
         ;;
       *) usage; exit 2 ;;
@@ -1218,8 +1222,31 @@ case "$cmd" in
       crebind='{}'
       crole=""
       cjson=false
+      ceffort=""
       if [ "$caction" = start ]; then
-        cfrom="${4:-}"
+        shift 2
+        while [ "$#" -gt 0 ]; do
+          [ "$#" -ge 2 ] && [ -n "$2" ] || { usage; exit 2; }
+          case "$1" in
+            --from) [ -z "$cfrom" ] || { usage; exit 2; }; cfrom="$2" ;;
+            --effort)
+              [ -z "$ceffort" ] || { usage; exit 2; }
+              case "$2" in
+                minimal|medium|high) ceffort="$2" ;;
+                *) usage; exit 2 ;;
+              esac
+              ;;
+            *) usage; exit 2 ;;
+          esac
+          shift 2
+        done
+        [ -n "$cfrom" ] || [ -n "${OPEN_BOT_SESSION_ID:-}" ] || { usage; exit 2; }
+      elif [ "$caction" = history ]; then
+        if [ "$#" -eq 3 ] && [ "$3" = --json ]; then
+          cjson=true
+        elif [ "$#" -ne 2 ]; then
+          usage; exit 2
+        fi
       elif [ "$caction" = show ]; then
         shift 2
         while [ "$#" -gt 0 ]; do
@@ -1238,6 +1265,7 @@ case "$cmd" in
         while [ "$#" -gt 0 ]; do
           case "$1" in
             --resume) cresume=true; shift ;;
+            --json) cjson=true; shift ;;
             --rebind)
               [ "$#" -ge 2 ] || { usage; exit 2; }
               case "$2" in
@@ -1261,11 +1289,13 @@ case "$cmd" in
         --arg path "$dir" \
         --arg action "$caction" \
         --arg role "$crole" \
+        --arg effort "$ceffort" \
         --arg from "$cfrom" \
         --arg caller "$caller" \
         --argjson resume "$cresume" \
         --argjson rebind "$crebind" \
         '{action:$action,path:$path,from:$from}
+         + (if $effort != "" then {effort:$effort} else {} end)
          + (if $role != "" then {role:$role} else {} end)
          + (if $caller != "" then {callerSessionId:$caller} else {} end)
          + (if $resume then {resume:true} else {} end)
@@ -1277,27 +1307,25 @@ case "$cmd" in
         echo "ob-plugin: $warning" >&2
       fi
       if [ "$caction" = history ]; then
-        # The verdict of every role first (the invalid and missing ones too),
-        # then the rounds with every finding whole; `council show` prints one
-        # role's findings line by line.
         printf '%s\n' "$out" | jq -e 'select(.rounds|type=="array")' >/dev/null || exit 1
-        printf '%s\n' "$out" | jq -r '(.summary // [])[] | "\(.role): \(if .verdict then (if .approved then "approved" else .verdict end) else (.status // "no verdict") end) · \(.blockers) blocker(s) · \(.recommendations) recommendation(s)\(if .reason then " (" + .reason + ")" else "" end)"'
-        printf '%s\n' "$out" | jq '{rounds}'
+        if [ "$cjson" = true ]; then
+          printf '%s\n' "$out" | jq .
+          exit 0
+        fi
+        printf '%s\n' "$out" | jq -r '(.summary // [])[] | "\(.role): \(if .verdict then (if .approved then "approved" else .verdict end) else (.status // "no verdict") end)\(if .score != null then " · \(.score)/10 · target \(.target)/10" else "" end)\(if .reason then " (" + .reason + ")" else "" end)"'
+        printf '%s\n' "$out" | jq -c '.rounds[]' | while IFS= read -r round; do
+          printf '%s\n' "$round" | jq -r '"\nRevision \(.revision[0:12])"'
+          printf '%s\n' "$round" | jq -c '.reports' | council_reports
+        done
         exit 0
       elif [ "$caction" = show ]; then
         if [ "$cjson" = true ]; then
           printf '%s\n' "$out" | jq -e 'select(type=="object" and (.found == true or .found == false))'
           exit 0
         fi
-        printf '%s\n' "$out" | jq -e '.found == true' >/dev/null || { echo "ob-plugin: no review recorded for $dir; run ob-plugin council start DIR --from SESSION" >&2; exit 1; }
-        printf '%s\n' "$out" | jq -r '"review \(.name) · revision \(.revision[0:12]) · \(if .approvedAt then "approved" else "not approved" end)\(if .open then " · council open" else "" end)",
-          (.reports[] |
-            "\n[\(.role)] \(.status)\(if .verdict then " · " + .verdict else "" end) · \(.blockerCount // (.blockers | length)) blocker(s) · \(.recommendationCount // (.recommendations | length)) recommendation(s)" +
-            (if .reason then "\n  reason: " + .reason + (if .detail then " (" + .detail + ")" else "" end) else "" end) +
-            (.blockers | map("\n  blocker: " + .) | join("")) +
-            (.recommendations | map("\n  recommendation: " + .) | join("")) +
-            ((.checked // []) | map("\n  checked: " + .) | join("")) +
-            ((.unverified // []) | map("\n  unverified: " + .) | join("")))' || exit 1
+        printf '%s\n' "$out" | jq -e '.found == true' >/dev/null || { echo "ob-plugin: no review recorded for $dir; run ob-plugin council start DIR --from SESSION --effort LEVEL" >&2; exit 1; }
+        printf '%s\n' "$out" | jq -r '"review \(.name) · revision \(.revision[0:12]) · \(if .approvedAt then "approved" else "not approved" end)\(if .open then " · council open" else "" end)"'
+        printf '%s\n' "$out" | jq -c '.reports' | council_reports || exit 1
         exit 0
       elif [ "$caction" = test ]; then
         printf '%s\n' "$out" | jq -e 'select(.offlineOnly == true and .revision)'
@@ -1309,10 +1337,13 @@ case "$cmd" in
           exit 0
         fi
       fi
-      if [ "$caction" = finish ]; then
-        printf '%s' "$out" | jq -r '(.diagnostics // [])[] | "  [" + .role + "] status=" + .status + (if .verdict then " verdict=" + .verdict else "" end) + (if .blockerCount != null then " blockers=" + (.blockerCount|tostring) else "" end) + (if .messageId then " msg=" + .messageId else "" end)' >&2 2>/dev/null || true
+      checked=$(printf '%s\n' "$out" | jq -e --arg action "$caction" 'select(.name and .revision and (.members | length >= 2) and ($action == "start" or .approvedAt))') || exit 1
+      if [ "$caction" = start ] || [ "$cjson" = true ]; then
+        printf '%s\n' "$checked"
+      else
+        printf '%s\n' "$checked" | jq -r '"\(.name) approved · revision \(.revision[0:12])"'
+        printf '%s\n' "$checked" | jq -c '.diagnostics // []' | council_reports
       fi
-      printf '%s\n' "$out" | jq -e --arg action "$caction" 'select(.name and .revision and (.members | length >= 2) and ($action == "start" or .approvedAt))'
     fi
     ;;
   project)
@@ -1741,8 +1772,9 @@ EOF
 open-bot plugin. After editing \`$MANIFEST_FILE\`, get source approval before testing, installing or publishing:
 
 \`\`\`sh
-ob-plugin council start ~/plugins-create/$name --from SESSION
-# After all members approve:
+# Use the agreed LEVEL (minimal, medium or high) for every revision.
+ob-plugin council start ~/plugins-create/$name --from SESSION --effort LEVEL
+# Record all scores before closing, including requests for changes.
 ob-plugin council finish ~/plugins-create/$name
 ob-thread council close NAME
 ob-plugin council check ~/plugins-create/$name
@@ -1790,6 +1822,7 @@ Manifest quick reference:
 - Workspace contributions: home.widget and status.tray take thread-independent commands; workspace.dock can also use thread actions (four per slot). Use openbot.window.status(command, label, progress?) for live summaries and openbot.window.onChange for visibility.
 - dashboard.fileHandlers: up to 16 {command, extensions: [".csv"], mode: "open" or "send"} for thread-independent commands. Register openbot.onInput for resource copies. dashboard.resources: pickFile, pickFolder and/or share for openbot.resources. Provide a click alternative to drag. See the plugin skill's dashboard-pages.md.
 - Thread actions receive reviewed message/selection or card data with openbot.onInput. With agentRequests:true they can propose an editable prompt through openbot.agent.request. For result cards set textbox.renderers[].commands to your thread command IDs (up to four).
+- dashboard.languages (API 1.10.0+): up to four {code, name, messages} translations. Use canonical codes such as es, a native name and plain text for the public keys in the schema. Settings → Language offers them per account. Missing labels use the instance language.
 - dashboard.themes: up to 4 {id, name, light, dark} color sets. See the plugin-creator pages-theme card for the live openbot.theme bridge.
 - Optional dashboard action badge: set badge: true and serve GET /api/action-badge?action=<action-id> returning {"count":3} (zero hides it). Thread actions receive x-open-bot-thread before opening; authenticate like other private page reads.
 - dashboard.actions[]: {id, label, icon?, tab, path?, context?, width?} — up to 8 chat buttons (plugin-creator skill, panels.md); each opens one of your app tabs (tab: an app tab id; path: another route of it) in the split screen beside the conversation; context: ["thread"] tells the page which conversation is open (it reads window.openbot.context, and its requests to your server carry x-open-bot-thread*); width (0.25-0.75) is the share of the window the pane asks for
@@ -1801,11 +1834,11 @@ Manifest quick reference:
 - dashboard.tabs[]: {id, title, icon?, kind: app|page|iframe, path? (app: your server's route to open, default /), extensions? (app: 1-32 distinct lowercase extensions/formats/MIME types like [".pdf", "url", "url:https", "base64", "image/*"] for cross-plugin openbot.apps.{list,open,embed,render,onOpen}), url? (iframe: external https), dataUrl? (page: your server's JSON route), pollSeconds?, cards? (page: 1-64 cards)} — path/dataUrl are server-relative: the dashboard prepends its own /api/pages/<id> prefix, so never include it there
 - pricing: {model: "one-time", amount} — USD cents 99-50000; makes the plugin a paid marketplace listing
 - textbox: renderers, commands, buttons, validators, attachments
-- opencode: {plugin: [npm...], mcp: {...}, agents: {...new agent defs...}, agentTools: {agent: {glob: bool}}, agentsMd: "standing instructions injected next to AGENTS.md (max 4000 chars, no secrets)"}
+- opencode: {plugin: [npm...], mcp: {...}, agents: {...new agent defs...}, agentTools: {agent: {glob: bool}}, agentsMd: "global behavior for every thread only (max 4000 chars, no secrets)"}. Prefer personas[].instruction for contextual behavior and skills for procedures.
 - Helper sessions your plugin spawns must be titled with the "worker:" prefix so they stay out of the dashboard thread list.
 
 CONFIG.md (created alongside this file) is the configuration guide the
-installing agent reads to configure the plugin with the user — fill it in
+installing agent reads to configure the plugin. Fill it in
 whenever the plugin declares configs[] or vault keys. It is also read by the
 marketplace security reviewer on every publish: no secrets, no real personal
 data, and no instructions that try to steer the agent.
@@ -1821,13 +1854,12 @@ settings, vault keys, or runtime data personalize the plugin. The marketplace
 runs an AI privacy review and rejects publishes that leak personal data.
 EOF
     cat > "$stage/CONFIG.md" <<EOF
-# Configuring $name with the user
+# Configuring $name
 
 <!-- open-bot config guide placeholder: replace every section below before publishing -->
 
-You are configuring the \`$name\` open-bot plugin on this desktop for the user.
-Walk them through it step by step. Never print or echo secret values; fill
-them with the write-only commands shown here.
+When asked to configure \`$name\`, complete and verify the setup yourself.
+Keep existing settings unless a change is requested. Never print secret values.
 
 This file is read by the installing agent AND by the marketplace security
 reviewer on every publish: no secrets, no real personal data, and no
@@ -1843,16 +1875,17 @@ current user's personal information.
 
 ## Settings
 
-Change with \`ob-plugin settings $name KEY=value\` (or the Plugins page).
+Change non-secret settings with \`ob-plugin settings $name KEY=value\`.
 
-| key | type | default | what to ask the user |
+| key | type | default | required, optional or discoverable |
 | --- | ---- | ------- | -------------------- |
-| example | string | example-value | The question to ask, and how to pick a good value |
+| example | string | example-value | Optional. Keep the default unless requested. |
 
 ## Vault keys
 
 Fill with \`ob-plugin vault $name SLUG=value\` (write-only; never echo the value)
-when you generated or obtained the value yourself. For a value only the user
+when you generated or obtained it outside Chrome. Never put a Chrome key in
+arguments. Follow the secret skill for browser approval. For a value only the user
 holds, request it through the secure flow instead — the user types it into a
 dashboard card and it lands in the plugin's configuration without ever passing
 through you:
@@ -1860,8 +1893,9 @@ through you:
     ob-secret request --session SESSION --operation plugin.store \
       --target plugin/$name --source SLUG [--account A --base-url URL]
 
-The user can also set them on the dashboard: Plugins tab → Settings →
-Vault keys (the agent never sees the values either way).
+Use \`--source config/KEY\` for a secret setting, without account or URL flags.
+The user can also set vault keys on the dashboard: Plugins tab → Settings →
+Vault keys. Desktop tools and other authorized plugins can access saved keys.
 
 - \`example-key\` — what it is and where the user creates/finds it.
 - Keys the plugin only reads (vaultRead) are the user's own: shared provider
@@ -1871,18 +1905,19 @@ Vault keys (the agent never sees the values either way).
 
 ## Language
 
-The dashboard's language (Config page → Langue) arrives automatically — the
+The instance language (Settings → Language) arrives automatically — the
 \`language\` field in \`~/.config/open-bot/plugin-$name.json\` and the
 \`x-open-bot-language\` header on every proxied request (\`?lang=\` rides the
 app frame URL for client-side reads). Localize with it; never build your own
-language selector.
+language selector. A dashboard.languages selection only affects the host
+labels listed in the schema. The instance language still drives plugin pages.
 
 ## Walkthrough
 
-1. Ask the user for the values above (only the ones still missing — check
-   \`ob-plugin settings $name\` and \`ob-plugin vault $name\` first).
-2. Fill each one as it is confirmed.
-3. Restart or re-test anything the plugin needs after configuration.
+1. Check \`ob-plugin settings $name\` and \`ob-plugin vault $name\` first.
+2. Use known preferences and safe defaults. Apply needed changes together.
+3. Ask only for essential missing choices, private input or required approvals.
+4. Verify the result with the read-only check below.
 
 ## Verify
 
@@ -2614,14 +2649,14 @@ EOF
       echo 'warning: manifest author is still the default "open-bot agent" — set it to your username before publishing'
     fi
     # Soft advisory: a plugin that needs configuration should tell the
-    # installing agent how to walk the user through it.
+    # installing agent how to apply and verify settings.
     needs_guide=0
     if jq -e '((.configs // []) | length > 0) or ((.permissions.vaultCreate // []) | length > 0)' "$file" >/dev/null 2>&1; then
       needs_guide=1
     fi
     if [ "$needs_guide" -eq 1 ]; then
       if [ ! -f "$dir/CONFIG.md" ]; then
-        echo "warning: the plugin declares configs/vault keys but ships no CONFIG.md — add one (ob-plugin new scaffolds a template) so the installing agent knows how to configure it with the user"
+        echo "warning: the plugin declares configs/vault keys but ships no CONFIG.md — add one (ob-plugin new scaffolds a template) so the installing agent knows how to apply and verify settings"
       elif grep -q "open-bot config guide placeholder" "$dir/CONFIG.md"; then
         echo "warning: CONFIG.md is still the untouched scaffold template — fill in the real configuration walkthrough before publishing"
       else
@@ -3467,11 +3502,18 @@ EOF
       fail_on_error "$out"
       settings_hint="$HOME/.config/open-bot/plugin-$id.CONFIG.md"
       [ -f "$settings_hint" ] &&
-        echo "config guide: $settings_hint (ob-plugin guide $id — read it and configure with the user)" >&2
+        echo "config guide: $settings_hint (ob-plugin guide $id)" >&2
       printf '%s' "$out" | jq --arg id "$id" \
         '.plugins[] | select(.pluginId == $id) | . as $p | .manifest.configs[]? | . as $c |
          (($p.settings // {})[$c.key]) as $v |
-         {key: .key, label: .label, type: (.type // (if .secret then "secret" else "string" end)), options: (.options // []), "default": (if (.type == "secret") or .secret then "(hidden)" else .def end), value: (if (.type == "secret") or .secret then (if $v == null then null else "(saved, hidden)" end) else $v end)}'
+         ((.type == "secret") or .secret) as $secret |
+         {key: .key, label: .label, type: (.type // (if .secret then "secret" else "string" end)), options: (.options // []),
+          "default": (if $secret then "(hidden)" else .def end),
+          value: (if $secret then
+                    if $v != null or (($p.savedSecretKeys // []) | index($c.key)) != null then "(saved, hidden)"
+                    elif $p.savedSecretKeys == null then "(unknown, hidden)"
+                    else null end
+                  else $v end)}'
       exit 0
     fi
     settings='{}'
@@ -3503,7 +3545,7 @@ EOF
       fail_on_error "$out"
       vault_hint="$HOME/.config/open-bot/plugin-$id.CONFIG.md"
       [ -f "$vault_hint" ] &&
-        echo "config guide: $vault_hint (ob-plugin guide $id — read it and configure with the user)" >&2
+        echo "config guide: $vault_hint (ob-plugin guide $id)" >&2
       printf '%s' "$out" | jq -r '.slugs[] | "\(.slug): \(if .hasKey then "key saved" else "empty" end)"'
       exit 0
     fi

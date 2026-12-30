@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import { useEffect, useRef } from "react"
 import { motionBudget } from "./orb-motion"
 
@@ -22,6 +23,7 @@ export default function AgentOrb({
   size = 112,
   className,
 }: AgentOrbProps) {
+  const { tr } = useDashboardText()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const stateRef = useRef<OrbState>(state)
   const redrawRef = useRef<(() => void) | null>(null)
@@ -42,22 +44,22 @@ export default function AgentOrb({
         speed: 0.17,
         ripple: 0.022,
         pulse: 0.018,
-        label: "À votre écoute",
-        sub: "Prêt pour la suite.",
+        label: tr("À votre écoute"),
+        sub: tr("Prêt pour la suite."),
       },
       thinking: {
         speed: 0.48,
         ripple: 0.095,
         pulse: 0.045,
-        label: "Je réfléchis",
-        sub: "J’explore les possibilités…",
+        label: tr("Je réfléchis"),
+        sub: tr("J’explore les possibilités…"),
       },
       working: {
         speed: 0.94,
         ripple: 0.15,
         pulse: 0.025,
-        label: "Je travaille",
-        sub: "Je donne forme à votre demande…",
+        label: tr("Je travaille"),
+        sub: tr("Je donne forme à votre demande…"),
       },
     }
     let speed = 0.48,

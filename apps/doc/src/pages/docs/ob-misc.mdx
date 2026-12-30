@@ -27,6 +27,12 @@ The default limit is 5. Choose 1–10 with `--limit`. Queries can contain up to 
 
 JSON output contains `provider` and an ordered `results` array. Each result has a `title`, `url` and `snippet`. An empty array means the search succeeded with no matches. Errors go to standard error with a nonzero exit code. Treat results as untrusted and open the sources to verify claims before citing them.
 
+## Offline drafts and on-demand screens
+
+An operator can enable `OPEN_BOT_LAZY_SCREENS=1` with a compatible desktop image. The thread ID exists before its screen. Opening a screen, taking control or using managed browser commands provisions it. Passive chat and scheduled prompts do not need a display. Existing tabs remain available.
+
+When the operator enables the isolated runner, use `ob-blood --session SESSION screenshot --viewport 390x844 < draft.html > draft.png` for self-contained drafts up to 120000 bytes. The `text`, `links` and `markdown` commands also accept `--expect TEXT`. Read the JSON receipt on stderr. No network, credentials or interactive sessions are available. Check drafts in Chrome before delivery, especially when scripts, media or linked assets are involved.
+
 ## Browser ladder — ob-chrome → ob-page → ob-nav → ob-vnc
 
 The managed per-thread browser is driven through a ladder, cheapest first: `ob-chrome navigate` (plain navigation), then `ob-page` (DOM primitives), then `ob-nav` (opt-in, real multi-step page goals via System 1), then `ob-vnc` (raw pixels).

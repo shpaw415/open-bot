@@ -1,3 +1,4 @@
+import { useDashboardText } from "../dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
 import Select from "@shpaw415/mui-lite/Select"
@@ -29,6 +30,7 @@ import type { AdminUser, UsageBody } from "./types"
 
 // An error boundary cannot catch a rejected chart chunk or async init.
 function UsageChart({ option, label }: { option: object; label: string }) {
+  const { tr } = useDashboardText()
   const ref = useRef<HTMLDivElement>(null)
   const [failed, setFailed] = useState(false)
   const signature = JSON.stringify(option)
@@ -57,9 +59,9 @@ function UsageChart({ option, label }: { option: object; label: string }) {
   }, [signature, failed])
   return failed ? (
     <div>
-      Chart unavailable. Exact counts are shown below.{" "}
+      {tr("Chart unavailable. Exact counts are shown below.")}{" "}
       <Button size="small" onClick={() => setFailed(false)}>
-        Retry chart
+        {tr("Retry chart")}
       </Button>
     </div>
   ) : (
@@ -105,6 +107,7 @@ export function UsageTab({
   selectedId: string | null
   onSelect: (id: string) => void
 }) {
+  const { tr } = useDashboardText()
   const [themeRef, width] = useElementWidth<HTMLDivElement>()
   const [defaultTheme, setTheme] = useState<ChartTheme>({
     text: "#1c1b1f",
@@ -137,11 +140,11 @@ export function UsageTab({
       }}
     >
       {loading ? (
-        <output aria-label="Loading usage">
+        <output aria-label={tr("Loading usage")}>
           <Skeleton height={260} />
         </output>
       ) : !usage ? (
-        <output>Usage unavailable. Refresh the admin page to retry.</output>
+        <output>{tr("Usage unavailable. Refresh the admin page to retry.")}</output>
       ) : (
         <Stack spacing={1.5}>
           {usage.subscriptionUsage && usage.subscriptionUsage.length > 0 ? (
@@ -157,15 +160,14 @@ export function UsageTab({
                       variant="subtitle1"
                       sx={{ mb: 0.5 }}
                     >
-                      Shared team subscription limits
+                      {tr("Shared team subscription limits")}
                     </Typography>
                     <Typography
                       variant="caption"
                       color="textSecondary"
                       sx={{ display: "block", mb: 1.25 }}
                     >
-                      5-hour and weekly rolling limits for the shared team
-                      account. Alerts fire at ≤ {threshold}% remaining.
+                      {tr("5-hour and weekly rolling limits for the shared team account. Alerts fire at ≤ ")}{threshold}{tr("% remaining.")}
                     </Typography>
                     <Stack spacing={1.25}>
                       {usage.subscriptionUsage.map((item) => {
@@ -195,7 +197,7 @@ export function UsageTab({
                                     className="ob-sub-badge"
                                     data-tone="critical"
                                   >
-                                    ≤ {threshold}% left
+                                    ≤ {threshold}{tr("% left")}
                                   </span>
                                 ) : null}
                               </div>
@@ -212,7 +214,7 @@ export function UsageTab({
                             <SubscriptionUsageMeters
                               item={item}
                               threshold={threshold}
-                              fr={false}
+                              fr={tr.fr}
                               grid
                               now={now}
                             />
@@ -222,8 +224,8 @@ export function UsageTab({
                             >
                               <span>
                                 {item.stale
-                                  ? `Cached${ago ? ` · ${ago}` : ""}`
-                                  : `Updated ${ago || "just now"}`}
+                                  ? tr("Cached{0}", ago ? ` · ${ago}` : "")
+                                  : tr("Updated {0}", ago || "just now")}
                               </span>
                             </div>
                           </div>
@@ -237,36 +239,35 @@ export function UsageTab({
           ) : null}
           <Paper variant="outlined" sx={{ p: 1.5 }}>
             <Typography component="h2" variant="subtitle1">
-              Proxy tokens by user · {usage.days} days (UTC)
+              {tr("Proxy tokens by user · ")}{usage.days}{tr(" days (UTC)")}
             </Typography>
             <Typography variant="caption" color="textSecondary">
-              OpenBot LLM proxy only. Provider logins inside a desktop are not
-              included.
+              {tr("OpenBot LLM proxy only. Provider logins inside a desktop are not included.")}
             </Typography>
             {usage.totals.totalTokens > 0 ? (
               <UsageChart
-                label="Daily proxy tokens for all users"
+                label={tr("Daily proxy tokens for all users")}
                 option={fleetOption(daily, theme)}
               />
             ) : (
-              <p>No proxy tokens recorded for this period.</p>
+              <p>{tr("No proxy tokens recorded for this period.")}</p>
             )}
             <strong>
-              {count(usage.totals.totalTokens)} tokens ·{" "}
-              {count(usage.totals.calls)} calls across all users
+              {count(usage.totals.totalTokens)}{tr(" tokens ·")}{" "}
+              {count(usage.totals.calls)}{tr(" calls across all users")}
             </strong>
             <details>
               <summary style={{ cursor: "pointer", paddingBlock: 8 }}>
-                Daily counts by user
+                {tr("Daily counts by user")}
               </summary>
               <div style={{ maxHeight: 280, overflow: "auto" }}>
                 <table style={{ width: "100%", textAlign: "right" }}>
                   <thead>
                     <tr>
-                      <th>Day (UTC)</th>
-                      <th>User</th>
-                      <th>Tokens</th>
-                      <th>Calls</th>
+                      <th>{tr("Day (UTC)")}</th>
+                      <th>{tr("User")}</th>
+                      <th>{tr("Tokens")}</th>
+                      <th>{tr("Calls")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -297,7 +298,7 @@ export function UsageTab({
           <Paper variant="outlined" sx={{ p: 1.5, minWidth: 0 }}>
             <Select
               name="admin-usage-user"
-              label="User"
+              label={tr("User")}
               value={selectedUser?.id ?? ""}
               sx={{ mt: 1, width: "100%", maxWidth: 360 }}
               onSelect={(value: string) => onSelect(value)}
@@ -307,7 +308,7 @@ export function UsageTab({
                 : [
                     {
                       id: "",
-                      email: users.length ? "Select a user" : "No users",
+                      email: users.length ? tr("Select a user") : tr("No users"),
                     },
                     ...users,
                   ]
@@ -320,8 +321,8 @@ export function UsageTab({
             {selectedUser && summary ? (
               <>
                 <Typography component="h2" variant="subtitle1" sx={{ my: 1 }}>
-                  {selectedUser.email} · {count(summary.total)} tokens ·{" "}
-                  {count(summary.calls)} calls
+                  {selectedUser.email} · {count(summary.total)}{tr(" tokens ·")}{" "}
+                  {count(summary.calls)}{tr(" calls")}
                 </Typography>
                 {summary.total > 0 && (
                   <Stack
@@ -333,10 +334,10 @@ export function UsageTab({
                       sx={{ p: 1.5, flex: 1.4, minWidth: 0 }}
                     >
                       <Typography variant="subtitle1">
-                        Daily tokens by kind
+                        {tr("Daily tokens by kind")}
                       </Typography>
                       <UsageChart
-                        label="Daily tokens by kind"
+                        label={tr("Daily tokens by kind")}
                         option={kindAreaOption(daily, selectedUser.id, theme)}
                       />
                     </Paper>
@@ -345,10 +346,10 @@ export function UsageTab({
                       sx={{ p: 1.5, flex: 1, minWidth: 0 }}
                     >
                       <Typography variant="subtitle1">
-                        Prompt vs completion tokens
+                        {tr("Prompt vs completion tokens")}
                       </Typography>
                       <UsageChart
-                        label="Prompt vs completion tokens by kind"
+                        label={tr("Prompt vs completion tokens by kind")}
                         option={kindBarOption(daily, selectedUser.id, theme)}
                       />
                     </Paper>
@@ -357,23 +358,22 @@ export function UsageTab({
                 {kinds.length ? (
                   kinds.map(([kind, sum]) => (
                     <Typography key={kind} variant="body2" sx={{ mt: 1 }}>
-                      <strong>{kind}</strong> · {count(sum.totalTokens)} tokens
-                      ({count(sum.promptTokens)} prompt,{" "}
-                      {count(sum.completionTokens)} completion) ·{" "}
-                      {count(sum.calls)} calls
+                      <strong>{kind}</strong> · {count(sum.totalTokens)}{tr(" tokens (")}{count(sum.promptTokens)}{tr(" prompt,")}{" "}
+                      {count(sum.completionTokens)}{tr(" completion) ·")}{" "}
+                      {count(sum.calls)}{tr(" calls")}
                     </Typography>
                   ))
                 ) : (
                   <output>
-                    No proxy activity for this user in this period.
+                    {tr("No proxy activity for this user in this period.")}
                   </output>
                 )}
               </>
             ) : (
               <p>
                 {users.length
-                  ? "Select a user to see activity by kind."
-                  : "No users available."}
+                  ? tr("Select a user to see activity by kind.")
+                  : tr("No users available.")}
               </p>
             )}
           </Paper>

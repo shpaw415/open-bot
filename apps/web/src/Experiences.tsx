@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Typography from "@shpaw415/mui-lite/Typography"
@@ -19,14 +20,9 @@ type Row = {
   plugin?: string
   promoted?: string
 }
-const labels = {
-  enabled: "Learn and recall with Open-Bot",
-  consolidate: "Group matching titles",
-  suggest: "Suggest promotion",
-}
 type Catalog = {
   items: Row[]
-  settings: Record<keyof typeof labels, boolean>
+  settings: Record<"enabled" | "consolidate" | "suggest", boolean>
   partial: boolean
   error?: string
 }
@@ -54,6 +50,12 @@ const field = {
   boxSizing: "border-box" as const,
 }
 export function Experiences() {
+  const { tr } = useDashboardText()
+  const labels = {
+    enabled: tr("Learn and recall with Open-Bot"),
+    consolidate: tr("Group matching titles"),
+    suggest: tr("Suggest promotion"),
+  }
   const [data, setData] = useState<Catalog>()
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -75,7 +77,7 @@ export function Experiences() {
     try {
       await job()
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unable to load experiences.")
+      setError(e instanceof Error ? e.message : tr("Unable to load experiences."))
     } finally {
       setBusy(false)
     }
@@ -97,13 +99,13 @@ export function Experiences() {
       catalog.partial ||
       catalog.skills.some((s) => s.name.toLowerCase() === slug.toLowerCase())
     )
-      throw Error("Choose a new skill name with a complete catalog.")
+      throw Error(tr("Choose a new skill name with a complete catalog."))
     const current = await post<{ revision: string }>({
       action: "read",
       id: row.id,
     })
     if (current.revision !== draft.revision)
-      throw Error("Lesson changed. Refresh before promoting.")
+      throw Error(tr("Lesson changed. Refresh before promoting."))
     const receipt = await api<{ state: string }>("/api/skills", {
       method: "PUT",
       body: JSON.stringify({
@@ -114,7 +116,7 @@ export function Experiences() {
       }),
     })
     setNotice(
-      `${slug}: ${receipt.state === "accepted" ? "pending sync" : "saved"}.`,
+      `${slug}: ${receipt.state === "accepted" ? tr("pending sync") : tr("saved")}.`,
     )
     await post({
       action: "promoted",
@@ -127,8 +129,8 @@ export function Experiences() {
   }
   return (
     <ConfigSection
-      title="Experiences"
-      description="Private lessons from past tasks. Review shortcuts and recovery steps before turning them into skills."
+      title={tr("Experiences")}
+      description={tr("Private lessons from past tasks. Review shortcuts and recovery steps before turning them into skills.")}
     >
       <Stack spacing={1.5}>
         <div>
@@ -142,7 +144,7 @@ export function Experiences() {
               })
             }
           >
-            {busy ? "Working…" : data ? "Refresh" : "View experiences"}
+            {busy ? tr("Working…") : data ? tr("Refresh") : tr("View experiences")}
           </Button>
         </div>
         {error && <Alert severity="error">{error}</Alert>}
@@ -151,13 +153,12 @@ export function Experiences() {
           <>
             {data.error && <Alert severity="warning">{data.error}</Alert>}
             {data.partial && (
-              <Alert severity="warning">Showing a partial library.</Alert>
+              <Alert severity="warning">{tr("Showing a partial library.")}</Alert>
             )}
             <Typography variant="body2">
-              {data.items.length} lessons ·{" "}
-              {data.items.reduce((n, x) => n + x.ok, 0)} successful reuses ·{" "}
-              {data.items.filter((x) => x.status === "stale").length} need
-              review
+              {data.items.length}{tr(" lessons ·")}{" "}
+              {data.items.reduce((n, x) => n + x.ok, 0)}{tr(" successful reuses ·")}{" "}
+              {data.items.filter((x) => x.status === "stale").length}{tr(" need review")}
             </Typography>
             {(Object.keys(labels) as (keyof typeof labels)[]).map((k) => (
               <label key={k}>
@@ -180,22 +181,20 @@ export function Experiences() {
               </label>
             ))}
             <Typography variant="caption">
-              These settings control the Open-Bot helper. OpenViking session
-              capture runs independently.
+              {tr("These settings control the Open-Bot helper. OpenViking session capture runs independently.")}
             </Typography>
             {draft ? (
               <Stack spacing={1}>
                 <strong style={{ overflowWrap: "anywhere" }}>
-                  {row ? label(row.id) : `Copy from ${draft.id}`}
+                  {row ? label(row.id) : tr("Copy from {0}", draft.id)}
                 </strong>
                 {!row && (
                   <Typography variant="body2">
-                    Keep only the reusable lesson (up to 1,400 characters). The
-                    skill stays intact.
+                    {tr("Keep only the reusable lesson (up to 1,400 characters). The skill stays intact.")}
                   </Typography>
                 )}
                 <textarea
-                  aria-label="Lesson"
+                  aria-label={tr("Lesson")}
                   style={field}
                   rows={8}
                   value={text}
@@ -209,7 +208,7 @@ export function Experiences() {
                         disabled={busy || !dirty}
                         onClick={() => change("edit", { body: text })}
                       >
-                        Save edit
+                        {tr("Save edit")}
                       </Button>
                       <Button
                         disabled={busy || dirty}
@@ -219,20 +218,20 @@ export function Experiences() {
                           )
                         }
                       >
-                        {row.status === "disabled" ? "Enable" : "Disable"}
+                        {row.status === "disabled" ? tr("Enable") : tr("Disable")}
                       </Button>
                       <Button
                         disabled={busy || dirty}
                         onClick={() => {
                           if (
                             window.confirm(
-                              "Have you checked this lesson against the current environment?",
+                              tr("Have you checked this lesson against the current environment?"),
                             )
                           )
                             change("verify")
                         }}
                       >
-                        Mark checked
+                        {tr("Mark checked")}
                       </Button>
                       <Button
                         color="error"
@@ -240,13 +239,13 @@ export function Experiences() {
                         onClick={() => {
                           if (
                             window.confirm(
-                              `Permanently delete ${row.id} from OpenViking?`,
+                              tr("Permanently delete {0} from OpenViking?", row.id),
                             )
                           )
                             change("delete", { confirm: row.id })
                         }}
                       >
-                        Delete
+                        {tr("Delete")}
                       </Button>
                     </>
                   ) : (
@@ -261,19 +260,19 @@ export function Experiences() {
                           })
                           setNotice(
                             result.duplicate
-                              ? "Already in the library."
-                              : "Lesson copied.",
+                              ? tr("Already in the library.")
+                              : tr("Lesson copied."),
                           )
                           setDraft(undefined)
                           await reload()
                         })
                       }
                     >
-                      Copy lesson
+                      {tr("Copy lesson")}
                     </Button>
                   )}
                   <Button disabled={busy} onClick={() => setDraft(undefined)}>
-                    {dirty ? "Discard changes" : "Close"}
+                    {dirty ? tr("Discard changes") : tr("Close")}
                   </Button>
                 </div>
                 {row && ["verified", "preferred"].includes(row.status) && (
@@ -281,8 +280,8 @@ export function Experiences() {
                     <input
                       style={field}
                       autoComplete="off"
-                      placeholder="New personal skill name"
-                      aria-label="New personal skill name"
+                      placeholder={tr("New personal skill name")}
+                      aria-label={tr("New personal skill name")}
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                     />
@@ -290,7 +289,7 @@ export function Experiences() {
                       disabled={busy || dirty || !name.trim()}
                       onClick={() => run(promote)}
                     >
-                      Promote to personal skill
+                      {tr("Promote to personal skill")}
                     </Button>
                   </>
                 )}
@@ -303,8 +302,8 @@ export function Experiences() {
                     type="search"
                     autoComplete="off"
                     style={field}
-                    aria-label="Filter experiences"
-                    placeholder="Filter by task or status"
+                    aria-label={tr("Filter experiences")}
+                    placeholder={tr("Filter by task or status")}
                     value={filter}
                     onChange={(e) => setFilter(e.target.value)}
                   />
@@ -345,14 +344,14 @@ export function Experiences() {
                         · {x.status} {x.promoted ?? x.plugin}{" "}
                         {data.settings.suggest &&
                           x.status === "preferred" &&
-                          " · Consider promoting"}
+                          tr(" · Consider promoting")}
                         <Typography variant="body2">
-                          {x.ok} successes · {x.failed} failures{" "}
+                          {x.ok}{tr(" successes · ")}{x.failed}{tr(" failures")}{" "}
                           {x.verified
-                            ? `· Checked ${new Date(x.verified).toLocaleDateString()}`
+                            ? tr("· Checked {0}", new Date(x.verified).toLocaleDateString(tr.locale))
                             : ""}{" "}
                           {x.baseline && x.lastSteps
-                            ? `· ${x.baseline} → ${x.lastSteps} observed tool calls`
+                            ? tr("· {0} → {1} observed tool calls", x.baseline, x.lastSteps)
                             : ""}
                         </Typography>
                       </div>
@@ -378,15 +377,15 @@ export function Experiences() {
                       )
                       if (list.partial)
                         setNotice(
-                          "Only part of the skill catalog is available.",
+                          tr("Only part of the skill catalog is available."),
                         )
                     })
                   }
                 >
-                  Review legacy shortcuts
+                  {tr("Review legacy shortcuts")}
                 </Button>
                 {legacy?.length === 0 &&
-                  "No shortcut- or refine- skills found."}
+                  tr("No shortcut- or refine- skills found.")}
                 {legacy?.map((id) => (
                   <Button
                     key={id}

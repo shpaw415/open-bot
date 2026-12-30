@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Db, openDatabase, type User } from "@open-bot/db"
 import { pluginSecretsFor } from "./plugin-secret-store"
-import type { PluginSecretTarget } from "./secret-requests"
+import { type PluginSecretTarget, SecretRequests } from "./secret-requests"
 
 let db: Db
 const dir = mkdtempSync(join(tmpdir(), "ob-plugin-secret-"))
@@ -179,4 +179,91 @@ test("a disabled or removed plugin refuses at submit", async () => {
   expect((await secrets.apply(user.id, fresh, token, {})).result).toBe(
     "refused",
   )
+})
+
+test("reinstalling the same plugin invalidates an empty key request", async () => {
+  const secrets = pluginSecretsFor(db, user, hub)
+  const before = secrets.target(user.id, "weather-pro", "config", "apiKey")!
+  db.deleteInstalledPlugin(user.id, "weather-pro")
+  install()
+  expect((await secrets.apply(user.id, before, token, {})).result).toBe(
+    "refused",
+  )
+  expect(db.pluginSettings(user.id, "weather-pro")).toEqual([])
+})
+
+test("browser setup accepts install-time blank rows and saves only once to each destination", async () => {
+  const bucket = new SecretRequests()
+  const plugins = pluginSecretsFor(db, user, hub)
+  const origin = "https://dashboard.test"
+  const sessionId = "ses_a"
+  const keySite = "https://console.weather.test"
+  const post = async (path: string, body: object, dashboard = false) => {
+    const url = new URL("/api/secrets/requests" + path, origin)
+    const payload = JSON.stringify({ sessionId, ...body })
+    return bucket.handle(
+      new Request(url, {
+        method: "POST",
+        headers: {
+          origin,
+          "content-type": "application/json",
+          "content-length": String(payload.length),
+        },
+        body: payload,
+      }),
+      url,
+      {
+        plugins,
+        userId: user.id,
+        origin: dashboard ? origin : null,
+        valid: async () => true,
+        changed() {},
+        wake() {},
+      },
+    )
+  }
+  const empty = {
+    apiKey: "",
+    accountId: "",
+    baseUrl: "",
+    gatewayId: "",
+    gatewayToken: "",
+    gatewaySlug: "",
+  }
+  db.setUserKey(user.id, "weather-key", {
+    ...empty,
+    baseUrl: "https://other.test",
+  })
+  expect(
+    plugins.target(user.id, "weather-pro", "vault", "weather-key")
+      ?.browserEligible,
+  ).toBe(false)
+  db.setUserKey(user.id, "weather-key", empty)
+  db.setPluginSetting(user.id, "weather-pro", "apiKey", "")
+  try {
+    for (const source of ["weather-key", "config/apiKey"]) {
+      const body = {
+        operation: "plugin.store",
+        target: "plugin/weather-pro",
+        source,
+        keySite,
+      }
+      const res = await post("", body)
+      expect(res.status).toBe(201)
+      const { id } = await res.json()
+      expect((await post(`/${id}/browser`, { origin: keySite }, true)).ok).toBe(
+        true,
+      )
+      const saved = await post(`/${id}/plugin-key`, {
+        origin: keySite,
+        key: token,
+      })
+      expect(await saved.json()).toEqual({ status: "accepted" })
+      expect((await post("", body)).status).toBe(400)
+    }
+    expect(db.getUserKey(user.id, "weather-key")?.apiKey).toBe(token)
+    expect(db.pluginSettings(user.id, "weather-pro")[0]?.value).toBe(token)
+  } finally {
+    bucket.clear()
+  }
 })

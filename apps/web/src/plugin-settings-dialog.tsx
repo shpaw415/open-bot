@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Divider from "@shpaw415/mui-lite/Divider"
@@ -45,6 +46,7 @@ function VaultKeyRow({
   onSaved: (fields: Record<string, string>) => void
   report: DraftReport
 }) {
+  const { tr } = useDashboardText()
   const [apiKey, setApiKey] = useState("")
   const [accountId, setAccountId] = useState(status.accountId)
   const [baseUrl, setBaseUrl] = useState(status.baseUrl)
@@ -67,7 +69,7 @@ function VaultKeyRow({
       setBaseUrl(fields.baseUrl ?? "")
       onSaved(fields)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "could not save")
+      setError(caught instanceof Error ? caught.message : tr("could not save"))
     } finally {
       setBusy(false)
     }
@@ -95,18 +97,17 @@ function VaultKeyRow({
             {status.slug}
           </Typography>
           <Chip size="small" variant="outlined">
-            shared provider key
+            {tr("shared provider key")}
           </Chip>
           <Chip
             size="small"
             variant="outlined"
             color={status.hasKey ? "success" : undefined}
-            label={status.hasKey ? "set" : "not set"}
+            label={status.hasKey ? tr("set") : tr("not set")}
           />
         </Stack>
         <Typography variant="caption" color="textSecondary">
-          Managed on the Config page Keys tab — set it there once and every
-          plugin that reads it picks it up.
+          {tr("Managed on the Config page Keys tab — set it there once and every plugin that reads it picks it up.")}
         </Typography>
       </Stack>
     )
@@ -126,17 +127,17 @@ function VaultKeyRow({
         <Chip
           size="small"
           variant="outlined"
-          label={status.access === "create" ? "plugin key" : "reads your key"}
+          label={status.access === "create" ? tr("plugin key") : tr("reads your key")}
         />
         <Chip
           size="small"
           variant="outlined"
           color={status.hasKey ? "success" : undefined}
-          label={status.hasKey ? "set" : "not set"}
+          label={status.hasKey ? tr("set") : tr("not set")}
         />
       </Stack>
       <TextField
-        label="API key"
+        label={tr("API key")}
         type="password"
         value={apiKey}
         disabled={busy}
@@ -144,14 +145,14 @@ function VaultKeyRow({
       />
       <Stack direction="row" spacing={1}>
         <TextField
-          label="Account ID (optional)"
+          label={tr("Account ID (optional)")}
           value={accountId}
           disabled={busy}
           onChange={(event) => setAccountId(event.currentTarget.value)}
           sx={{ flex: 1 }}
         />
         <TextField
-          label="Base URL (optional)"
+          label={tr("Base URL (optional)")}
           value={baseUrl}
           disabled={busy}
           onChange={(event) => setBaseUrl(event.currentTarget.value)}
@@ -173,7 +174,7 @@ function VaultKeyRow({
             })
           }
         >
-          Save
+          {tr("Save")}
         </Button>
         {status.hasKey || dirty ? (
           <Button
@@ -184,7 +185,7 @@ function VaultKeyRow({
               void save({ apiKey: "", accountId: "", baseUrl: "" })
             }
           >
-            Clear
+            {tr("Clear")}
           </Button>
         ) : null}
       </Stack>
@@ -199,6 +200,7 @@ function WebhookSection({
   pluginId: string
   report: DraftReport
 }) {
+  const { tr } = useDashboardText()
   const [path, setPath] = useState<string | null>(null)
   const [secured, setSecured] = useState(false)
   const [loaded, setLoaded] = useState(false)
@@ -218,7 +220,7 @@ function WebhookSection({
       })
       .catch(() => {
         setLoaded(true)
-        setError("could not load the webhook state")
+        setError(tr("could not load the webhook state"))
       })
   }, [pluginId])
 
@@ -233,7 +235,7 @@ function WebhookSection({
       setSecured(body.secured)
       setSecret("")
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "could not save")
+      setError(caught instanceof Error ? caught.message : tr("could not save"))
     } finally {
       setBusy(false)
     }
@@ -254,19 +256,15 @@ function WebhookSection({
     <>
       <Divider />
       <Stack direction="row" spacing={1} alignItems="center">
-        <Typography variant="subtitle2">Public endpoint</Typography>
+        <Typography variant="subtitle2">{tr("Public endpoint")}</Typography>
         <Chip
-          label={secured ? "secret-protected" : "public"}
+          label={secured ? tr("secret-protected") : "public"}
           size="small"
           color={secured ? "success" : undefined}
         />
       </Stack>
       <Typography variant="caption" color="textSecondary">
-        Your plugin's server, reachable like a normal website — pages, APIs,
-        streams, and WebSockets. Requests wake the desktop if asleep. Append
-        ?ob_async=1 to answer 202 immediately, or send the secret as the
-        X-Open-Bot-Webhook-Secret header on /hooks/&lt;user-id&gt;/{pluginId}/…
-        instead.
+        {tr("Your plugin's server, reachable like a normal website — pages, APIs, streams, and WebSockets. Requests wake the desktop if asleep. Append ?ob_async=1 to answer 202 immediately, or send the secret as the X-Open-Bot-Webhook-Secret header on /hooks/<user-id>/{0}/… instead.", pluginId)}
       </Typography>
       <Stack direction="row" spacing={1} alignItems="center">
         <TextField
@@ -280,12 +278,12 @@ function WebhookSection({
           disabled={busy}
           onClick={() => void navigator.clipboard.writeText(url)}
         >
-          Copy
+          {tr("Copy")}
         </Button>
       </Stack>
       <Stack direction="row" spacing={1} alignItems="center">
         <TextField
-          label="Optional secret"
+          label={tr("Optional secret")}
           value={secret}
           disabled={busy}
           type="password"
@@ -293,14 +291,14 @@ function WebhookSection({
           sx={{ flexGrow: 1 }}
         />
         <Button disabled={busy} onClick={generateSecret}>
-          Generate
+          {tr("Generate")}
         </Button>
         <Button
           variant="contained"
           disabled={busy || !secret.trim()}
           onClick={() => void saveSecret(secret)}
         >
-          {secured ? "Replace" : "Set"}
+          {secured ? tr("Replace") : tr("Set")}
         </Button>
         {secured ? (
           <Button
@@ -308,7 +306,7 @@ function WebhookSection({
             color="error"
             onClick={() => void saveSecret("")}
           >
-            Remove
+            {tr("Remove")}
           </Button>
         ) : null}
       </Stack>
@@ -326,6 +324,7 @@ export function PluginSettingsDialog({
   onClose: () => void
   onRefresh?: () => Promise<void> | void
 }) {
+  const { tr } = useDashboardText()
   const settingsTitleId = useId()
   const [values, setValues] = useState<Record<string, string>>(() => {
     const out: Record<string, string> = {}
@@ -361,7 +360,7 @@ export function PluginSettingsDialog({
     if (
       !busy &&
       !pending &&
-      (!dirty || window.confirm("Discard unsaved plugin changes?"))
+      (!dirty || window.confirm(tr("Discard unsaved plugin changes?")))
     )
       onClose()
   }
@@ -395,7 +394,7 @@ export function PluginSettingsDialog({
       void onRefresh?.()
       onClose()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "could not save")
+      setError(caught instanceof Error ? caught.message : tr("could not save"))
     } finally {
       setBusy(false)
     }
@@ -411,7 +410,7 @@ export function PluginSettingsDialog({
     >
       <Stack spacing={2} sx={{ p: 3 }}>
         <Typography variant="h6" id={settingsTitleId}>
-          {plugin.name} {vaultSlugs.length > 0 ? "settings & keys" : "settings"}
+          {plugin.name} {vaultSlugs.length > 0 ? tr("settings & keys") : tr("settings")}
         </Typography>
         {(plugin.manifest.configs ?? []).map((config) => {
           const type = config.type ?? (config.secret ? "secret" : "string")
@@ -492,17 +491,16 @@ export function PluginSettingsDialog({
           {vaultSlugs.length > 0 ? (
             <>
               <Divider />
-              <Typography variant="subtitle2">Vault keys</Typography>
+              <Typography variant="subtitle2">{tr("Vault keys")}</Typography>
               <Typography variant="caption" color="textSecondary">
-                Secrets this plugin uses. Values are write-only — never shown
-                again after saving.
+                {tr("Secrets this plugin uses. Values are write-only — never shown again after saving.")}
               </Typography>
               {vaultError ? (
                 <Alert
                   severity="error"
-                  action={<Button onClick={loadVault}>Retry</Button>}
+                  action={<Button onClick={loadVault}>{tr("Retry")}</Button>}
                 >
-                  Could not load vault keys.
+                  {tr("Could not load vault keys.")}
                 </Alert>
               ) : null}
               {vault?.map((status) => (
@@ -536,14 +534,14 @@ export function PluginSettingsDialog({
         </fieldset>
         {otherDraft ? (
           <Alert severity="info">
-            Save your key or endpoint changes separately before saving settings.
+            {tr("Save your key or endpoint changes separately before saving settings.")}
           </Alert>
         ) : null}
         {error ? <Alert severity="error">{error}</Alert> : null}
       </Stack>
       <DialogActions>
         <Button onClick={close} disabled={busy || pending}>
-          Cancel
+          {tr("Cancel")}
         </Button>
         <Button
           variant="contained"
@@ -551,7 +549,7 @@ export function PluginSettingsDialog({
           startIcon={busy ? <CircularProgress size={1} /> : undefined}
           onClick={() => void save()}
         >
-          {busy ? "Saving…" : "Save"}
+          {busy ? tr("Saving…") : tr("Save")}
         </Button>
       </DialogActions>
     </AccessibleDialog>

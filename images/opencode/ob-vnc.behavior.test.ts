@@ -127,7 +127,7 @@ exit 0`,
     script,
     source
       .replaceAll("/run/open-bot/screens", join(root, "screens"))
-      .replaceAll("/opt/open-bot/screen-heal.sh", join(bin, "heal.sh"))
+      .replaceAll(". /opt/open-bot/screen-guard.sh", join(bin, "heal.sh"))
       .replaceAll("/home/agent/.open-bot", join(home, ".open-bot")),
   )
   chmodSync(script, 0o755)

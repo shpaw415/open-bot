@@ -348,14 +348,24 @@ async function openPdfViaIntent(filePath: string) {
   }
 }
 
-/** Flow D: Open a specific known app or another tab of your own plugin. */
+/** Flow D: Open a specific known app, launch in the Universal Modal (API 1.9.0), or open another tab of your own plugin. */
 async function openSpecific(filePath: string) {
   if (!ob?.supports("apps.open")) return
   await ob.apps.open({
     app: "pdf-viewer:viewer",
     path: "/view",
     params: { file: `filepath:${filePath}`, page: 1 },
-    target: "split", // or "current" to replace this pane
+    target: "split", // "split" | "current" | "modal" (API 1.9.0; pair with modalSize?: "compact"|"medium"|"large")
+  })
+}
+
+async function openInUniversalModal() {
+  // Feature-check "apps.open.modal" (API 1.9.0); see embedded-dashboards.md for rate limits, cooldowns & cross-plugin consent.
+  if (!ob?.supports("apps.open.modal")) return
+  await ob.apps.open({
+    app: "pdf-viewer:viewer",
+    target: "modal",
+    modalSize: "large",
   })
 }
 

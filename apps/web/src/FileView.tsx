@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { type PointerEvent, type Ref, useEffect, useState } from "react"
@@ -23,6 +24,7 @@ type TextState =
 
 /** Fetches a text-ish body (markdown/code/log…) for in-pane rendering. */
 function useFileText(src: string, enabled: boolean): TextState {
+  const { tr } = useDashboardText()
   const [body, setBody] = useState<TextState>({ state: "loading" })
   useEffect(() => {
     if (!enabled) return
@@ -31,7 +33,7 @@ function useFileText(src: string, enabled: boolean): TextState {
     void (async () => {
       try {
         const res = await fetch(src)
-        if (!res.ok) throw new Error("fetch failed")
+        if (!res.ok) throw new Error(tr("fetch failed"))
         const text = await res.text()
         if (!cancelled)
           setBody({ state: "ready", ...truncateTextPreview(text) })
@@ -50,6 +52,7 @@ function useFileText(src: string, enabled: boolean): TextState {
  * text monospaced, media inline, PDF in the browser viewer, the rest as a
  * download offer. `src` is the served file URL behind `path`. */
 export function FilePreviewBody({ path, src }: { path: string; src: string }) {
+  const { tr } = useDashboardText()
   const kind = filePreviewKind(path)
   const text = useFileText(src, kind === "markdown" || kind === "text")
   if (kind === "image")
@@ -89,7 +92,7 @@ export function FilePreviewBody({ path, src }: { path: string; src: string }) {
     return (
       <div className="ob-file-body ob-file-center">
         <Typography variant="body2" color="textSecondary">
-          This file can't be previewed here.
+          {tr("This file can't be previewed here.")}
         </Typography>
         <Button
           size="small"
@@ -97,7 +100,7 @@ export function FilePreviewBody({ path, src }: { path: string; src: string }) {
           href={src}
           download={fileName(path)}
         >
-          Download {fileName(path)}
+          {tr("Download ")}{fileName(path)}
         </Button>
       </div>
     )
@@ -105,7 +108,7 @@ export function FilePreviewBody({ path, src }: { path: string; src: string }) {
     return (
       <div className="ob-file-body">
         <Typography variant="body2" color="textSecondary" sx={{ p: 2 }}>
-          Opening {fileName(path)}…
+          {tr("Opening ")}{fileName(path)}…
         </Typography>
       </div>
     )
@@ -113,7 +116,7 @@ export function FilePreviewBody({ path, src }: { path: string; src: string }) {
     return (
       <div className="ob-file-body">
         <Typography variant="body2" color="textSecondary" sx={{ p: 2 }}>
-          Could not read this file. It may have moved, or the desktop is asleep.
+          {tr("Could not read this file. It may have moved, or the desktop is asleep.")}
         </Typography>
       </div>
     )
@@ -128,7 +131,7 @@ export function FilePreviewBody({ path, src }: { path: string; src: string }) {
       )}
       {text.truncated ? (
         <Typography variant="caption" color="textSecondary" sx={{ p: 1 }}>
-          Preview truncated — download the file to read it all.
+          {tr("Preview truncated — download the file to read it all.")}
         </Typography>
       ) : null}
     </div>
@@ -148,6 +151,7 @@ function FileBar({
   onClose: () => void
   onFullscreen?: () => void
 }) {
+  const { tr } = useDashboardText()
   return (
     <Stack
       direction="row"
@@ -175,11 +179,11 @@ function FileBar({
         href={src}
         download={fileName(path)}
       >
-        Download
+        {tr("Download")}
       </Button>
       {onFullscreen ? (
         <Button size="small" variant="text" onClick={onFullscreen}>
-          Full screen
+          {tr("Full screen")}
         </Button>
       ) : null}
       <Button
@@ -187,7 +191,7 @@ function FileBar({
         variant={dark ? "contained" : "text"}
         onClick={onClose}
       >
-        Close
+        {tr("Close")}
       </Button>
     </Stack>
   )

@@ -858,6 +858,21 @@ describe("plugins router", () => {
       token: "hunter2",
     })
 
+    const listedSettings = async (agent: boolean) => {
+      const { req, url } = route("/api/plugins/installed?preview=1")
+      const res = await handlePlugins(req, url, db, user(), hub, undefined, agent)
+      const body = (await res?.json()) as {
+        plugins: { settings: Record<string, string>; savedSecretKeys?: string[] }[]
+      }
+      expect(JSON.stringify(body)).not.toContain("hunter2")
+      return body.plugins[0]
+    }
+    expect(await listedSettings(true)).toMatchObject({
+      settings: { units: "imperial", alerts: "true" },
+      savedSecretKeys: ["token"],
+    })
+    expect((await listedSettings(false))?.savedSecretKeys).toBeUndefined()
+
     // `clear` removes saved values outright (ob-plugin settings ID KEY=),
     // including secret-typed ones that the "" keep-rule preserves.
     const clearUnknown = route(
@@ -901,6 +916,7 @@ describe("plugins router", () => {
       plugins: { settings: Record<string, string> }[]
     }
     expect(body.plugins[0]?.settings).toMatchObject({ units: "imperial" })
+    expect((await listedSettings(true))?.savedSecretKeys).toEqual([])
   })
 
   test("stores, serves, and validates the dashboard layout", async () => {

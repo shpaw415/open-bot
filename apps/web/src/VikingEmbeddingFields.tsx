@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import { type draftInventory, InventoryPicker } from "./InventoryPicker"
 import TextField from "./TextField"
@@ -48,6 +49,7 @@ export function VikingEmbeddingFields({ spec, inventory, initial, model, dimensi
   onModel: (id: string) => void
   onDimension: (value: string) => void
 }) {
+  const { tr } = useDashboardText()
   const provider = spec?.id ?? ""
   const known = dimensions.get(provider)
   const examples = new Set(spec?.exampleModels)
@@ -64,7 +66,7 @@ export function VikingEmbeddingFields({ spec, inventory, initial, model, dimensi
   const changed = savedModel && (!sameProvider || current !== savedModel ||
     Number(dimension) !== Number(savedDimension(provider, initial)))
   return <>
-    <InventoryPicker inventory={inventory} label="Embed model" allowCustom disabled={disabled}
+    <InventoryPicker inventory={inventory} label={tr("Embed model")} allowCustom disabled={disabled}
       options={[...examples].map(id => {
         const name = id.replace(/^@cf\/[^/]+\//, "")
         const size = hint(id)
@@ -77,13 +79,13 @@ export function VikingEmbeddingFields({ spec, inventory, initial, model, dimensi
         onDimension(sameProvider && id === savedModel && initial.embedDimension
           ? String(initial.embedDimension) : hint(id))
       }} />
-    <TextField label="Embed dimension" type="number" value={dimension} disabled={disabled}
+    <TextField label={tr("Embed dimension")} type="number" value={dimension} disabled={disabled}
       onChange={event => onDimension(event.currentTarget.value)} />
     {current && <small role="status">{suggested
-      ? `Suggested dimension: ${suggested}. Only override if the model returns a different vector size.`
-      : "Enter the output dimension from your model’s documentation."}</small>}
+      ? tr("Suggested dimension: {0}. Only override if the model returns a different vector size.", suggested)
+      : tr("Enter the output dimension from your model’s documentation.")}</small>}
     {!disabled && changed && <Alert severity="warning">
-      Changing the embedding provider, model or dimension may require a memory index rebuild after saving, even at the same dimension. Rebuilding re-embeds existing content and may incur provider charges.
+      {tr("Changing the embedding provider, model or dimension may require a memory index rebuild after saving, even at the same dimension. Rebuilding re-embeds existing content and may incur provider charges.")}
     </Alert>}
   </>
 }

@@ -1,3 +1,4 @@
+import { type Translate, sourceText } from "./translate"
 import type { PluginTab } from "./plugin-tabs"
 
 /**
@@ -109,74 +110,80 @@ export const CONFIG_TABS: ConfigTab[] = [
   "notifications",
 ]
 
-export const CONFIG_TAB_LABELS: Record<AnyConfigTab, string> = {
-  providers: "Services IA",
-  keys: "Clés API",
-  chat: "Modèle et réflexion",
-  memory: "Mémoire",
-  nav: "Assistant de navigation",
-  media: "Génération de médias",
-  voice: "Voix",
-  language: "Langue des extensions",
-  personas: "Assistants personnalisés",
-  packs: "Packs d’équipe",
-  "team-projects": "Projets d’équipe",
-  skills: "Compétences",
-  appearance: "Apparence",
-  plugins: "Extensions",
-  mcp: "Connexions avancées (MCP)",
-  workers: "Workers",
-  endpoints: "Accès publics et webhooks",
-  backup: "Sauvegarde",
-  hardware: "Utilisation des ressources",
-  processes: "Processus",
-  reports: "Rapports",
-  security: "Protection de l'agent",
-  sandbox: "Bac à sable",
-  account: "Connexion et sécurité",
-  notifications: "Notifications",
-  cron: "Automatisations",
-}
-
 export type ConfigGroup = {
   key: string
   label: string
   tabs: (ConfigTab | LegacyConfigTab)[]
 }
 
-/** Settings grouped by goal; `cron` routes to the Automations view. */
-export const CONFIG_GROUPS: ConfigGroup[] = [
-  {
-    key: "account",
-    label: "Compte et préférences",
-    tabs: ["account", "notifications", "language", "appearance"],
-  },
-  {
-    key: "assistant",
-    label: "Assistant",
-    tabs: ["chat", "personas", "memory", "skills", "packs", "team-projects"],
-  },
-  {
-    key: "connexions",
-    label: "Services et connexions",
-    tabs: ["providers", "keys", "mcp"],
-  },
-  {
-    key: "capabilities",
-    label: "Capacités",
-    tabs: ["voice", "media", "nav"],
-  },
-  {
-    key: "plugins",
-    label: "Extensions",
-    tabs: ["plugins", "workers", "endpoints", "cron"],
-  },
-  {
-    key: "avance",
-    label: "Environnement et sécurité",
-    tabs: ["sandbox", "backup", "hardware", "processes", "reports", "security"],
-  },
-]
+export function configLabels(tr: Translate) {
+  const CONFIG_TAB_LABELS: Record<AnyConfigTab, string> = {
+    providers: tr.fr ? "Services IA" : "AI services",
+    keys: tr.fr ? "Clés API" : "API keys",
+    chat: tr.fr ? "Modèle et réflexion" : "Model and reasoning",
+    memory: tr.fr ? "Mémoire" : "Memory",
+    nav: tr.fr ? "Assistant de navigation" : "Browser assistant",
+    media: tr.fr ? "Génération de médias" : "Media generation",
+    voice: tr.fr ? "Voix" : "Voice",
+    language: tr.fr ? "Langue" : "Language",
+    personas: tr.fr ? "Assistants personnalisés" : "Custom assistants",
+    packs: tr.fr ? "Packs d’équipe" : "Team packs",
+    "team-projects": tr.fr ? "Projets d’équipe" : "Team projects",
+    skills: tr.fr ? "Compétences" : "Skills",
+    appearance: tr.fr ? "Apparence" : "Appearance",
+    plugins: tr.fr ? "Extensions" : "Plugins",
+    mcp: tr.fr ? "Connexions avancées (MCP)" : "Advanced connections (MCP)",
+    workers: tr.fr ? "Workers" : "Workers",
+    endpoints: tr.fr ? "Accès publics et webhooks" : "Public access and webhooks",
+    backup: tr.fr ? "Sauvegarde" : "Backup",
+    hardware: tr.fr ? "Utilisation des ressources" : "Resource usage",
+    processes: tr.fr ? "Processus" : "Processes",
+    reports: tr.fr ? "Rapports" : "Reports",
+    security: tr.fr ? "Protection de l'agent" : "Agent protection",
+    sandbox: tr.fr ? "Bac à sable" : "Sandbox",
+    account: tr.fr ? "Connexion et sécurité" : "Sign-in and security",
+    notifications: tr.fr ? "Notifications" : "Notifications",
+    cron: tr.fr ? "Automatisations" : "Automations",
+  }
+
+  /** Settings grouped by goal; `cron` routes to the Automations view. */
+  const CONFIG_GROUPS: ConfigGroup[] = [
+    {
+      key: "account",
+      label: tr.fr ? "Compte et préférences" : "Account and preferences",
+      tabs: ["account", "notifications", "language", "appearance"],
+    },
+    {
+      key: "assistant",
+      label: tr.fr ? "Assistant" : "Assistant",
+      tabs: ["chat", "personas", "memory", "skills", "packs", "team-projects"],
+    },
+    {
+      key: "connexions",
+      label: tr.fr ? "Services et connexions" : "Services and connections",
+      tabs: ["providers", "keys", "mcp"],
+    },
+    {
+      key: "capabilities",
+      label: tr.fr ? "Capacités" : "Capabilities",
+      tabs: ["voice", "media", "nav"],
+    },
+    {
+      key: "plugins",
+      label: tr.fr ? "Extensions" : "Plugins",
+      tabs: ["plugins", "workers", "endpoints", "cron"],
+    },
+    {
+      key: "avance",
+      label: tr.fr ? "Environnement et sécurité" : "Environment and security",
+      tabs: ["sandbox", "backup", "hardware", "processes", "reports", "security"],
+    },
+  ]
+
+  return { CONFIG_TAB_LABELS, CONFIG_GROUPS }
+}
+
+export const { CONFIG_TAB_LABELS, CONFIG_GROUPS } = configLabels(sourceText)
 
 export function visibleConfigTab(tab: AnyConfigTab, team: boolean, admin: boolean) {
   if (tab === "workers") return admin

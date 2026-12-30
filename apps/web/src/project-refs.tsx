@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import {
   type CSSProperties,
   createContext,
@@ -130,6 +131,7 @@ export function ProjectRefTip({
   path?: string
   rect: DOMRect
 }) {
+  const { tr } = useDashboardText()
   return (
     <div style={refTipStyle(rect)} role="tooltip">
       <strong>{name}</strong>
@@ -141,7 +143,7 @@ export function ProjectRefTip({
           wordBreak: "break-all",
         }}
       >
-        {path ?? "project root"}
+        {path ?? tr("project root")}
       </div>
     </div>
   )

@@ -73,7 +73,7 @@ const SCREEN_READY = new RegExp(
 )
 
 const SECRET_REQUEST = new RegExp(
-  `^\\[secret request\\] sr_[a-f0-9-]+: (accepted|refused|declined|expired|unknown)\\.(?: Emitted at ${ISO_STAMP}\\.)? `,
+  `^\\[secret request\\] sr_[a-f0-9-]+: (accepted|browser-approved|refused|declined|expired|unknown)\\.(?: Emitted at ${ISO_STAMP}\\.)? `,
 )
 
 const SECRET_ACCEPTED =
@@ -428,6 +428,14 @@ export function parseCouncilReceipt(
   if (secret) {
     const status = secret[1] ?? ""
     const rest = body.slice(secret[0].length)
+    if (status === "browser-approved") {
+      if (!rest.startsWith("One plugin API key only. ")) return null
+      return {
+        title: lang === "en" ? "Plugin setup" : "Configuration de l’extension",
+        label: lang === "en" ? "One key approved" : "Une clé autorisée",
+        tone: "warning",
+      }
+    }
     const instruction =
       status === "accepted" ? SECRET_ACCEPTED : SECRET_NOT_ACCEPTED
     if (rest === instruction || rest.startsWith(`${instruction} `)) {

@@ -79,6 +79,7 @@ export function useMobileControl(options: ControlOptions) {
     close: control.close,
     release: control.release,
     refresh: control.refresh,
+    profileChanged: control.profileChanged,
     suspend: control.suspend,
   }
 }

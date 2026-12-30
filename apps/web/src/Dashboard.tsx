@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { questionListLabel, useQuestions } from "./AgentQuestions"
 import { api, type DesktopStatus, type Me, type QuotaState } from "./api"
@@ -32,23 +33,9 @@ import {
   useProviderAccounts,
   useSubscriptionUsage,
 } from "./subscription-usage"
-import { DESKTOP_STATE_TEXT, NAV } from "./texts"
 import "./dashboard.css"
 
-const EXAMPLES = [
-  {
-    label: "Résumer un document",
-    seed: "Résume les points clés de ce document : ",
-  },
-  {
-    label: "Rédiger un courriel",
-    seed: "Rédige un courriel à propos de : ",
-  },
-  {
-    label: "Préparer un plan",
-    seed: "Prépare un plan étape par étape pour : ",
-  },
-]
+
 
 // Each section refreshes independently. Only its newest request may replace
 // the last successful snapshot, including across StrictMode effect replays.
@@ -97,17 +84,18 @@ function ActivityList({
   error: string
   children: React.ReactNode
 }) {
+  const { tr } = useDashboardText()
   return (
     <div className="dash-list">
       {source.failed && (
         <div className="dash-line" aria-live="polite">
           <span>
             {source.at
-              ? `Actualisation impossible. Dernière mise à jour : ${formatFrWhen(source.at)}.`
+              ? tr("Actualisation impossible. Dernière mise à jour : {0}.", formatFrWhen(source.at, tr))
               : error}
           </span>
           <button type="button" onClick={source.reload}>
-            Réessayer
+            {tr("Réessayer")}
           </button>
         </div>
       )}
@@ -140,6 +128,7 @@ function Environment({
   visible: boolean
   onError: (error: string) => void
 }) {
+  const { DESKTOP_STATE_TEXT, tr } = useDashboardText()
   const [phase, setPhase] = useState(initial)
   const [confirmed, setConfirmed] = useState(false)
   const [waking, setWaking] = useState(false)
@@ -178,7 +167,7 @@ function Environment({
           return unconfirm()
         const remaining = info.validForMs - (performance.now() - started)
         if (remaining <= 0) return unconfirm()
-        setProgress(progressLabels[info.stage])
+        setProgress(info.stage)
         expiry.current = setTimeout(unconfirm, remaining)
       } else setProgress(null)
       setConfirmed(true)
@@ -218,26 +207,27 @@ function Environment({
       await api("/api/desktop/start", { method: "POST" })
       setPhase("starting")
     } catch (error) {
-      onError(error instanceof Error ? error.message : "démarrage impossible")
+      onError(error instanceof Error ? error.message : tr("démarrage impossible"))
     } finally {
       setWaking(false)
     }
   }
   const current = waking ? "starting" : phase
   const desktop = DESKTOP_STATE_TEXT[current]
+  const stage = progress && (tr.fr ? progressLabels : { queued: "Waiting for capacity", provisioning: "Preparing server", prepared: "Server ready, waiting for assignment" })[progress as keyof typeof progressLabels]
   return (
     <div className="dash-status">
       <span
         data-phase={confirmed ? current : undefined}
-        title={confirmed ? (progress ?? desktop.detail) : undefined}
+        title={confirmed ? (stage ?? desktop.detail) : undefined}
         aria-live="polite"
       >
-        {progress ?? desktop.label}
-        {!confirmed ? " — état à confirmer" : current === "starting" ? "…" : ""}
+        {stage ?? desktop.label}
+        {!confirmed ? tr(" — état à confirmer") : current === "starting" ? "…" : ""}
       </span>
       {current === "sleeping" && (
         <button type="button" onClick={wake}>
-          Démarrer l’environnement
+          {tr("Démarrer l’environnement")}
         </button>
       )}
     </div>
@@ -245,10 +235,25 @@ function Environment({
 }
 
 function HomePrompt({ onNewThread }: { onNewThread: (seed?: string) => void }) {
+  const { tr } = useDashboardText()
+  const EXAMPLES = [
+  {
+    label: tr("Résumer un document"),
+    seed: tr("Résume les points clés de ce document : "),
+  },
+  {
+    label: tr("Rédiger un courriel"),
+    seed: tr("Rédige un courriel à propos de : "),
+  },
+  {
+    label: tr("Préparer un plan"),
+    seed: tr("Prépare un plan étape par étape pour : "),
+  },
+]
   const field = useRef<HTMLInputElement>(null)
   return (
     <>
-      <h1>Que voulez-vous faire aujourd’hui?</h1>
+      <h1>{tr.label("home.title")}</h1>
       <form
         className="dash-ask"
         data-ob-tour="home.prompt"
@@ -260,16 +265,16 @@ function HomePrompt({ onNewThread }: { onNewThread: (seed?: string) => void }) {
         <input
           ref={field}
           autoComplete="off"
-          aria-label="Décrivez votre tâche"
-          placeholder="Décrivez votre tâche…"
+          aria-label={tr.label("home.prompt")}
+          placeholder={tr.label("home.placeholder")}
           enterKeyHint="go"
         />
         <button
           type="submit"
           className="dash-primary"
           data-ob-tour="home.start"
-          aria-label="Nouvelle conversation"
-          title="Continuer dans une nouvelle conversation"
+          aria-label={tr.label("chat.new")}
+          title={tr("Continuer dans une nouvelle conversation")}
         >
           <svg
             aria-hidden="true"
@@ -327,6 +332,7 @@ export function Dashboard({
   onOpenThread: (sessionId: string) => void
   onNewThread: (seed?: string) => void
 }) {
+  const { NAV, tr } = useDashboardText()
   const { subscribe } = useEventStream(true)
   const embeds = usePluginEmbedsOptional()
   const questions = useQuestions()
@@ -408,7 +414,7 @@ export function Dashboard({
     now: subNow,
     failedJobs: failed,
     overdueJobs: overdue,
-  })
+  }, tr)
   const upcoming = pickUpcomingJobs(jobs.data ?? [])
   const shortcuts = [
     ...new Set([
@@ -419,7 +425,7 @@ export function Dashboard({
   ].slice(0, 4)
 
   return (
-    <div className="ob-scroll ob-view-enter ob-dashboard" lang="fr-CA">
+    <div className="ob-scroll ob-view-enter ob-dashboard">
       <div className="dash-inner">
         <header className="dash-head dash-assistant">
           <Environment
@@ -435,8 +441,8 @@ export function Dashboard({
           <section
             aria-label={
               alerts.length || needsAnswer
-                ? "Attention requise"
-                : "Vues des agents"
+                ? tr("Attention requise")
+                : tr("Vues des agents")
             }
             className="dash-list"
           >
@@ -448,10 +454,10 @@ export function Dashboard({
                 onClick={() => questions.open()}
               >
                 <strong>
-                  {questionListLabel(questions.pending, "Demandes en attente")}{" "}
+                  {questionListLabel(questions.pending, tr("Demandes en attente"), tr)}{" "}
                   ({questions.pending.length})
                 </strong>
-                <span>{needsAnswer ? "À traiter" : "Voir"} →</span>
+                <span>{needsAnswer ? tr("À traiter") : tr("Voir")} →</span>
               </button>
             )}
             {alerts.map((alert) => (
@@ -472,26 +478,25 @@ export function Dashboard({
         <div className="dash-activity">
           <section>
             <div className="dash-head">
-              <h2>Conversations récentes</h2>
+              <h2>{tr.label("home.recent")}</h2>
               <button
                 type="button"
-                aria-label="Voir toutes les conversations"
+                aria-label={tr("Voir toutes les conversations")}
                 onClick={() => go(CHAT_PATH)}
               >
-                Tout voir →
+                {tr.label("home.viewAll") + " →"}
               </button>
             </div>
             <ActivityList
               source={threads}
-              label="Chargement des conversations"
-              error="Impossible de charger vos conversations récentes."
+              label={tr("Chargement des conversations")}
+              error={tr("Impossible de charger vos conversations récentes.")}
             >
               {recent.length > 0 ? (
                 <>
                   {!full && (
                     <p>
-                      Aperçu partiel — seules les conversations nommées
-                      apparaissent ici.
+                      {tr("Aperçu partiel — seules les conversations nommées apparaissent ici.")}
                     </p>
                   )}
                   {recent.map((thread) => (
@@ -507,24 +512,23 @@ export function Dashboard({
                       </strong>
                       <small>
                         {full
-                          ? `activité ${formatFrAgo(thread.createdAt)}`
-                          : formatFrNamedAgo(thread.createdAt)}
+                          ? tr("activité {0}", formatFrAgo(thread.createdAt, undefined, tr))
+                          : formatFrNamedAgo(thread.createdAt, undefined, tr)}
                       </small>
                     </button>
                   ))}
                 </>
               ) : firstVisit ? (
                 <p>
-                  Aucune conversation pour l’instant. Décrivez une tâche ou
-                  choisissez un exemple ci-dessus.
+                  {tr("Aucune conversation pour l’instant. Décrivez une tâche ou choisissez un exemple ci-dessus.")}
                 </p>
               ) : (
                 <div className="dash-line">
                   <span>
-                    Votre historique n’est pas disponible dans cet aperçu.
+                    {tr("Votre historique n’est pas disponible dans cet aperçu.")}
                   </span>
                   <button type="button" onClick={() => go(CHAT_PATH)}>
-                    Ouvrir les conversations
+                    {tr("Ouvrir les conversations")}
                   </button>
                 </div>
               )}
@@ -532,15 +536,15 @@ export function Dashboard({
           </section>
           <section>
             <div className="dash-head">
-              <h2>À venir</h2>
+              <h2>{tr.label("home.upcoming")}</h2>
               <button type="button" onClick={() => go("/automations")}>
                 {NAV.automations} →
               </button>
             </div>
             <ActivityList
               source={jobs}
-              label="Chargement des automatisations"
-              error="Impossible de charger les automatisations."
+              label={tr("Chargement des automatisations")}
+              error={tr("Impossible de charger les automatisations.")}
             >
               {upcoming.length
                 ? upcoming.map((job) => (
@@ -553,17 +557,17 @@ export function Dashboard({
                       <strong className="dash-title" title={job.name}>
                         {job.name}
                       </strong>
-                      <small>{formatFrWhen(job.nextRunAt)}</small>
+                      <small>{formatFrWhen(job.nextRunAt, tr)}</small>
                     </button>
                   ))
                 : !jobs.failed && (
                     <div className="dash-line">
-                      <span>Aucune automatisation à venir.</span>
+                      <span>{tr.label("home.noJobs")}</span>
                       <button
                         type="button"
                         onClick={() => go(jobDeepLink("new"))}
                       >
-                        Planifier une tâche
+                        {tr("Planifier une tâche")}
                       </button>
                     </div>
                   )}
@@ -585,24 +589,24 @@ export function Dashboard({
             subscription.refresh()
           }}
           onSwitchAccount={(accountId) =>
-            void providerAccounts.switchAccount(accountId, { fr: true })
+            void providerAccounts.switchAccount(accountId, { fr: tr.fr })
           }
           onManage={() => go("/config/providers")}
           now={subNow}
-          fr
+          fr={tr.fr}
         />
 
         {widgets}
         <HomeEmbeddedBoard account={me.id} tabs={tabs} />
         <section>
           <div className="dash-head">
-            <h2>Applications</h2>
+            <h2>{tr.label("nav.apps")}</h2>
             <div className="dash-actions">
               <button type="button" onClick={() => go("/config/plugins")}>
-                Ajouter
+                {tr("Ajouter")}
               </button>
               <button type="button" onClick={() => go("/apps")}>
-                Toutes les applications →
+                {tr.label("apps.all") + " →"}
               </button>
             </div>
           </div>
@@ -643,44 +647,44 @@ export function Dashboard({
               ))}
             </div>
           ) : (
-            <p>Ajoutez une extension pour retrouver ses applications ici.</p>
+            <p>{tr.label("home.noApps")}</p>
           )}
         </section>
 
         {!checklistComplete(checklist) && !hidden && (
           <details className="dash-list" open={firstVisit}>
             <summary>
-              Bien démarrer · {checklist.filter((step) => step.done).length}/
+              {tr.label("home.getStarted") + " · "}{checklist.filter((step) => step.done).length}/
               {checklist.length}
             </summary>
             {checklist.map((step) => (
               <div className="dash-line" key={step.id}>
                 <span>
                   {step.id === "model"
-                    ? "Choisir un modèle"
+                    ? tr("Choisir un modèle")
                     : step.state === "unknown"
-                      ? "Historique à vérifier"
-                      : "Démarrer une première conversation"}
-                  {step.done && " — fait"}
+                      ? tr("Historique à vérifier")
+                      : tr("Démarrer une première conversation")}
+                  {step.done && tr(" — fait")}
                 </span>
                 {step.state === "todo" &&
                   (step.id === "model" ? (
                     <button type="button" onClick={() => go("/config/chat")}>
-                      Ouvrir les paramètres
+                      {tr("Ouvrir les paramètres")}
                     </button>
                   ) : (
                     <button type="button" onClick={() => onNewThread()}>
-                      Nouvelle conversation
+                      {tr.label("chat.new")}
                     </button>
                   ))}
               </div>
             ))}
             <button type="button" onClick={toggleGuide}>
-              Masquer
+              {tr("Masquer")}
             </button>
           </details>
         )}
-        <nav className="dash-actions" aria-label="Raccourcis">
+        <nav className="dash-actions" aria-label={tr.label("home.shortcuts")}>
           <button type="button" onClick={() => go(workspacePath("projects"))}>
             <FolderIcon width={16} height={16} />
             {NAV.projects}
@@ -694,7 +698,7 @@ export function Dashboard({
           </button>
           {hidden && !checklistComplete(checklist) && (
             <button type="button" onClick={toggleGuide}>
-              Revoir le guide de démarrage
+              {tr("Revoir le guide de démarrage")}
             </button>
           )}
         </nav>

@@ -3,6 +3,8 @@ name: thread
 description: Manage threads with ob-thread (read, activity, wait, post, stop, model, delete), run untrusted prompts in sandbox threads, relay authorized messages, or start a user-requested standalone thread. Delegated and background work runs in councils — load the council skill to start it. Use when the user asks for a separate thread, gives a relay handle, needs a sandbox thread, or to follow up on or clean up council members.
 ---
 
+A thread can have a screen ID with no display allocated. Inspect without ensuring. The first managed browser or GUI command requests its own screen.
+
 # Threads
 
 `ob-thread` talks to the control plane from inside this desktop. Do not print

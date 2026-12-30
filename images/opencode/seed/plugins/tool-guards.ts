@@ -57,6 +57,7 @@ type AfterInput = BeforeInput & { args: unknown }
 const DENIED_COMMANDS = new Map<string, string>([
   ["xclip", "use ob-vnc paste instead"],
   ["xsel", "use ob-vnc paste instead"],
+  ["blood-browser", "use ob-blood for isolated offline drafts"],
   ["google-chrome", "use ob-chrome or ob-app launch chrome instead"],
   ["google-chrome-stable", "use ob-chrome or ob-app launch chrome instead"],
   ["chromium", "use ob-chrome or ob-app launch chrome instead"],

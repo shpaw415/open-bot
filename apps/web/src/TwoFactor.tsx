@@ -1,3 +1,4 @@
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -43,6 +44,7 @@ export function RecoveryCodes({
   codes: string[]
   onDone: () => void
 }) {
+  const { tr } = useDashboardText()
   const [copied, setCopied] = useState<boolean | null>(null)
   const [saved, setSaved] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -51,12 +53,10 @@ export function RecoveryCodes({
   return (
     <Stack spacing={1}>
       <h3 ref={heading} tabIndex={-1}>
-        Enregistrez vos codes de récupération
+        {tr("Enregistrez vos codes de récupération")}
       </h3>
       <Alert severity="warning">
-        Ces codes ne seront affichés qu’une seule fois. Conservez-les en lieu
-        sûr, hors de cet appareil. Après votre mot de passe, chaque code peut
-        remplacer une seule fois l’application ou la clé d’accès.
+        {tr("Ces codes ne seront affichés qu’une seule fois. Conservez-les en lieu sûr, hors de cet appareil. Après votre mot de passe, chaque code peut remplacer une seule fois l’application ou la clé d’accès.")}
       </Alert>
       <Box
         Element="pre"
@@ -75,7 +75,7 @@ export function RecoveryCodes({
       </Box>
       {copied === false ? (
         <Alert severity="error">
-          Copie impossible. Sélectionnez les codes et copiez-les manuellement.
+          {tr("Copie impossible. Sélectionnez les codes et copiez-les manuellement.")}
         </Alert>
       ) : null}
       <label>
@@ -84,7 +84,7 @@ export function RecoveryCodes({
           checked={saved}
           onChange={(event) => setSaved(event.currentTarget.checked)}
         />{" "}
-        J’ai conservé mes codes en lieu sûr.
+        {tr("J’ai conservé mes codes en lieu sûr.")}
       </label>
       <Stack direction="row" spacing={1} flexWrap="wrap">
         <Button
@@ -99,7 +99,7 @@ export function RecoveryCodes({
             }
           }}
         >
-          {copied ? "Copiés" : "Copier les codes"}
+          {copied ? tr("Copiés") : tr("Copier les codes")}
         </Button>
         <Button
           size="small"
@@ -107,7 +107,7 @@ export function RecoveryCodes({
           disabled={!saved}
           onClick={onDone}
         >
-          Masquer et terminer
+          {tr("Masquer et terminer")}
         </Button>
       </Stack>
     </Stack>
@@ -121,9 +121,10 @@ function PasswordField({
   value: string
   onChange: (value: string) => void
 }) {
+  const { tr } = useDashboardText()
   return (
     <TextField
-      label="Mot de passe actuel"
+      label={tr("Mot de passe actuel")}
       type="password"
       name="current-password"
       autoComplete="current-password"
@@ -134,6 +135,8 @@ function PasswordField({
 }
 
 export function TwoFactor() {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [status, setStatus] = useState<Status | null>(null)
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
@@ -160,10 +163,10 @@ export function TwoFactor() {
       setStatus(await api<Status>("/api/auth/2fa"))
     } catch (caught) {
       setError(
-        errorText(caught, "état de la double authentification illisible"),
+        errorText(caught, liveText.current.tr("état de la double authentification illisible")),
       )
     }
-  }, [])
+  }, [liveText])
 
   useEffect(() => {
     void load()
@@ -175,7 +178,7 @@ export function TwoFactor() {
     try {
       await action()
     } catch (caught) {
-      setError(errorText(caught, "opération impossible"))
+      setError(errorText(caught, tr("opération impossible")))
     } finally {
       setBusy(false)
     }
@@ -286,7 +289,7 @@ export function TwoFactor() {
       <Stack spacing={2}>
         {error ? <Alert severity="error">{error}</Alert> : null}
         <Typography variant="body2" color="textSecondary">
-          Chargement…
+          {tr("Chargement…")}
         </Typography>
       </Stack>
     )
@@ -302,24 +305,23 @@ export function TwoFactor() {
 
       <ConfigSection
         icon={<LockIcon />}
-        title={<span {...tourTarget('account.totp')}>Application d’authentification</span>}
-        description="Un code à six chiffres qui change toutes les 30 secondes (application d’authentification ou gestionnaire de mots de passe), demandé après le mot de passe."
+        title={<span {...tourTarget('account.totp')}>{tr("Application d’authentification")}</span>}
+        description={tr("Un code à six chiffres qui change toutes les 30 secondes (application d’authentification ou gestionnaire de mots de passe), demandé après le mot de passe.")}
         status={
           status.totpEnabled
-            ? { label: "Activé", color: "success" }
-            : { label: "Désactivé" }
+            ? { label: tr("Activé"), color: "success" }
+            : { label: tr("Désactivé") }
         }
       >
         <Stack spacing={1.5} sx={{ mt: 1 }}>
           {status.totpEnabled ? (
             <>
               <Typography variant="body2">
-                Pour désactiver, confirmez avec le mot de passe et un code
-                actuel (ou un code de récupération).
+                {tr("Pour désactiver, confirmez avec le mot de passe et un code actuel (ou un code de récupération).")}
               </Typography>
               <PasswordField value={totpPassword} onChange={setTotpPassword} />
               <TextField
-                label="Code actuel"
+                label={tr("Code actuel")}
                 name="one-time-code"
                 autoComplete="one-time-code"
                 value={disableCode}
@@ -332,23 +334,20 @@ export function TwoFactor() {
                   disabled={busy || !totpPassword || !disableCode}
                   onClick={() => void disableTotp()}
                 >
-                  Désactiver l’application d’authentification
+                  {tr("Désactiver l’application d’authentification")}
                 </Button>
               </Box>
             </>
           ) : setup ? (
             <>
               <Typography variant="body2">
-                Scannez ce code QR avec votre application, ou saisissez la clé
-                manuellement, puis entrez le code à six chiffres affiché pour
-                terminer. La confirmation remplace tous les anciens codes de
-                récupération. Enregistrez les nouveaux dès leur affichage.
+                {tr("Scannez ce code QR avec votre application, ou saisissez la clé manuellement, puis entrez le code à six chiffres affiché pour terminer. La confirmation remplace tous les anciens codes de récupération. Enregistrez les nouveaux dès leur affichage.")}
               </Typography>
               {/* uqr renders a self-contained SVG; an <img> data URI keeps
                   it inert (no scripting) without inline HTML. */}
               <Box
                 Element="img"
-                alt="Code QR de configuration"
+                alt={tr("Code QR de configuration")}
                 width={220}
                 height={220}
                 src={`data:image/svg+xml;utf8,${encodeURIComponent(
@@ -363,7 +362,7 @@ export function TwoFactor() {
                 {setup.secret}
               </Typography>
               <TextField
-                label="Code à six chiffres"
+                label={tr("Code à six chiffres")}
                 name="one-time-code"
                 autoComplete="one-time-code"
                 inputMode="numeric"
@@ -376,7 +375,7 @@ export function TwoFactor() {
                   disabled={busy || confirmCode.trim().length < 6}
                   onClick={() => void confirmTotp()}
                 >
-                  Confirmer et activer
+                  {tr("Confirmer et activer")}
                 </Button>
                 <Button
                   variant="text"
@@ -386,7 +385,7 @@ export function TwoFactor() {
                     setConfirmCode("")
                   }}
                 >
-                  Annuler
+                  {tr("Annuler")}
                 </Button>
               </Stack>
             </>
@@ -394,8 +393,7 @@ export function TwoFactor() {
             <>
               {status.totpPending ? (
                 <Alert severity="warning">
-                  Une configuration commencée plus tôt n’a jamais été confirmée.
-                  Reprendre génère une nouvelle clé.
+                  {tr("Une configuration commencée plus tôt n’a jamais été confirmée. Reprendre génère une nouvelle clé.")}
                 </Alert>
               ) : null}
               <PasswordField value={totpPassword} onChange={setTotpPassword} />
@@ -406,8 +404,8 @@ export function TwoFactor() {
                   onClick={() => void beginTotpSetup()}
                 >
                   {status.totpPending
-                    ? "Reprendre la configuration"
-                    : "Activer l’application d’authentification"}
+                    ? tr("Reprendre la configuration")
+                    : tr("Activer l’application d’authentification")}
                 </Button>
               </Box>
             </>
@@ -417,15 +415,15 @@ export function TwoFactor() {
 
       <ConfigSection
         icon={<KeyIcon />}
-        title={<span {...tourTarget('account.passkeys')}>Clés d’accès (passkeys)</span>}
-        description="Une clé de sécurité ou la biométrie de cet appareil, demandée après le mot de passe. Une passkey est liée au nom d’hôte de cette adresse : ajoutez-en une par adresse utilisée pour ouvrir ce tableau de bord."
+        title={<span {...tourTarget('account.passkeys')}>{tr("Clés d’accès (passkeys)")}</span>}
+        description={tr("Une clé de sécurité ou la biométrie de cet appareil, demandée après le mot de passe. Une passkey est liée au nom d’hôte de cette adresse : ajoutez-en une par adresse utilisée pour ouvrir ce tableau de bord.")}
         status={
           status.passkeys.length > 0
             ? {
-                label: `${status.passkeys.length} clé${status.passkeys.length > 1 ? "s" : ""}`,
+                label: tr("{0} clé{1}", status.passkeys.length, status.passkeys.length > 1 ? "s" : ""),
                 color: "success",
               }
-            : { label: "Aucune" }
+            : { label: tr("Aucune") }
         }
       >
         <Stack spacing={1.5} sx={{ mt: 1 }}>
@@ -440,11 +438,11 @@ export function TwoFactor() {
               <Stack spacing={0}>
                 <Typography variant="body2">{passkey.name}</Typography>
                 <Typography variant="caption" color="textSecondary">
-                  Ajoutée le {new Date(passkey.createdAt).toLocaleDateString()}
+                  {tr("Ajoutée le ")}{new Date(passkey.createdAt).toLocaleDateString(tr.locale)}
                   {passkey.lastUsedAt
-                    ? ` · dernière utilisation le ${new Date(passkey.lastUsedAt).toLocaleDateString()}`
-                    : " · jamais utilisée"}
-                  {passkey.backedUp ? " · synchronisée" : ""}
+                    ? tr(" · dernière utilisation le {0}", new Date(passkey.lastUsedAt).toLocaleDateString(tr.locale))
+                    : tr(" · jamais utilisée")}
+                  {passkey.backedUp ? tr(" · synchronisée") : ""}
                 </Typography>
               </Stack>
               {deleteArmId === passkey.id ? (
@@ -455,7 +453,7 @@ export function TwoFactor() {
                   disabled={busy || !passkeyPassword}
                   onClick={() => void deletePasskey(passkey.id)}
                 >
-                  Confirmer la suppression
+                  {tr("Confirmer la suppression")}
                 </Button>
               ) : (
                 <Button
@@ -465,7 +463,7 @@ export function TwoFactor() {
                   disabled={busy}
                   onClick={() => setDeleteArmId(passkey.id)}
                 >
-                  Supprimer
+                  {tr("Supprimer")}
                 </Button>
               )}
             </Stack>
@@ -473,9 +471,9 @@ export function TwoFactor() {
           {browserSupportsWebAuthn() ? (
             <>
               <TextField
-                label="Nom de la nouvelle clé"
+                label={tr("Nom de la nouvelle clé")}
                 name="passkey-name"
-                placeholder="Ex. : téléphone, clé de sécurité"
+                placeholder={tr("Ex. : téléphone, clé de sécurité")}
                 value={passkeyName}
                 onChange={(event) => setPasskeyName(event.currentTarget.value)}
               />
@@ -489,14 +487,13 @@ export function TwoFactor() {
                   disabled={busy || !passkeyPassword}
                   onClick={() => void addPasskey()}
                 >
-                  Ajouter une passkey
+                  {tr("Ajouter une passkey")}
                 </Button>
               </Box>
             </>
           ) : (
             <Alert severity="warning">
-              Ce navigateur ne prend pas en charge les passkeys (WebAuthn exige
-              aussi une origine https ou localhost).
+              {tr("Ce navigateur ne prend pas en charge les passkeys (WebAuthn exige aussi une origine https ou localhost).")}
             </Alert>
           )}
         </Stack>
@@ -504,11 +501,11 @@ export function TwoFactor() {
 
       <ConfigSection
         icon={<LockResetIcon />}
-        title={<span {...tourTarget('account.recovery')}>Codes de récupération</span>}
-        description="Dix codes à usage unique remplacent le second facteur en cas de perte. Si vous perdez tous vos moyens de connexion et vos codes, vous ne pourrez plus accéder au compte."
+        title={<span {...tourTarget('account.recovery')}>{tr("Codes de récupération")}</span>}
+        description={tr("Dix codes à usage unique remplacent le second facteur en cas de perte. Si vous perdez tous vos moyens de connexion et vos codes, vous ne pourrez plus accéder au compte.")}
         status={{
           label: status.enabled
-            ? `${status.recoveryCodesRemaining} restant${status.recoveryCodesRemaining > 1 ? "s" : ""}`
+            ? tr.fr ? `${status.recoveryCodesRemaining} restant${status.recoveryCodesRemaining > 1 ? "s" : ""}` : `${status.recoveryCodesRemaining} remaining`
             : "—",
           color:
             status.enabled && status.recoveryCodesRemaining === 0
@@ -521,14 +518,11 @@ export function TwoFactor() {
             <>
               {status.recoveryCodesRemaining === 0 ? (
                 <Alert severity="error">
-                  Tous les codes de récupération ont été utilisés. Sans vos
-                  clés, il n’existe aucun autre moyen de rentrer — régénérez un
-                  jeu de codes maintenant.
+                  {tr("Tous les codes de récupération ont été utilisés. Sans vos clés, il n’existe aucun autre moyen de rentrer — régénérez un jeu de codes maintenant.")}
                 </Alert>
               ) : null}
               <Alert severity="warning">
-                Régénérer les codes invalide immédiatement tous les anciens. Les
-                nouveaux ne seront affichés qu’une seule fois.
+                {tr("Régénérer les codes invalide immédiatement tous les anciens. Les nouveaux ne seront affichés qu’une seule fois.")}
               </Alert>
               <PasswordField
                 value={recoveryPassword}
@@ -540,14 +534,13 @@ export function TwoFactor() {
                   disabled={busy || !recoveryPassword}
                   onClick={() => void regenerateRecovery()}
                 >
-                  Régénérer les codes de récupération
+                  {tr("Régénérer les codes de récupération")}
                 </Button>
               </Box>
             </>
           ) : (
             <Typography variant="body2" color="textSecondary">
-              Les codes de récupération sont créés automatiquement à
-              l’activation du premier second facteur.
+              {tr("Les codes de récupération sont créés automatiquement à l’activation du premier second facteur.")}
             </Typography>
           )}
         </Stack>

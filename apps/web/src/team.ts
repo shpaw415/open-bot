@@ -1,3 +1,4 @@
+import { sourceText } from "./translate"
 import { useEffect, useState } from "react"
 import {
   api,
@@ -225,133 +226,136 @@ export type TeamOverlaySection = {
   fields: TeamOverlayField[]
 }
 
-export const TEAM_OVERLAY_SECTIONS: TeamOverlaySection[] = [
-  {
-    section: "chat",
-    title: "Chat",
-    description:
-      "Provider and model used as everyone's chat default, picked from your desktop's OpenCode setup.",
-    fields: [
-      { field: "provider", label: "Provider", placeholder: "openai" },
-      { field: "model", label: "Model", placeholder: "model id" },
-    ],
-  },
-  {
-    section: "viking",
-    title: "OpenViking (memory)",
-    description:
-      "Shared embedding and VLM models for every user's OpenViking memory instance. Cloudflare, OpenAI, and Gemini reuse their Shared Keys entry when no key is entered here.",
-    fields: [
-      { field: "embedProvider", label: "Embedding provider" },
-      { field: "embedAccountId", label: "Cloudflare account ID" },
-      { field: "baseURL", label: "Base URL" },
-      { field: "apiKey", label: "API key" },
-      { field: "embedModel", label: "Embed model" },
-      { field: "embedDimension", label: "Embed dimension" },
-      { field: "vlmSource", label: "VLM source" },
-      { field: "vlmProvider", label: "VLM provider" },
-      { field: "vlmModel", label: "VLM model" },
-    ],
-  },
-  {
-    section: "image",
-    title: "Image generation",
-    description: "Shared image provider setup.",
-    fields: [
-      { field: "provider", label: "Provider", placeholder: "cloudflare" },
-      { field: "accountId", label: "Account ID" },
-      { field: "apiKey", label: "API key" },
-      { field: "model", label: "Model" },
-    ],
-  },
-  {
-    section: "video",
-    title: "Video generation",
-    description: "Shared video provider setup.",
-    fields: [
-      { field: "provider", label: "Provider", placeholder: "cloudflare" },
-      { field: "accountId", label: "Account ID" },
-      { field: "apiKey", label: "API key" },
-      { field: "model", label: "Model" },
-    ],
-  },
-  {
-    section: "model3d",
-    title: "3D model generation",
-    description: "Shared 3D model provider setup.",
-    fields: [
-      { field: "provider", label: "Provider", placeholder: "cloudflare" },
-      { field: "accountId", label: "Account ID" },
-      { field: "apiKey", label: "API key" },
-      { field: "model", label: "Model" },
-    ],
-  },
-  {
-    section: "system1",
-    title: "System 1",
-    description: "Shared System 1 decision-model provider.",
-    fields: [
-      { field: "provider", label: "Provider", placeholder: "cloudflare" },
-      { field: "endpoint", label: "Endpoint URL" },
-      { field: "apiKey", label: "API key" },
-      { field: "gatewayToken", label: "Gateway token" },
-      { field: "model", label: "Model" },
-      { field: "accountId", label: "Account ID" },
-      { field: "gatewayId", label: "Gateway ID" },
-      { field: "slug", label: "Gateway slug" },
-    ],
-  },
-  {
-    section: "voice",
-    title: "Voice",
-    description:
-      "Shared speech providers. Each user keeps their own voice and language.",
-    fields: [
-      {
-        field: "sttProvider",
-        label: "STT provider",
-        placeholder: "openai-stt · groq-stt · xai-stt · cloudflare-stt",
-      },
-      {
-        field: "sttAccountId",
-        label: "STT account ID (Cloudflare only)",
-      },
-      { field: "sttApiKey", label: "STT API key" },
-      {
-        field: "sttModel",
-        label: "STT model",
-        placeholder: "@cf/openai/whisper-large-v3-turbo",
-      },
-      {
-        field: "ttsProvider",
-        label: "TTS provider",
-        placeholder: "openai-tts · xai-tts · cloudflare-tts",
-      },
-      {
-        field: "ttsAccountId",
-        label: "TTS account ID (Cloudflare only)",
-      },
-      { field: "ttsApiKey", label: "TTS API key" },
-      {
-        field: "ttsModel",
-        label: "TTS model (none for xAI)",
-        placeholder: "@cf/deepgram/aura-2-en",
-      },
-    ],
-  },
-  {
-    section: "watchdog",
-    title: "Watchdog verdict provider",
-    description: "Shared watchdog LLM verdict provider.",
-    fields: [
-      { field: "provider", label: "Provider" },
-      { field: "accountId", label: "Account ID" },
-      { field: "apiKey", label: "API key" },
-      { field: "model", label: "Model" },
-      { field: "baseUrl", label: "Base URL" },
-    ],
-  },
-]
+export function teamOverlaySections(tr = sourceText): TeamOverlaySection[] {
+  return [
+    {
+      section: "chat",
+      title: tr("Chat"),
+      description:
+        tr("Provider and model used as everyone's chat default, picked from your desktop's OpenCode setup."),
+      fields: [
+        { field: "provider", label: "Provider", placeholder: "openai" },
+        { field: "model", label: "Model", placeholder: "model id" },
+      ],
+    },
+    {
+      section: "viking",
+      title: tr("OpenViking (memory)"),
+      description:
+        tr("Shared embedding and VLM models for every user's OpenViking memory instance. Cloudflare, OpenAI, and Gemini reuse their Shared Keys entry when no key is entered here."),
+      fields: [
+        { field: "embedProvider", label: "Embedding provider" },
+        { field: "embedAccountId", label: "Cloudflare account ID" },
+        { field: "baseURL", label: "Base URL" },
+        { field: "apiKey", label: "API key" },
+        { field: "embedModel", label: "Embed model" },
+        { field: "embedDimension", label: "Embed dimension" },
+        { field: "vlmSource", label: "VLM source" },
+        { field: "vlmProvider", label: "VLM provider" },
+        { field: "vlmModel", label: "VLM model" },
+      ],
+    },
+    {
+      section: "image",
+      title: tr("Image generation"),
+      description: tr("Shared image provider setup."),
+      fields: [
+        { field: "provider", label: "Provider", placeholder: "cloudflare" },
+        { field: "accountId", label: "Account ID" },
+        { field: "apiKey", label: "API key" },
+        { field: "model", label: "Model" },
+      ],
+    },
+    {
+      section: "video",
+      title: tr("Video generation"),
+      description: tr("Shared video provider setup."),
+      fields: [
+        { field: "provider", label: "Provider", placeholder: "cloudflare" },
+        { field: "accountId", label: "Account ID" },
+        { field: "apiKey", label: "API key" },
+        { field: "model", label: "Model" },
+      ],
+    },
+    {
+      section: "model3d",
+      title: tr("3D model generation"),
+      description: tr("Shared 3D model provider setup."),
+      fields: [
+        { field: "provider", label: "Provider", placeholder: "cloudflare" },
+        { field: "accountId", label: "Account ID" },
+        { field: "apiKey", label: "API key" },
+        { field: "model", label: "Model" },
+      ],
+    },
+    {
+      section: "system1",
+      title: tr("System 1"),
+      description: tr("Shared System 1 decision-model provider."),
+      fields: [
+        { field: "provider", label: "Provider", placeholder: "cloudflare" },
+        { field: "endpoint", label: "Endpoint URL" },
+        { field: "apiKey", label: "API key" },
+        { field: "gatewayToken", label: "Gateway token" },
+        { field: "model", label: "Model" },
+        { field: "accountId", label: "Account ID" },
+        { field: "gatewayId", label: "Gateway ID" },
+        { field: "slug", label: "Gateway slug" },
+      ],
+    },
+    {
+      section: "voice",
+      title: tr("Voice"),
+      description:
+        tr("Shared speech providers. Each user keeps their own voice and language."),
+      fields: [
+        {
+          field: "sttProvider",
+          label: "STT provider",
+          placeholder: "openai-stt · groq-stt · xai-stt · cloudflare-stt",
+        },
+        {
+          field: "sttAccountId",
+          label: "STT account ID (Cloudflare only)",
+        },
+        { field: "sttApiKey", label: "STT API key" },
+        {
+          field: "sttModel",
+          label: "STT model",
+          placeholder: "@cf/openai/whisper-large-v3-turbo",
+        },
+        {
+          field: "ttsProvider",
+          label: "TTS provider",
+          placeholder: "openai-tts · xai-tts · cloudflare-tts",
+        },
+        {
+          field: "ttsAccountId",
+          label: "TTS account ID (Cloudflare only)",
+        },
+        { field: "ttsApiKey", label: "TTS API key" },
+        {
+          field: "ttsModel",
+          label: "TTS model (none for xAI)",
+          placeholder: "@cf/deepgram/aura-2-en",
+        },
+      ],
+    },
+    {
+      section: "watchdog",
+      title: tr("Watchdog verdict provider"),
+      description: tr("Shared watchdog LLM verdict provider."),
+      fields: [
+        { field: "provider", label: "Provider" },
+        { field: "accountId", label: "Account ID" },
+        { field: "apiKey", label: "API key" },
+        { field: "model", label: "Model" },
+        { field: "baseUrl", label: "Base URL" },
+      ],
+    },
+  ]
+}
+export const TEAM_OVERLAY_SECTIONS = teamOverlaySections()
 
 export function overlayDraft(
   providers: TeamProviderOverlay,

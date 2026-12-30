@@ -1,3 +1,5 @@
+import { sourceText } from "./translate"
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import {
@@ -79,20 +81,20 @@ const LOADING_VALUE = "__loading__"
 /** Select value while the thread's binding could not be read. */
 const UNKNOWN_VALUE = "__unknown__"
 
-function projectAccessLabel(project: UserVikingProject): string {
-  if (!project.canWrite) return "lecture seule"
+function projectAccessLabel(project: UserVikingProject, tr = sourceText): string {
+  if (!project.canWrite) return tr("lecture seule")
   if (project.role === "admin") return "admin"
-  if (project.role === "editor") return "éditeur"
-  return "lecture seule"
+  if (project.role === "editor") return tr("éditeur")
+  return tr("lecture seule")
 }
 
 export function compactHomePath(path: string): string {
   return path.replace(/^\/home\/agent(?=\/|$)/, "~")
 }
 
-function localProjectLabel(project: LocalProjectChoice): string {
+function localProjectLabel(project: LocalProjectChoice, fr: boolean): string {
   const shortPath = compactHomePath(project.path)
-  const kindTag = project.category === "plugins" ? " · plugin" : ""
+  const kindTag = project.category === "plugins" ? (fr ? " · extension" : " · plugin") : ""
   return shortPath
     ? `${project.name}${kindTag} — ${shortPath}`
     : `${project.name}${kindTag}`
@@ -107,11 +109,14 @@ export function ThreadProjectPicker({
   draftFallbackName = "",
   onDraftChange,
   folderDefault = null,
-  emptyLabel = "Aucun projet",
+  emptyLabel: customEmptyLabel,
   keepWhenEmpty = false,
   disabled = false,
   subscribe,
 }: Props) {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
+  const emptyLabel = customEmptyLabel ?? (tr.fr ? "Aucun projet" : "No project")
   const selectId = useId()
   const hintId = useId()
   const errorId = useId()
@@ -164,9 +169,9 @@ export function ThreadProjectPicker({
       setFolder(null)
       setLoadFailed(true)
       setLoading(false)
-      setError("Impossible de lire le projet associé")
+      setError(liveText.current.tr("Impossible de lire le projet associé"))
     }
-  }, [sessionId])
+  }, [liveText, sessionId])
 
   useEffect(() => {
     loadSeq.current += 1
@@ -311,8 +316,8 @@ export function ThreadProjectPicker({
   const detailHint =
     !loading && !loadFailed && shown !== ALL_VALUE && effectiveKind
       ? effectiveKind === "local"
-        ? `${effectivePath ? `${compactHomePath(effectivePath)} · ` : ""}Projet local (mémoire personnelle)`
-        : "Projet d’équipe · mémoire partagée et dossier synchronisé"
+        ? `${effectivePath ? `${compactHomePath(effectivePath)} · ` : ""}${tr("Projet local (mémoire personnelle)")}`
+        : tr("Projet d’équipe · mémoire partagée et dossier synchronisé")
       : ""
   const describedBy =
     [busy || detailHint ? hintId : "", error ? errorId : ""]
@@ -346,7 +351,7 @@ export function ThreadProjectPicker({
         setError(
           caught instanceof Error
             ? caught.message
-            : "Impossible de modifier le projet associé",
+            : tr("Impossible de modifier le projet associé"),
         )
       })
       .finally(() => {
@@ -358,7 +363,7 @@ export function ThreadProjectPicker({
     <div className="ob-blank-pick-group">
       <div className="ob-blank-pick">
         <label htmlFor={selectId} className="ob-blank-pick-label">
-          Projet
+          {tr("Projet")}
         </label>
         <select
           id={selectId}
@@ -370,19 +375,19 @@ export function ThreadProjectPicker({
         >
           {!draft && loading ? (
             <option key="loading" value={LOADING_VALUE}>
-              Chargement…
+              {tr("Chargement…")}
             </option>
           ) : !draft && loadFailed ? (
             <option key="unknown" value={UNKNOWN_VALUE}>
-              Projet indisponible
+              {tr("Projet indisponible")}
             </option>
           ) : noChoices ? (
             <option key="all" value={ALL_VALUE}>
-              {draft ? emptyLabel : "Aucun projet disponible"}
+              {draft ? emptyLabel : tr("Aucun projet disponible")}
             </option>
           ) : folderProjectName ? (
             <option key="folder" value={FOLDER_VALUE}>
-              {`Projet du dossier : ${folderProjectName}${folderArchived ? " (archivé · lecture seule)" : folderProjectKind === "local" ? " (local)" : shared ? " (équipe)" : ""}`}
+              {tr("Projet du dossier : {0}{1}", folderProjectName, folderArchived ? tr.fr ? " (archivé · lecture seule)" : " (archived · read only)" : folderProjectKind === "local" ? " (local)" : shared ? tr.fr ? " (équipe)" : " (team)" : "")}
             </option>
           ) : (
             <option key="all" value={ALL_VALUE}>
@@ -392,26 +397,26 @@ export function ThreadProjectPicker({
           {showArchivedBound ? (
             <option key={`archived:${effective}`} value={effective}>
               {isLocalProjectRef(effective)
-                ? `${boundName || draftFallbackName || effective} (local · supprimé)`
-                : `${selectedTeam?.name || boundName || draftFallbackName || effective} (archivé · lecture seule)`}
+                ? tr("{0} (local · supprimé)", boundName || draftFallbackName || effective)
+                : tr("{0} (archivé · lecture seule)", selectedTeam?.name || boundName || draftFallbackName || effective)}
             </option>
           ) : null}
           {showGroups ? (
             <>
               {filteredTeam.length > 0 ? (
-                <optgroup label="Projets d’équipe">
+                <optgroup label={tr("Projets d’équipe")}>
                   {filteredTeam.map((p) => (
                     <option key={p.id} value={p.slug}>
-                      {`${p.name} (${projectAccessLabel(p)})`}
+                      {`${p.name} (${projectAccessLabel(p, tr)})`}
                     </option>
                   ))}
                 </optgroup>
               ) : null}
               {filteredLocal.length > 0 ? (
-                <optgroup label="Projets locaux">
+                <optgroup label={tr("Projets locaux")}>
                   {filteredLocal.map((p) => (
                     <option key={p.id} value={localProjectRef(p.id)}>
-                      {localProjectLabel(p)}
+                      {localProjectLabel(p, tr.fr)}
                     </option>
                   ))}
                 </optgroup>
@@ -421,12 +426,12 @@ export function ThreadProjectPicker({
             <>
               {filteredTeam.map((p) => (
                 <option key={p.id} value={p.slug}>
-                  {`${p.name} (${projectAccessLabel(p)})`}
+                  {`${p.name} (${projectAccessLabel(p, tr)})`}
                 </option>
               ))}
               {filteredLocal.map((p) => (
                 <option key={p.id} value={localProjectRef(p.id)}>
-                  {localProjectLabel(p)}
+                  {localProjectLabel(p, tr.fr)}
                 </option>
               ))}
             </>
@@ -441,7 +446,7 @@ export function ThreadProjectPicker({
           className="ob-project-pick-meta"
           aria-live="polite"
         >
-          Enregistrement…
+          {tr("Enregistrement…")}
         </Typography>
       ) : detailHint ? (
         <Typography

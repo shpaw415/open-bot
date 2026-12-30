@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+case "$1" in screenshot|text|links|markdown) ;; *) exit 1 ;; esac
+# Keep the document off the Docker command line and out of container metadata.
+html=$(cat)
+exec /opt/blood/bin/blood-browser "$1" --json --viewport "$2" --timeout-ms 8000 --html "$html"

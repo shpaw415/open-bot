@@ -94,10 +94,8 @@ test("#625 split a batch by UTF-8 bytes and keep every original read and all ear
 test("#625 invalid checkpoints and incomplete read pairs cannot hide evidence", async () => {
   const failure = reviewReplayErrors.review_checkpoint_failed
   for (const report of [
-    "not-json",
     JSON.stringify({ ...notes, verdict: "approve" }),
     JSON.stringify({ ...notes, checked: [] }),
-    JSON.stringify({ ...notes, blockers: [null] }),
     JSON.stringify({ ...notes, checked: ["☃".repeat(6000)] }),
   ]) {
     let calls = 0
@@ -107,7 +105,7 @@ test("#625 invalid checkpoints and incomplete read pairs cannot hide evidence", 
         return report
       }),
     ).rejects.toThrow(failure)
-    expect(calls).toBe(1)
+    expect(calls).toBe(2)
   }
   for (const messages of [
     history.slice(0, -1),
@@ -127,5 +125,69 @@ test("#625 invalid checkpoints and incomplete read pairs cannot hide evidence", 
         throw new Error("unexpected launch")
       }),
     ).rejects.toThrow(failure)
+  }
+})
+
+test("#643 retry only the malformed page with identical evidence and prior blockers", async () => {
+  const pages: string[] = []
+  const result = await reviewPages(history, target, async (page, retry) => {
+    pages.push(page)
+    expect(retry).toBe(pages.length === 3)
+    if (pages.length === 2) return '{"verdict":"approve"}'
+    return JSON.stringify({
+      ...notes,
+      blockers: pages.length === 1 ? notes.blockers : [],
+    })
+  })
+  expect(pages[1]).toBe(pages[2])
+  expect(JSON.parse(pages[2]).previous).toHaveLength(1)
+  expect(result.blockers).toEqual(notes.blockers)
+  expect(result.added.map((item) => item.through)).toEqual([
+    ids[1],
+    ids[3],
+    ids[5],
+    ids[7],
+    ids[9],
+  ])
+  expect(pages).toHaveLength(6)
+
+  let launches = 0
+  await expect(
+    reviewPages(history, target, async () => {
+      launches++
+      throw new Error("transport failed")
+    }),
+  ).rejects.toThrow("transport failed")
+  expect(launches).toBe(1)
+})
+
+test("#643 corrections cannot retract a rejection or overflow the checkpoint", async () => {
+  const draft = { ...notes, verdict: "changes-requested" }
+  const next = { ...notes, blockers: ["high: focus: lost"] }
+  const twoPages = [...pinned, ...batch(ids.slice(0, 3), data)]
+  const result = await reviewPages(twoPages, target, async (_, retry) =>
+    JSON.stringify(retry ? next : draft),
+  )
+  const expected = [...next.blockers, ...draft.blockers]
+  expect(result.blockers).toEqual(expected)
+  expect(result.added[0].notes.blockers).toEqual(expected)
+  expect(JSON.parse(result.replay).previous[0].notes.blockers).toEqual(expected)
+  for (const unreadable of [
+    "not-json",
+    JSON.stringify([draft]),
+    JSON.stringify({ ...draft, blockers: [null] }),
+  ]) {
+    await expect(
+      reviewPages(twoPages, target, async (_, retry) =>
+        retry ? JSON.stringify(next) : unreadable,
+      ),
+    ).rejects.toThrow(reviewReplayErrors.review_checkpoint_failed)
+  }
+  for (const blockers of [[], "malformed", ["☃".repeat(6000)]]) {
+    await expect(
+      reviewPages(twoPages, target, async (_, retry) =>
+        JSON.stringify(retry ? next : { ...draft, blockers }),
+      ),
+    ).rejects.toThrow(reviewReplayErrors.review_checkpoint_failed)
   }
 })

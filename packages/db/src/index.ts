@@ -1,3 +1,9 @@
+import { chromeStore } from "./chrome-profiles"
+export type {
+  ChromeBinding,
+  ChromeProfile,
+  ChromeOperation,
+} from "./chrome-profiles"
 import { Database } from "bun:sqlite"
 import { lstatSync, mkdirSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -65,6 +71,9 @@ import {
   threadRelayGrants,
   threadScreenOutcomes,
   threadScreens,
+  chromeProfiles,
+  chromeBindings,
+  chromeOperations,
   threadTitles,
   threadVikingProjects,
   usageEvents,
@@ -1326,6 +1335,7 @@ function desktopSettingKeys(userId: string) {
     `plugin_embed_layout:${userId}`,
     `plugin_names:${userId}`,
     `plugin_appearance:${userId}`,
+    `plugin_language:${userId}`,
     `plugin_stacks:${userId}`,
     `plugin_stack_installs:${userId}`,
     `plugin_stack_receipts:${userId}`,
@@ -1428,6 +1438,7 @@ function databaseClient(
     currentFile,
     workers,
     placement: placementStore(sqlite),
+    chrome: chromeStore(sqlite),
     assertLocalBackup: () => assertLocalBackup(sqlite),
     get scaling() {
       return scalingJournal(sqlite)
@@ -6422,6 +6433,11 @@ function databaseClient(
         tx.delete(threadScreenOutcomes)
           .where(eq(threadScreenOutcomes.userId, userId))
           .run()
+        tx.delete(chromeBindings).where(eq(chromeBindings.userId, userId)).run()
+        tx.delete(chromeOperations)
+          .where(eq(chromeOperations.userId, userId))
+          .run()
+        tx.delete(chromeProfiles).where(eq(chromeProfiles.userId, userId)).run()
         tx.delete(threadScreens).where(eq(threadScreens.userId, userId)).run()
         tx.delete(threadTitles).where(eq(threadTitles.userId, userId)).run()
         tx.delete(threadDirAssignments)
@@ -6527,6 +6543,11 @@ function databaseClient(
         tx.delete(threadScreenOutcomes)
           .where(eq(threadScreenOutcomes.userId, userId))
           .run()
+        tx.delete(chromeBindings).where(eq(chromeBindings.userId, userId)).run()
+        tx.delete(chromeOperations)
+          .where(eq(chromeOperations.userId, userId))
+          .run()
+        tx.delete(chromeProfiles).where(eq(chromeProfiles.userId, userId)).run()
         tx.delete(threadScreens).where(eq(threadScreens.userId, userId)).run()
         tx.delete(threadTitles).where(eq(threadTitles.userId, userId)).run()
         tx.delete(threadDirAssignments)

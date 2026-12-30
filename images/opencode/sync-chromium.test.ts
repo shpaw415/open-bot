@@ -130,3 +130,25 @@ test("simultaneous screen starts share one canonical refresh", async () => {
     ).toBe("previous")
   }
 })
+
+test("a misplaced paired profile or alias cannot seed Default", async () => {
+  const root = mkdtempSync(join(tmpdir(), "chrome-sync-"))
+  try {
+    const canonical = join(profile(root, "canonical"), "Default/Preferences")
+    writeFileSync(canonical, "shared")
+    utimesSync(canonical, 1, 1)
+    const paired = profile(root, "misplaced")
+    writeFileSync(join(paired, ".pair"), crypto.randomUUID())
+    writeFileSync(join(paired, "Default/Preferences"), "named")
+    symlinkSync(paired, join(root, ".config/chromium-threads/alias"))
+    expect((await run(root, ["push", "misplaced"])).code).toBe(1)
+    expect((await run(root, ["pull", "alias"])).code).toBe(1)
+    expect((await run(root, ["pull", "fresh"])).code).toBe(0)
+    expect(
+      readFileSync(join(profile(root, "fresh"), "Default/Preferences"), "utf8"),
+    ).toBe("shared")
+    expect(readFileSync(canonical, "utf8")).toBe("shared")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

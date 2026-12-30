@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import {
   type CSSProperties,
   useEffect,
@@ -145,6 +146,7 @@ function setExcluded(list: string[], key: string, allowed: boolean) {
 }
 
 export function FloatingPreferences({ account, plugins }: Settings) {
+  const { tr } = useDashboardText()
   const { prefs, ordered } = useLayout({ account, plugins })
   const owners = plugins.filter((p) => p.enabled && p.manifest.dashboard)
   if (!owners.length) return null
@@ -155,11 +157,11 @@ export function FloatingPreferences({ account, plugins }: Settings) {
     })
   return (
     <details className="pf-config">
-      <summary>Floating controls &amp; pop-ups</summary>
+      <summary>{tr("Floating controls & pop-ups")}</summary>
       {ordered.length > 0 && (
         <>
           <div>
-            <span>First in the list sits closest to its corner.</span>
+            <span>{tr("First in the list sits closest to its corner.")}</span>
             <button
               type="button"
               onClick={() =>
@@ -170,7 +172,7 @@ export function FloatingPreferences({ account, plugins }: Settings) {
                 })
               }
             >
-              Reset layout
+              {tr("Reset layout")}
             </button>
           </div>
           {ordered.map(({ key, title, plugin, corner, icon, ...spec }, i) => (
@@ -179,7 +181,7 @@ export function FloatingPreferences({ account, plugins }: Settings) {
                 <input
                   type="checkbox"
                   checked={!prefs.hidden.includes(key)}
-                  aria-label={`Show ${title}`}
+                  aria-label={tr("Show {0}", title)}
                   onChange={(e) =>
                     save(account, (p) => {
                       p.hidden = setExcluded(p.hidden, key, e.target.checked)
@@ -191,17 +193,16 @@ export function FloatingPreferences({ account, plugins }: Settings) {
                   <small>{plugin.name}</small>
                   {spec.setting && spec.enabledWhen ? (
                     <small>
-                      Shown when “{spec.setting.label}” is{" "}
-                      {spec.enabledWhen.equals ? "on" : "off"} in plugin
-                      settings.
+                      {tr("Shown when “")}{spec.setting.label}{tr("” is")}{" "}
+                      {spec.enabledWhen.equals ? tr("on") : tr("off")}{tr(" in plugin settings.")}
                     </small>
                   ) : spec.enabledByDefault === false ? (
-                    <small>Appears when the plugin requests it.</small>
+                    <small>{tr("Appears when the plugin requests it.")}</small>
                   ) : null}
                 </span>
               </label>
               <select
-                aria-label={`Corner for ${title}`}
+                aria-label={tr("Corner for {0}", title)}
                 value={corner}
                 onChange={(e) =>
                   save(account, (p) => {
@@ -218,7 +219,7 @@ export function FloatingPreferences({ account, plugins }: Settings) {
               <button
                 type="button"
                 disabled={!i}
-                aria-label={`Move ${title} up`}
+                aria-label={tr("Move {0} up", title)}
                 onClick={() => shift(i, -1)}
               >
                 ↑
@@ -226,7 +227,7 @@ export function FloatingPreferences({ account, plugins }: Settings) {
               <button
                 type="button"
                 disabled={i === ordered.length - 1}
-                aria-label={`Move ${title} down`}
+                aria-label={tr("Move {0} down", title)}
                 onClick={() => shift(i, 1)}
               >
                 ↓
@@ -235,17 +236,16 @@ export function FloatingPreferences({ account, plugins }: Settings) {
           ))}
         </>
       )}
-      <strong>Allow automatic pop-ups</strong>
+      <strong>{tr("Allow automatic pop-ups")}</strong>
       <p>
-        Changes apply to this account on this device. You can still open
-        commands manually.
+        {tr("Changes apply to this account on this device. You can still open commands manually.")}
       </p>
       {owners.map(({ pluginId, name }) => (
         <label key={pluginId}>
           <input
             type="checkbox"
             checked={!prefs.blocked.includes(pluginId)}
-            aria-label={`Allow automatic pop-ups from ${name}`}
+            aria-label={tr("Allow automatic pop-ups from {0}", name)}
             onChange={(e) =>
               save(account, (p) => {
                 p.blocked = setExcluded(p.blocked, pluginId, e.target.checked)
@@ -455,9 +455,10 @@ function Layer(props: Props) {
 }
 
 function Grip({ item, move }: { item: Item; move: (to: Corner) => void }) {
+  const { tr } = useDashboardText()
   const start = useRef<{ x: number; y: number; id: number } | null>(null)
   const [delta, setDelta] = useState<Size | null>(null)
-  const label = `Move ${item.title} · ${item.plugin.name} · Drag to a corner or click to cycle`
+  const label = tr("Move {0} · {1} · Drag to a corner or click to cycle", item.title, item.plugin.name)
   const dragged = useRef(false)
   return (
     <button
@@ -531,6 +532,7 @@ function FloatingItem({
   hide: () => void
   order: number
 }) {
+  const { tr } = useDashboardText()
   const { plugin, id, title, path, command, menu } = item
   const [started, setStarted] = useState(false)
   const [custom, setCustom] = useState<Size>()
@@ -632,7 +634,7 @@ function FloatingItem({
             disabled={disabled || (!!path && !awake)}
             onClick={activate}
             title={
-              path && !awake ? "Available when the desktop is awake" : tooltip
+              path && !awake ? tr("Available when the desktop is awake") : tooltip
             }
           >
             <span aria-hidden="true">{icon}</span>
@@ -644,7 +646,7 @@ function FloatingItem({
             type="button"
             disabled={disabled && !expanded}
             aria-expanded={expanded}
-            aria-label={`${expanded ? "Collapse" : live ? "Expand" : "Actions for"} ${title} · ${plugin.name}`}
+            aria-label={`${expanded ? tr("Collapse") : live ? tr("Expand") : tr("Actions for")} ${title} · ${plugin.name}`}
             onClick={() => resize(expanded ? "collapse" : "expand")}
           >
             {expanded ? "−" : live ? "⤢" : "⋯"}

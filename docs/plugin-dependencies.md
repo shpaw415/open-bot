@@ -20,6 +20,14 @@ Add these fields to the plugin manifest.
 
 Each map accepts up to 32 different plugin IDs. Use stable numeric triples. An exact release matches only itself. A caret permits upgrades up to the next major version, or the next minor for `^0.Y.Z`. For `^0.0.Z`, only that patch matches. A bounded range includes its lower bound and excludes its upper bound. The two maps cannot overlap. Optional dependencies are reported when absent or incompatible and never cause an automatic installation.
 
+## Publish a plugin with dependencies
+
+Before creating a dev or stable release, check which other plugins supply commands, skills, fixed app targets, embedded dashboards and data. Include every such provider in the manifest. Use `optionalDependencies` only when the plugin works without that integration. A generic file chooser, an npm package or an interface that can be implemented by different providers does not by itself require a plugin ID.
+
+Run `ob-plugin info ID` for each provider in either map. Look for an approved listing and a matching stable version with `pass` under `review.versions`. An older release may satisfy the range. Local installs, dev tags, prereleases and unreviewed versions do not qualify. Publish the provider first if necessary. Fixing a declaration requires fresh source review and tests.
+
+The marketplace checks both maps before taking quota or queuing a review. A mismatch returns HTTP 409 with `dependency_unavailable`, the ID and the requested range. The final verdict checks again in case a provider was withdrawn. Static review can flag direct app calls, dashboard slots and plugin commands in the source it reads. The Creator must also trace indirect calls, aliases and payloads outside the marketplace inspection window. Optional dependencies remain optional for installation.
+
 ## Review a change
 
 In Plugins, start an install or update. Review the proposed releases, permissions, setup commands and any consumers that would be outside their declared range. Choose a compatible release, update the consumers first or explicitly accept the listed incompatibilities. Dismiss the proposal to leave the installation untouched.

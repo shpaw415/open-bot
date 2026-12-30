@@ -46,6 +46,8 @@ const pluginFixture = () => {
       return {
         pluginId,
         pluginName: row.pluginName,
+        installation: "install-1",
+        browserEligible: !stored,
         kind,
         key,
         revision: `${stored ? "set" : "empty"}:0${suffix}`,
@@ -704,6 +706,146 @@ test("plugin.store saves into the plugin's own configuration and never dispatche
   expect(f.count()).toBe(0)
   f.bucket.clear()
 })
+const keySite = "https://console.weather.test"
+const keyRequest = {
+  sessionId,
+  operation: "plugin.store",
+  target: "plugin/weather-pro",
+  source: "weather-key",
+  keySite,
+}
+const approval = { sessionId, origin: keySite }
+const keySave = { ...approval, key: token }
+
+test("only the owner can authorize one browser key, with no private input or automatic dispatch", async () => {
+  const f = fixture()
+  const row = f.pf.add("u", "weather-pro")
+  try {
+    for (const site of [
+      "http://example.org",
+      "https://user@example.org",
+      "https://example.org/path",
+      "https://example.org?x",
+      "https://127.0.0.1",
+      "https://xn--p.test",
+      "https://github.com",
+    ])
+      expect(
+        (await f.call("", f.agent, { ...keyRequest, keySite: site })).status,
+      ).toBe(400)
+    for (const invalid of [
+      { ...request, keySite },
+      { ...keyRequest, baseUrl: keySite },
+      { ...keyRequest, account: "a" },
+    ])
+      expect((await f.call("", f.agent, invalid)).status).toBe(400)
+    const card = await (await f.call("", f.agent, keyRequest)).json()
+    const path = "/" + card.id
+    const approve = () => f.call(path + "/browser", f.dashboard, approval)
+    const save = () => f.call(path + "/plugin-key", f.agent, keySave)
+    expect((await save()).status).toBe(409)
+    expect((await f.call(path + "/browser", f.agent, approval)).status).toBe(
+      403,
+    )
+    expect((await f.call(path + "/browser", f.dashboard, keySave)).status).toBe(
+      400,
+    )
+    expect(
+      (
+        await f.call(
+          path + "/browser",
+          { ...f.dashboard, userId: "other" },
+          approval,
+        )
+      ).status,
+    ).toBe(404)
+    expect(
+      (await Promise.all([approve(), approve()])).map((r) => r.status).sort(),
+    ).toEqual([200, 409])
+    expect(f.notices).toHaveLength(1)
+    expect(parseCouncilReceipt(f.notices[0]!, "en")?.label).toBe(
+      "One key approved",
+    )
+    expect(f.pf.writes).toHaveLength(0)
+    expect(
+      (await f.call(path + "/submit", f.dashboard, { sessionId, token }))
+        .status,
+    ).toBe(409)
+    expect(
+      (await f.call(path + "/plugin-key", f.dashboard, keySave)).status,
+    ).toBe(403)
+    for (const bad of [
+      { sessionId: "ses_other" },
+      { origin: "https://other.test" },
+      { source: "new" },
+      { key: "bad key" },
+      { key: "x".repeat(8193) },
+    ])
+      expect(
+        (await f.call(path + "/plugin-key", f.agent, { ...keySave, ...bad }))
+          .status,
+      ).toBe(400)
+    const results = await Promise.all([save(), save()])
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409])
+    expect(row.state.vault["weather-key"]).toBe(token)
+    expect(f.pf.writes).toHaveLength(1)
+    expect(f.notices).toHaveLength(1)
+    expect(f.count()).toBe(0)
+    for (const response of [...results, await f.call(path, f.agent)])
+      expect(await response.text()).not.toContain(token)
+    expect((await f.call("", f.agent, keyRequest)).status).toBe(400)
+  } finally {
+    f.bucket.clear()
+  }
+})
+
+test("browser approval cannot replace a saved key, survive cancellation or outlive the card", async () => {
+  for (const reason of ["cancel", "expire", "change", "private", "ordinary"]) {
+    const f = fixture()
+    const row = f.pf.add("u", "weather-pro")
+    try {
+      const req = {
+        ...keyRequest,
+        source: "config/apiKey",
+        keySite: reason === "ordinary" ? undefined : keySite,
+      }
+      const card = await (await f.call("", f.agent, req)).json()
+      const path = "/" + card.id
+      if (reason === "private") {
+        expect(
+          (
+            await f.call(path + "/submit", f.dashboard, {
+              sessionId,
+              token: "private",
+            })
+          ).ok,
+        ).toBe(true)
+        expect(row.state.config.apiKey).toBe("private")
+      }
+      const approved = await f.call(path + "/browser", f.dashboard, approval)
+      expect(approved.ok).toBe(!["private", "ordinary"].includes(reason))
+      if (reason === "cancel")
+        expect(
+          (await f.call(path + "/decline", f.dashboard, { sessionId })).ok,
+        ).toBe(true)
+      if (reason === "expire") setSystemTime(card.expiresAt + 1)
+      if (reason === "change") f.pf.moved(true)
+      if (reason === "expire" || reason === "change") {
+        expect((await f.call(path, f.agent)).status).toBe(409)
+        expect((await f.call("", f.agent, request)).status).toBe(201)
+        expect(f.notices).toHaveLength(1)
+      }
+      expect((await f.call(path + "/plugin-key", f.agent, keySave)).ok).toBe(
+        false,
+      )
+      expect(row.state.config.apiKey).not.toBe(token)
+    } finally {
+      setSystemTime()
+      f.bucket.clear()
+    }
+  }
+})
+
 test("plugin.store refuses stale values, unavailable plugins and bad tokens", async () => {
   const f = fixture()
   const row = f.pf.add("u", "weather-pro")
@@ -796,7 +938,7 @@ test("#380 capabilities endpoint and vault headers detect stale ob-secret CLI", 
       method: "GET",
       headers: {
         "x-open-bot-cli-capabilities":
-          "custom-slots,endpoints,plugin-store,provider-store,fetch,list-vault,capabilities,github-git",
+          "custom-slots,endpoints,plugin-store,plugin-key-site,provider-store,fetch,list-vault,capabilities,github-git",
       },
     })
     const freshRes = await f.bucket.handle(

@@ -6,6 +6,13 @@ import {
   useRef,
   useState,
 } from "react"
+import {
+  profileChoice,
+  suggestedLabel,
+  useChromeProfiles,
+  viewerPathMatches,
+} from "./chrome-profiles"
+import "./chrome-profiles.css"
 import { vncFrameSrc } from "./chat-view"
 import { useOverlayA11y } from "./dialog-a11y"
 import { CloseIcon, KeyIcon, LockIcon } from "./icons"
@@ -430,7 +437,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
     (refusal ||
       reason === "returned" ||
       (reason && Object.hasOwn(errors, reason))) &&
-    path === `desktop/view/websockify?token=${item.threadId}&login=${item.id}`
+    viewerPathMatches(path, item.threadId, item.id)
   const open = requested && live
   // Chat and the request center share receipts. Only the copy that the
   // owner opened can mount any viewer, including the two-failure fallback.
@@ -463,7 +470,24 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   }, [open, entering, state, guided, expanded, revision])
 
   const start = ["ready", "held", "recording", "unavailable"].includes(state)
+  const chooseProfile = site === "Google" && !props.manageProfile
+  const {
+    data: profiles,
+    error: profileError,
+    update: refreshProfiles,
+  } = useChromeProfiles(chooseProfile && live ? item.threadId : "")
+  const [choiceId, setChoiceId] = useState<string>()
+  const [newLabel, setNewLabel] = useState<string>()
+  const selectedId = choiceId ?? profiles?.selected ?? ""
+  const label =
+    newLabel ?? (profiles?.enabled ? suggestedLabel(profiles, en) : "")
+  const target = profiles?.enabled
+    ? profileChoice(profiles, selectedId, label)
+    : undefined
+  const needSelection =
+    chooseProfile && start && profiles?.enabled !== false && !target
   const blocked = [
+    "invalid",
     "offline",
     "busy",
     "stale",
@@ -514,6 +538,10 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
     otherDevice: t(
       "Continuez sur l’appareil où vous avez commencé.",
       "Continue on the device where you started.",
+    ),
+    invalid: t(
+      "Profil invalide. Annulez et réessayez.",
+      "Invalid profile. Cancel and try again.",
     ),
     interrupted: t(
       "La connexion a été interrompue. Annulez et demandez une nouvelle connexion.",
@@ -818,6 +846,83 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
         ) : (
           <>
             {start && notice}
+            {start && chooseProfile && profileError && (
+              <button type="button" onClick={() => void refreshProfiles()}>
+                {t("Recharger les profils Chrome", "Reload Chrome profiles")}
+              </button>
+            )}
+            {start && profiles?.enabled && (
+              <div className="ob-chrome-choice">
+                <label>
+                  {t("Profil Chrome", "Chrome profile")}
+                  <select
+                    value={selectedId}
+                    disabled={!!busy || entering}
+                    onChange={(event) => setChoiceId(event.target.value)}
+                  >
+                    {profiles.selected === "paused" && (
+                      <option value="paused" disabled>
+                        {t("Choisir un profil", "Choose a profile")}
+                      </option>
+                    )}
+                    <option value="default">
+                      {t("Par défaut · partagé", "Default · shared")}
+                    </option>
+                    {profiles.profiles.map((profile) => {
+                      const busyElsewhere =
+                        profile.inUse && profile.inUse !== profiles.sessionId
+                      return (
+                        <option
+                          key={profile.id}
+                          value={profile.id}
+                          disabled={
+                            !!busyElsewhere || profile.state !== "ready"
+                          }
+                        >
+                          {profile.label}
+                          {busyElsewhere
+                            ? t(" · utilisé", " · in use")
+                            : profile.state !== "ready"
+                              ? t(" · indisponible", " · unavailable")
+                              : ""}
+                        </option>
+                      )
+                    })}
+                    <option value="create">
+                      {t("Ajouter un profil Google", "Add Google profile")}
+                    </option>
+                  </select>
+                </label>
+                {selectedId === "create" && (
+                  <label>
+                    {t("Nom du profil", "Profile name")}
+                    <input
+                      value={label}
+                      maxLength={40}
+                      autoComplete="off"
+                      disabled={!!busy || entering}
+                      onChange={(e) => setNewLabel(e.target.value)}
+                    />
+                    {!target && (
+                      <small role="alert">
+                        {t(
+                          "Choisissez un nom unique.",
+                          "Choose a unique name.",
+                        )}
+                      </small>
+                    )}
+                  </label>
+                )}
+                {(selectedId !== profiles.selected || profiles.generation > 0) && (
+                  <small>
+                    {t(
+                      "La connexion ferme les onglets Chrome de cette conversation. Le profil choisi s’applique à tous les sites. Enregistrez votre travail.",
+                      "Connecting closes Chrome tabs in this chat. The chosen profile applies to all sites. Save your work first.",
+                    )}
+                  </small>
+                )}
+              </div>
+            )}
             {(blocked ||
               state === "loading" ||
               (start && state !== "ready")) && <output>{message}</output>}
@@ -828,7 +933,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                     <button
                       type="button"
                       className="ob-private-primary"
-                      disabled={!!busy || entering}
+                      disabled={!!busy || entering || needSelection}
                       onClick={async (event) => {
                         if (
                           !event.isTrusted ||
@@ -840,7 +945,11 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
                         setEntering(true)
                         setRequested(true)
                         try {
-                          await send(start ? "open" : "status")
+                          await send(
+                            start ? "open" : "status",
+                            undefined,
+                            start ? target : undefined,
+                          )
                         } finally {
                           setEntering(false)
                         }

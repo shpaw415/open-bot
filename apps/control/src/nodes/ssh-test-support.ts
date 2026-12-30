@@ -20,7 +20,12 @@ export const docker = (...args: string[]) =>
 export async function startNode(
   placement: Assignment,
   label = "",
-  storage?: { home: string; usrLocal: string; personalMemory: string },
+  storage?: {
+    home: string
+    usrLocal: string
+    personalMemory: string
+    opencode?: boolean
+  },
   displaySocket?: string,
 ) {
   // sshd StrictModes checks the parent directory. Never relax it for /tmp.
@@ -48,11 +53,16 @@ export async function startNode(
     const agentImage = process.env.TEST_NODE_AGENT_IMAGE
     if (agentImage && !/^sha256:[a-f0-9]{64}$/.test(agentImage))
       throw Error("Use a pinned agent image ID")
+    if (storage?.opencode && (!agentImage || displaySocket))
+      throw Error(
+        "OpenCode handoff requires a pinned agent without a live display",
+      )
     const screenImage = process.env.TEST_NODE_SCREEN_IMAGE
     if (screenImage && !/^sha256:[a-f0-9]{64}$/.test(screenImage))
       throw Error("Use a pinned screen image ID")
     for (let i = 0; i < 4; i++) {
       const real = i === 2 && screenImage
+      const opencode = i === 1 && storage?.opencode
       const id = docker(
         "create",
         "--pull=never",
@@ -68,7 +78,7 @@ export async function startNode(
           : []),
         ...(storage && i === 1
           ? [
-              `--volume=${storage.home}:/pilot/home`,
+              `--volume=${storage.home}:${opencode ? "/home/agent" : "/pilot/home"}`,
               `--volume=${storage.usrLocal}:/pilot/tools`,
             ]
           : []),
@@ -81,7 +91,16 @@ export async function startNode(
                     "--tmpfs=/run/open-bot/screens:rw,nosuid,nodev,noexec,size=1m,uid=1000,gid=1000,mode=0700",
                   ]
                 : []),
-              "--tmpfs=/home/agent/workspace:rw,nosuid,nodev,noexec,size=2m,uid=1000,gid=1000,mode=0700",
+              ...(opencode
+                ? [
+                    "--tmpfs=/tmp:rw,nosuid,nodev,size=256m",
+                    "--env=HOME=/home/agent",
+                    "--memory=2g",
+                    "--security-opt=no-new-privileges",
+                  ]
+                : [
+                    "--tmpfs=/home/agent/workspace:rw,nosuid,nodev,noexec,size=2m,uid=1000,gid=1000,mode=0700",
+                  ]),
               "--user=1000:1000",
             ]
           : []),
@@ -99,7 +118,11 @@ export async function startNode(
         readFileSync(
           join(
             import.meta.dir,
-            real ? "screen-fixture.py" : "service-fixture.py",
+            real
+              ? "screen-fixture.py"
+              : opencode
+                ? "opencode-fixture.py"
+                : "service-fixture.py",
           ),
           "utf8",
         ),

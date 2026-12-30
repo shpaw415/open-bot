@@ -1,6 +1,7 @@
 // OpenCode keeps the full transcript. Only the isolated CLI's view is paged.
 // The brief and first read batch (checklist, manifest, directive and skill
 // index) stay verbatim on every page. Never split or clip a read result.
+import { parseScore } from "./review-score"
 import { reviewReplayErrors } from "./providers"
 
 export const REVIEW_HISTORY_BYTES = 1024 * 1024
@@ -40,31 +41,73 @@ function parse(text: string) {
   }
 }
 
-function validateNotes(notes: Notes): Notes {
-  if (
-    !notes ||
-    Object.keys(notes).length !== 4 ||
-    ![
+function stringList(items: unknown): items is string[] {
+  return (
+    Array.isArray(items) &&
+    items.every((item) => typeof item === "string" && item.trim())
+  )
+}
+
+function validNotes(notes: Notes) {
+  return (
+    notes &&
+    Object.keys(notes).length === 4 &&
+    [
       notes.checked,
       notes.blockers,
       notes.recommendations,
       notes.unverified,
-    ].every(
-      (items) =>
-        Array.isArray(items) &&
-        items.every((item) => typeof item === "string" && item.trim()),
-    ) ||
-    !notes.checked.length ||
-    Buffer.byteLength(JSON.stringify(notes)) > 16 * 1024
+    ].every(stringList) &&
+    notes.checked.length > 0 &&
+    Buffer.byteLength(JSON.stringify(notes)) <= 16 * 1024
+  )
+}
+
+// Keep the reviewer's own wording and ordering. Append each missing original
+// once, without trying to match findings by severity, path or stable ID.
+export function retainBlockers(reported: string[], earlier: string[]) {
+  const seen = new Set(reported)
+  const missing = [...new Set(earlier)].filter((item) => !seen.has(item))
+  return missing.length ? [...reported, ...missing] : reported
+}
+
+type CheckpointRequest = (page: string, retry: boolean) => Promise<string>
+
+async function pageNotes(
+  replay: string,
+  checkpoint: CheckpointRequest,
+): Promise<Notes> {
+  const first = await checkpoint(replay, false)
+  const score = first.trimStart().startsWith("Score:")
+    ? parseScore(first)
+    : null
+  if (score && !score.ok) invalid()
+  // An early final score can trigger the same single correction as the
+  // legacy JSON report. Neither format can approve an intermediate page.
+  const draft = score ? { blockers: score.blockers } : parse(first)
+  if (validNotes(draft)) return draft
+
+  // A reviewer can follow the pinned final-report schema too early. Never
+  // let a correction erase a finding or clear an unaccounted-for rejection.
+  if (!draft || typeof draft !== "object" || Array.isArray(draft)) invalid()
+  const earlier = draft.blockers
+  if (
+    (earlier !== undefined && !stringList(earlier)) ||
+    (draft.verdict === "changes-requested" && !earlier?.length)
   )
     invalid()
-  return notes
+
+  const corrected = parse(await checkpoint(replay, true))
+  if (!validNotes(corrected)) invalid()
+  if (earlier?.length)
+    corrected.blockers = retainBlockers(corrected.blockers, earlier)
+  return corrected
 }
 
 export async function reviewPages(
   history: Message[],
   target: number,
-  checkpoint: (page: string) => Promise<string>,
+  checkpoint: CheckpointRequest,
 ) {
   // A short review needs neither another invocation nor a different wire format.
   const raw = JSON.stringify(history)
@@ -85,9 +128,10 @@ export async function reviewPages(
     if (!entry || typeof entry.through !== "string") invalid()
     const { through, notes } = entry
     const end = pending.findIndex((read) => read.id === through)
-    if (end < 0) invalid()
+    // Validate saved and newly combined notes before consuming any reads.
+    if (end < 0 || !validNotes(notes)) invalid()
     const requests = pending.splice(0, end + 1).map((read) => read.request)
-    previous.push({ requests, notes: validateNotes(notes) })
+    previous.push({ requests, notes })
     blockers.push(...notes.blockers)
   }
 
@@ -152,7 +196,7 @@ export async function reviewPages(
     if (added.length >= REVIEW_BATCH_LIMIT) invalid()
     const entry = {
       through: page[page.length - 1].id,
-      notes: parse(await checkpoint(replay)),
+      notes: await pageNotes(replay, checkpoint),
     }
     record(entry)
     added.push(entry)

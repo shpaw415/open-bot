@@ -161,6 +161,7 @@ RUN python3 -m venv /opt/gpio-3d/venv \
 
 COPY images/opencode/seed /opt/open-bot/seed
 COPY examples/voice-tools/open-bot.plugin.json examples/voice-tools/main.tsx examples/voice-tools/index.html examples/voice-tools/server.ts /opt/open-bot/seed/skills/plugin-creator/examples/voice-tools/
+COPY examples/embedded-dashboards/open-bot.plugin.json examples/embedded-dashboards/main.tsx examples/embedded-dashboards/index.html examples/embedded-dashboards/server.ts /opt/open-bot/seed/skills/plugin-creator/examples/embedded-dashboards/
 COPY examples/agent-dialogs/design.json examples/agent-dialogs/preview.tsx examples/agent-dialogs/preview.html examples/agent-dialogs/multi-dashboard.tsx /opt/open-bot/seed/skills/ui/examples/
 # Ship only the reviewed starter files. A checkout can contain local build archives.
 COPY examples/workers/intake/open-bot.plugin.json examples/workers/intake/worker.ts /opt/open-bot/seed/skills/worker/examples/intake/
@@ -270,6 +271,8 @@ COPY apps/control/src/cli-bridge /opt/open-bot/cli-bridge
 COPY images/opencode/cli-status.sh /opt/open-bot/cli-status.sh
 COPY images/opencode/seed-muse.sh /opt/open-bot/seed-muse.sh
 COPY images/opencode/agy.sh /usr/local/bin/agy
+COPY images/opencode/close-screen-browser.ts images/opencode/chrome-profile.py images/opencode/chrome-profile.sh images/opencode/screen-guard.sh /opt/open-bot/
+RUN chmod 755 /opt/open-bot/chrome-profile.sh
 COPY images/opencode/screen-up.sh /opt/open-bot/screen-up.sh
 COPY images/opencode/screen-down.sh /opt/open-bot/screen-down.sh
 COPY images/opencode/screen-list.sh /opt/open-bot/screen-list.sh
@@ -296,6 +299,8 @@ COPY images/opencode/xcap.py /opt/open-bot/xcap.py
 COPY images/opencode/xshot.ts /opt/open-bot/xshot.ts
 COPY images/opencode/hittest.ts /opt/open-bot/hittest.ts
 COPY images/opencode/coord.ts /opt/open-bot/coord.ts
+COPY --chmod=755 images/opencode/browser-v1.sh /opt/open-bot/browser-v1
+COPY --chmod=755 images/opencode/ob-blood.ts /usr/local/bin/ob-blood
 COPY images/opencode/ob-nav.sh /usr/local/bin/ob-nav
 COPY images/opencode/ob-system1.sh /usr/local/bin/ob-system1
 COPY images/opencode/chromium-policy.json /etc/chromium/policies/managed/open-bot.json

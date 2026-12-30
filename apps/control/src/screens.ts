@@ -1,3 +1,12 @@
+import { bloodAvailability } from "./blood"
+import {
+  assertLocal,
+  dormant,
+  helper,
+  launchArgs,
+  profileEpoch,
+  refuse,
+} from "./chrome-binding"
 import type { Db } from "@open-bot/db"
 import { desktopExec, endpoint, opencodeExec } from "./docker"
 import { maxThreadScreens } from "./env"
@@ -88,7 +97,11 @@ export function screenProvisionState(
     state: "unallocated" as const,
     updatedAt: 0,
   }
-  const settled = settleProvisionState(state, inflight.has(key), Date.now())
+  const settled = settleProvisionState(
+    state,
+    Array.from(inflight.keys()).some((k) => k.startsWith(key + "\0")),
+    Date.now(),
+  )
   if (settled.state === "capacity") {
     const snap = capacitySnapshots.get(key)
     if (snap) return { ...settled, capacity: snap.snapshot }
@@ -221,6 +234,33 @@ export function screenProvisionLine(userId: string, sessionId: string): string {
   return `${prefix} ${detail} Inspect with ob-thread screen ${sessionId}; request authoritative recovery with ob-thread screen ${sessionId} --ensure. Do not guess a display, port, or another thread's screen.`
 }
 
+// Probe the running image, including the persistent CLI volume. Never cache
+// across sleep/replacement or start a container to discover a capability.
+export async function browserModes(userId: string) {
+  const lazy = process.env.OPEN_BOT_LAZY_SCREENS === "1"
+  const blood = bloodAvailability()
+  let compatible = false
+  if (lazy || blood === "ready") {
+    try {
+      const result = await opencodeExec(userId, ["/opt/open-bot/browser-v1"], 2000)
+      compatible = result.code === 0 && result.stdout.trim() === "v1"
+    } catch { /* Old, stopped or busy desktop. Keep eager behavior. */ }
+  }
+  return {
+    screens: !lazy ? "eager" : compatible ? "lazy" : "incompatible",
+    blood: blood === "ready" && !compatible ? "incompatible" : blood,
+  }
+}
+
+export function lazyScreenLine(sessionId: string, hold: "held" | "free" | "unverified") {
+  return [
+    vncSystemLine(sessionId),
+    "The screen starts on first use. Never assume it is ready. Exit 3 means wait and retry the same request. Do not replay uncertain input.",
+    hold === "held" ? holdSystemLine() : hold === "unverified" ?
+      "Hold status unknown. Verify release before any input." : "",
+  ].filter(Boolean).join(" ")
+}
+
 export async function provisionScreenPrompt(
   db: Db,
   userId: string,
@@ -228,7 +268,25 @@ export async function provisionScreenPrompt(
   budgetMs = 4000,
   runtime = screenRuntime,
   hub?: EventHub,
+  options: {
+    cron?: boolean
+    modes?: typeof browserModes
+    checkHold?: typeof screenHeldBounded
+  } = {},
 ): Promise<string> {
+  const { modes = browserModes, checkHold = screenHeldBounded, cron } = options
+  const choice = await modes(userId)
+  const hint = choice.blood === "ready"
+    ? ` For plain reads use authorized HTTP first. For self-contained HTML drafts and extraction pipe HTML to ob-blood --session ${sessionId} screenshot|text|links|markdown. No secrets or network. Use Chrome for live sites, interaction and final frame QA. Follow the desktop skill for fallback.`
+    : ""
+  if (choice.screens === "lazy") {
+    const hold = await checkHold(userId, sessionId)
+    return screenPromptContext(db, userId, sessionId, lazyScreenLine(sessionId, hold) + hint)
+  }
+  if (cron) {
+    const screen = await ensureThreadScreen(db, userId, sessionId, runtime, hub)
+    return screenPromptContext(db, userId, sessionId, screen.system + hint)
+  }
   // A fresh prompt cancels any superseded wait before re-evaluating capacity.
   cancelScreenWait(userId, sessionId)
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -253,7 +311,7 @@ export async function provisionScreenPrompt(
       db,
       userId,
       sessionId,
-      screen?.system ?? screenProvisionLine(userId, sessionId),
+      (screen?.system ?? screenProvisionLine(userId, sessionId)) + hint,
     )
   } finally {
     clearTimeout(timer)
@@ -299,20 +357,21 @@ export function holdSystemLine() {
   return "The user holds this screen. Do not click, type, or run ob-chrome, ob-nav, ob-page, or ob-vnc. During sign-in, wait for Open-Bot to resume the task automatically. Otherwise wait until the user says they are done on the screen."
 }
 
-export function vncSystemLine(sessionId: string, port: number) {
+export function vncSystemLine(sessionId: string, port?: number) {
   return [
     `This thread's screen id (also your session id, for ob-thread --from) is ${sessionId}.`,
     `Drive it only with ob-chrome, ob-page, ob-nav, ob-vnc, or ob-record --session ${sessionId}.`,
     "Do not call vncdo. Do not run xclip or xsel. Paste with ob-vnc paste. Do not pass a host or port.",
     "Do not use 5900, computer:5900, computer::5900, or $OPEN_BOT_VNC.",
-    `A single colon is a display number. The vncdo address is ${vncHost(port)}, and ob-vnc already uses it.`,
+    port ? `A single colon is a display number. The vncdo address is ${vncHost(port)}, and ob-vnc already uses it.` : "Use only the managed session commands.",
     `Go to a page with ob-chrome --session ${sessionId} navigate URL — it prints verified arrival with the observed url, title, heading and text, or an explicit loading/dialog/failed/unknown receipt. Follow navigation.nextAction; preserve the current tab/draft and do not replay an uncertain action. A fresh tab is automatic only when no page target remains; tab new explicitly opens another. Manage tabs with ob-chrome --session ${sessionId} tab list | tab new [URL] | tab switch N | tab close [N] (bare tab lists; the flat tabs/newtab/switch/closetab verbs still work; tab close refuses the last tab until you add --last). A native dialog (beforeunload, confirm, prompt) is answered only by you: ob-chrome --session ${sessionId} dialog stay|leave [--text TEXT] — exit 0 means the dialog is confirmed closed, any other code means read its receipt. Check where you are with ob-chrome --session ${sessionId} url.`,
     `Read and act on the page with ob-page --session ${sessionId} (read, scroll, click, type). Reserve ob-nav --session ${sessionId} --goal for a real multi-step page goal; never for a single quote or heading (navigate already returns those), and it costs a decision-model run per step.`,
     `When a page misbehaves, debug with ob-chrome --session ${sessionId}: console (recent console messages and errors), network (request log; network N --body adds one response body), metrics (heap, DOM nodes, layout counts), dom (read the page HTML, --selector for matches), eval "JS" (run JavaScript in the page to inspect or change the DOM), and cache clear --reload to bust the cache while developing. For design/responsive work, ob-chrome --session ${sessionId} viewport mobile [PRESET] | WxH [--dpr N] [--landscape] puts the page in a phone viewport (device emulation with touch + mobile user agent; viewport list names the presets, viewport rotate flips it, bare viewport reports the live size) until viewport off.`,
-    `Capture with ob-vnc --session ${sessionId} capture ${capturePath(port)}. Add 2 when text is hard to read. That restores the screen. Clicks stay in live-screen pixels. Record the screen to video for debugging with ob-record --session ${sessionId} start [--fps N] [--duration SEC] [--output FILE], then ob-record --session ${sessionId} stop (status/list inspect recordings; files land in ~/.open-bot/recordings/${sessionId}/, 15fps and a 600s auto-stop by default).`,
+    `Capture with ob-vnc --session ${sessionId} capture ${port ? capturePath(port) : "/tmp/open-bot-" + sessionId + ".png"}. Add 2 when text is hard to read. That restores the screen. Clicks stay in live-screen pixels. Record the screen to video for debugging with ob-record --session ${sessionId} start [--fps N] [--duration SEC] [--output FILE], then ob-record --session ${sessionId} stop (status/list inspect recordings; files land in ~/.open-bot/recordings/${sessionId}/, 15fps and a 600s auto-stop by default).`,
     "A relaunch opens a blank page: Chromium was restarted — navigate back with ob-chrome. Do not call the screen dark.",
     `Native apps: install with sudo apt-get and launch with ob-app --session ${sessionId}; a standalone Chrome window is ob-app launch chrome.`,
     "ob-vnc pixels are the last resort.",
+    "For a plugin API key, follow the secret skill first. Only a current browser-approved card permits hands-free retrieval. Suppress browser action output, including errors. No captures, recording or network inspection around keys.",
     "Outside sign-in, allow up to twenty fallback actions per task. Hand the screen over for a non-secret step only when you cannot finish it yourself.",
     `Use an existing authorized session if available. ${desktopLoginLine(sessionId)} For other sites follow the vault instructions first. Never use a password from chat or ask for passwords or codes. If blocked, stop without retrying or offering a shared screen for login.`,
     "Outside sign-in, for a non-secret human check, a single I'm-not-a-robot or I-am-human checkbox or button is yours to click — click it, wait, continue when it clears, and if it still stands click it once more (two clicks at most). Only if it still will not clear, or it escalates into a puzzle, image-select, slider, type-the-characters, or audio captcha (never solve or bypass those), stop and end with ![screen](open-bot://screen).",
@@ -447,7 +506,7 @@ async function busySessions(userId: string, db: Db): Promise<string[] | null> {
 // it on that queue (#305).
 const lockDepth = new Map<string, number>()
 
-function lockUser<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+export function lockUser<T>(userId: string, fn: () => Promise<T>): Promise<T> {
   const prev = chains.get(userId) ?? Promise.resolve()
   const run = prev.then(fn, fn)
   lockDepth.set(userId, (lockDepth.get(userId) ?? 0) + 1)
@@ -508,7 +567,7 @@ type EnsuredScreen = ThreadScreenView & {
   replaced?: "desktop_restart" | "evicted" | "released"
 }
 
-async function ensureInner(
+export async function ensureInner(
   db: Db,
   userId: string,
   sessionId: string,
@@ -516,7 +575,11 @@ async function ensureInner(
   // The receipt as it was before this ensure touched it: the eviction and
   // release codes are the evidence of WHY a screen has to be replaced.
   prior: ScreenProvisionState | undefined,
-  hooks: { onReplacing?: () => Promise<void> } = {},
+  hooks: {
+    onReplacing?: () => Promise<void>
+    args?: string[]
+    switchLive?: boolean
+  } = {},
 ): Promise<EnsuredScreen> {
   const key = `${userId}\0${sessionId}`
   const owed = pendingReplacement.get(key)
@@ -539,6 +602,7 @@ async function ensureInner(
   const row = db.threadScreen(userId, sessionId)
   const current = listed.find((item) => item.sessionId === sessionId)
   if (await runtime.held(userId, sessionId)) {
+    if (hooks.switchLive) refuse("screen_held")
     if (current) {
       if (owed) pendingReplacement.delete(key)
       return {
@@ -556,9 +620,9 @@ async function ensureInner(
   }
   if (current) {
     const port = rfbPortFor(current.display)
-    await runtime.run(userId, "opencode", "/opt/open-bot/screen-up.sh", [
-      sessionId,
-      String(current.display),
+    await runtime.run(userId, "opencode", hooks.switchLive ? helper : "/opt/open-bot/screen-up.sh", [
+      ...(hooks.switchLive ? ["switch"] : []), sessionId,
+      String(current.display), ...(hooks.args ?? []),
     ])
     await runtime.run(userId, "computer", "/opt/open-bot/vnc-up.sh", [
       sessionId,
@@ -629,6 +693,9 @@ async function ensureInner(
       ? null
       : [
           ...busy,
+          ...(db.chrome?.bindings(userId) ?? [])
+            .filter((b) => ["login", "switching", "blocked"].includes(b.phase))
+            .map((b) => b.sessionId),
           ...listed.filter((row) => row.held).map((row) => row.sessionId),
         ],
   )
@@ -646,6 +713,7 @@ async function ensureInner(
       await runtime.run(userId, "computer", "/opt/open-bot/vnc-down.sh", [
         victim,
       ])
+      dormant(db, userId, victim)
       db.clearThreadScreen(userId, victim)
       await downgradeScreen(runtime, userId, victim, "screen_evicted")
       evicted.push(victim)
@@ -706,6 +774,7 @@ async function ensureInner(
   await runtime.run(userId, "opencode", "/opt/open-bot/screen-up.sh", [
     sessionId,
     String(display),
+    ...(hooks.args ?? []),
   ])
   await runtime.run(userId, "computer", "/opt/open-bot/vnc-up.sh", [
     sessionId,
@@ -860,9 +929,18 @@ export async function screenHeldBounded(
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
-      screenHeld(userId, sessionId).then((held) =>
-        held ? ("held" as const) : ("free" as const),
-      ),
+      (async (): Promise<"held" | "free" | "unverified"> => {
+        try {
+          const result = await opencodeExec(userId, [
+            "sh", "-c", 'if [ -f "$1.hold" ] || [ -f "$1.login" ]; then echo held; else echo free; fi',
+            "hold", holdFile(sessionId).slice(0, -5),
+          ], budgetMs)
+          const status = result.stdout.trim()
+          if (result.code === 0 && (status === "free" || status === "held"))
+            return status
+        } catch { /* A failed exec conveys no authority to drive. */ }
+        return "unverified" as const
+      })(),
       new Promise<"unverified">((resolve) => {
         timer = setTimeout(() => resolve("unverified"), budgetMs)
       }),
@@ -940,7 +1018,7 @@ export type ScreenRuntime = {
   stop: typeof stopProcesses
   lost?: typeof lostDesktopProcesses
 }
-const screenRuntime: ScreenRuntime = {
+export const screenRuntime: ScreenRuntime = {
   run: runScript,
   busy: busySessions,
   held: screenHeld,
@@ -956,11 +1034,14 @@ export function ensureThreadScreen(
   sessionId: string,
   runtime = screenRuntime,
   _hub?: EventHub,
+  loginId?: string,
 ) {
   const id = screenSessionId(sessionId)
   if (!id) throw new HttpError(400, "invalid thread id", "bad_session")
   const key = `${userId}\0${id}`
-  const existing = inflight.get(key)
+  const requestedEpoch = profileEpoch(db, userId, id)
+  const pendingKey = key + "\0" + requestedEpoch + "\0" + (loginId ?? "")
+  const existing = inflight.get(pendingKey)
   if (existing) return existing
   // A healthy screen stays `ready` while it is re-ensured (every prompt
   // re-ensures): publishing `allocating` here made a working screen read
@@ -1038,9 +1119,72 @@ export function ensureThreadScreen(
     )
     await publish(current)
     try {
+      if (requestedEpoch !== profileEpoch(db, userId, id)) refuse()
+      let binding = db.chrome?.binding(userId, id)
+      let args: string[] | undefined
+      if (binding) {
+        assertLocal(db, userId)
+        const login =
+          binding.phase === "login" &&
+          !!loginId &&
+          binding.operationId === loginId
+        if (!login && binding.phase !== "live" && binding.phase !== "idle")
+          refuse(
+            binding.phase === "login" ? "login_in_progress" : "needs_review",
+          )
+        const status = (
+          await runtime.run(userId, "opencode", helper, ["status", id])
+        ).trim()
+        if (status !== binding.epoch) {
+          if (login || !["absent", "crashed"].includes(status)) refuse()
+          if (binding.selected !== "default") {
+            const other = db.chrome
+              .bindings(userId)
+              .find(
+                (b) =>
+                  b.selected === binding!.selected &&
+                  b.sessionId !== id &&
+                  !["idle", "paused"].includes(b.phase),
+              )
+            if (other) {
+              if (
+                other.phase !== "live" ||
+                (
+                  await runtime.run(userId, "opencode", helper, [
+                    "status",
+                    other.sessionId,
+                  ])
+                ).trim() !== "absent"
+              )
+                refuse("profile_busy")
+              dormant(db, userId, other.sessionId)
+            }
+          }
+          binding = {
+            ...binding,
+            phase: "idle",
+            epoch: crypto.randomUUID(),
+            generation: binding.generation + 1,
+          }
+          db.chrome.bind(binding)
+        }
+        args = launchArgs(db, binding, login ? loginId : undefined)
+      }
       const view = await ensureInner(db, userId, id, stepped, prior, {
+        args,
         onReplacing: () => publish(allocatingNow("replacing")),
       })
+      if (binding) {
+        if (
+          (
+            await runtime.run(userId, "opencode", helper, ["status", id])
+          ).trim() !== binding.epoch
+        )
+          refuse()
+        if (binding.phase === "idle")
+          db.chrome.bind({ ...binding, phase: "live" })
+        view.path += "&epoch=" + binding.epoch
+      }
       await publish({
         sessionId: id,
         state: view.held ? "held" : "ready",
@@ -1076,9 +1220,9 @@ export function ensureThreadScreen(
       throw error
     }
   }).finally(() => {
-    inflight.delete(key)
+    inflight.delete(pendingKey)
   })
-  inflight.set(key, job)
+  inflight.set(pendingKey, job)
   return job
 }
 
@@ -1386,7 +1530,10 @@ export async function releaseThreadScreen(
         "screen_held",
       )
     }
+    const binding = db.chrome?.binding(userId, id)
+    if (binding && binding.phase !== "live") refuse()
     await runtime.stop(userId, id, false, "released")
+    dormant(db, userId, id)
     db.clearThreadScreen(userId, id)
     await downgradeScreen(runtime, userId, id, "screen_released")
   })
@@ -1394,7 +1541,7 @@ export async function releaseThreadScreen(
   return { released: true, keptData: true }
 }
 
-export function stopThreadScreen(
+export async function stopThreadScreen(
   db: Db,
   userId: string,
   sessionId: string,
@@ -1403,9 +1550,16 @@ export function stopThreadScreen(
   const id = screenSessionId(sessionId)
   if (!id) return Promise.resolve()
   cancelScreenWait(userId, id)
+  if (purge) {
+    const { cancelDesktopLogin } = await import("./desktop-login")
+    if (!(await cancelDesktopLogin(db, userId, id))) return
+  }
   return lockUser(userId, async () => {
+    if (db.chrome?.binding(userId, id)?.phase === "login") return
     try {
       await stopProcesses(userId, id, purge)
+      if (purge) db.chrome?.forget(userId, id)
+      else dormant(db, userId, id)
     } catch {
       // desktop may be asleep, or the image has not been rebuilt yet
     }

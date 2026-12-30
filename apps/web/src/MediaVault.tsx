@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import { useEffect, useId, useMemo, useRef, useState } from "react"
@@ -58,11 +59,10 @@ function accessLost(error: unknown) {
     error instanceof ApiHttpError && [401, 403, 404, 410].includes(error.status)
   )
 }
-const dates = new Intl.DateTimeFormat("fr", { dateStyle: "medium" })
-const names = new Intl.Collator("fr", { numeric: true, sensitivity: "base" })
-function size(bytes: number) {
+
+function size(bytes: number, tr: ReturnType<typeof useDashboardText>["tr"]) {
   const scale = bytes >= 1048576 ? 2 : bytes >= 1024 ? 1 : 0
-  return `${(bytes / 1024 ** scale).toLocaleString("fr", { maximumFractionDigits: 1 })} ${["o", "Kio", "Mio"][scale]}`
+  return `${(bytes / 1024 ** scale).toLocaleString(tr.locale, { maximumFractionDigits: 1 })} ${(tr.fr ? ["o", "Kio", "Mio"] : ["B", "KiB", "MiB"])[scale]}`
 }
 function title(row: Target) {
   return ("title" in row && row.title) || row.name
@@ -88,13 +88,14 @@ function CoverImage({ cover }: { cover: Cover | null }) {
 }
 
 function Preview({ item }: { item: Item }) {
+  const { tr } = useDashboardText()
   const [failed, setFailed] = useState(false)
   if (failed)
     return (
       <div>
-        <p>Aperçu indisponible.</p>
+        <p>{tr("Aperçu indisponible.")}</p>
         <button type="button" onClick={() => setFailed(false)}>
-          Réessayer
+          {tr("Réessayer")}
         </button>
       </div>
     )
@@ -119,7 +120,7 @@ function Preview({ item }: { item: Item }) {
       <DescriptionIcon width={48} height={48} />
       <p>{item.name}</p>
       <a href={item.url} download={item.name}>
-        Télécharger le fichier
+        {tr("Télécharger le fichier")}
       </a>
     </div>
   )
@@ -134,6 +135,8 @@ export function MediaVault({
   onOpenChat?: () => void
   visible?: boolean
 }) {
+  const { tr } = useDashboardText()
+  const kindName = (key: Kind) => tr.fr ? kinds[key].label : ({ image: "Images", video: "Videos", model3d: "3D", file: "Files" })[key]
   const nav = usePaneNav()
   const albumId = searchParam(nav.search, PARAM_ALBUM)
   const itemId = searchParam(nav.search, PARAM_ITEM)
@@ -302,6 +305,8 @@ export function MediaVault({
     previous.current = { albumId, itemId: displayed }
   }, [visible, albumId, current?.id, nav.active])
 
+  const dates = useMemo(() => new Intl.DateTimeFormat(tr.locale, { dateStyle: "medium" }), [tr.locale])
+  const names = useMemo(() => new Intl.Collator(tr.locale, { numeric: true, sensitivity: "base" }), [tr.locale])
   const matches = useMemo(() => {
     const search = normalizeSearchText(query.trim())
     const words = search.split(/\s+/)
@@ -318,7 +323,7 @@ export function MediaVault({
         ? names.compare(title(a), title(b))
         : (a.createdAt - b.createdAt) * (sort === "recent" ? -1 : 1),
     )
-  }, [rows, query, sort])
+  }, [rows, query, sort, names])
   const totals = useMemo(() => {
     const counts = {
       all: matches.length,
@@ -375,9 +380,9 @@ export function MediaVault({
       if (deleting.current !== target) return
       setNotice(
         [
-          `${target.name} : suppression du coffre effectuée.`,
+          tr("{0} : suppression du coffre effectuée.", target.name),
           original
-            ? `Fichiers supprimés du bureau : ${result.sourceDeleted}.`
+            ? tr("Fichiers supprimés du bureau : {0}.", result.sourceDeleted)
             : "",
           ...(result.warnings ?? []),
         ].join(" "),
@@ -405,7 +410,7 @@ export function MediaVault({
       if (deleting.current !== target) return
       if (accessLost(error)) return retire()
       setFailure(
-        "Suppression non confirmée. Fermez cette fenêtre et actualisez la liste pour vérifier.",
+        tr("Suppression non confirmée. Fermez cette fenêtre et actualisez la liste pour vérifier."),
       )
     } finally {
       if (deleting.current === target) {
@@ -426,9 +431,9 @@ export function MediaVault({
             row.latest?.id === target.latest?.id)),
     ) ||
       failed)
-  const label = albumId ? "Rechercher dans cet album" : "Rechercher un album"
+  const label = albumId ? tr("Rechercher dans cet album") : tr("Rechercher un album")
   return (
-    <div className="mv-root" ref={root} lang="fr">
+    <div className="mv-root" ref={root}>
       {data && !failed && (
         <SelectedDestination page="media" id={album?.id} child={current?.id} />
       )}
@@ -436,10 +441,10 @@ export function MediaVault({
         <Alert
           severity="error"
           action={
-            <Button onClick={() => setRefresh((n) => n + 1)}>Réessayer</Button>
+            <Button onClick={() => setRefresh((n) => n + 1)}>{tr("Réessayer")}</Button>
           }
         >
-          Chargement impossible. {data ? "Dernières données connues." : ""}
+          {tr("Chargement impossible. ")}{data ? tr("Dernières données connues.") : ""}
         </Alert>
       )}
       {notice && (
@@ -456,22 +461,22 @@ export function MediaVault({
               </button>
             )}
             <h1 tabIndex={-1} data-mv-focus={!current || undefined}>
-              {albumId ? (album?.name ?? "Album") : "Médias"}
+              {albumId ? (album?.name ?? "Album") : tr("Médias")}
             </h1>
             <button type="button" onClick={() => setRefresh((n) => n + 1)}>
-              Actualiser
+              {tr("Actualiser")}
             </button>
           </div>
           {rows && (
             <p>
               {album
-                ? `${rows.length} élément(s) · ${size(rows.reduce((sum, row) => sum + ("bytes" in row ? row.bytes : 0), 0))}`
-                : `${rows.length} album(s) · Les copies restent disponibles après la suppression d’une conversation.`}
+                ? tr("{0} élément(s) · {1}", rows.length, size(rows.reduce((sum, row) => sum + ("bytes" in row ? row.bytes : 0), 0), tr))
+                : tr("{0} album(s) · Les copies restent disponibles après la suppression d’une conversation.", rows.length)}
             </p>
           )}
           {!rows && !failed && (
             <div className="mv-grid">
-              <output className="ob-sr-status">Chargement des médias</output>
+              <output className="ob-sr-status">{tr("Chargement des médias")}</output>
               {[1, 2, 3, 4].map((n) => (
                 <div key={n} className="ob-skeleton mv-cover" />
               ))}
@@ -482,12 +487,12 @@ export function MediaVault({
               <FolderIcon />
               <p>
                 {albumId
-                  ? "Cet album est vide."
-                  : "Les images, vidéos et modèles 3D de vos conversations apparaîtront ici."}
+                  ? tr("Cet album est vide.")
+                  : tr("Les images, vidéos et modèles 3D de vos conversations apparaîtront ici.")}
               </p>
               {onOpenChat && (
                 <button type="button" onClick={onOpenChat}>
-                  Ouvrir les conversations
+                  {tr("Ouvrir les conversations")}
                 </button>
               )}
             </div>
@@ -510,20 +515,20 @@ export function MediaVault({
                   }}
                 />
                 <select
-                  aria-label="Trier par"
+                  aria-label={tr("Trier par")}
                   value={sort}
                   onChange={(e) => setSort(e.currentTarget.value)}
                 >
-                  <option value="recent">Plus récents</option>
-                  <option value="old">Plus anciens</option>
-                  <option value="name">Nom A–Z</option>
+                  <option value="recent">{tr("Plus récents")}</option>
+                  <option value="old">{tr("Plus anciens")}</option>
+                  <option value="name">{tr("Nom A–Z")}</option>
                 </select>
                 <button
                   type="button"
                   aria-pressed={list}
                   onClick={() => setList(!list)}
                 >
-                  {list ? "Grille" : "Liste"}
+                  {list ? tr("Grille") : tr("Liste")}
                 </button>
               </div>
               <div className="mv-bar">
@@ -535,7 +540,7 @@ export function MediaVault({
                       aria-pressed={kind === k}
                       onClick={() => setKind(k)}
                     >
-                      {k === "all" ? "Tout" : kinds[k].label} · {totals[k]}
+                      {k === "all" ? tr("Tout") : kindName(k)} · {totals[k]}
                     </button>
                   ))}
                 <output>
@@ -544,7 +549,7 @@ export function MediaVault({
               </div>
               {!shown.length && (
                 <div className="mv-empty">
-                  Aucun résultat.{" "}
+                  {tr("Aucun résultat.")}{" "}
                   <button
                     type="button"
                     onClick={() => {
@@ -552,7 +557,7 @@ export function MediaVault({
                       setQuery("")
                     }}
                   >
-                    Effacer les filtres
+                    {tr("Effacer les filtres")}
                   </button>
                 </div>
               )}
@@ -578,8 +583,8 @@ export function MediaVault({
                           <strong title={title(row)}>{title(row)}</strong>
                           <small>
                             {file
-                              ? `${kinds[row.kind].label} · ${size(row.bytes)}`
-                              : `${row.count} élément(s)${row.sessionId ? " · Conversation" : ""}`}
+                              ? `${kindName(row.kind)} · ${size(row.bytes, tr)}`
+                              : tr("{0} élément(s){1}", row.count, row.sessionId ? " · Conversation" : "")}
                           </small>
                           <small>{dates.format(row.createdAt)}</small>
                         </span>
@@ -588,7 +593,7 @@ export function MediaVault({
                         <a
                           href={row.url}
                           download={row.name}
-                          aria-label={`Télécharger ${row.name}`}
+                          aria-label={tr("Télécharger {0}", row.name)}
                         >
                           <DownloadIcon />
                         </a>
@@ -596,7 +601,7 @@ export function MediaVault({
                         <button
                           type="button"
                           disabled={busy || !!failed}
-                          aria-label={`Supprimer l’album ${row.name}`}
+                          aria-label={tr("Supprimer l’album {0}", row.name)}
                           onClick={() => ask(row)}
                         >
                           <DeleteIcon />
@@ -613,7 +618,7 @@ export function MediaVault({
       {current && (
         <section
           className="mv-view"
-          aria-label="Visionneuse"
+          aria-label={tr("Visionneuse")}
           onKeyDown={(e) => {
             if (
               !nav.active ||
@@ -638,7 +643,7 @@ export function MediaVault({
             <button
               type="button"
               data-mv-focus
-              aria-label="Fermer la visionneuse"
+              aria-label={tr("Fermer la visionneuse")}
               onClick={back}
             >
               <ArrowBackIcon />
@@ -648,14 +653,14 @@ export function MediaVault({
             <a
               href={current.url}
               download={current.name}
-              aria-label={`Télécharger ${current.name}`}
+              aria-label={tr("Télécharger {0}", current.name)}
             >
               <DownloadIcon />
             </a>
             <button
               type="button"
               disabled={busy || !!failed}
-              aria-label={`Supprimer ${current.name}`}
+              aria-label={tr("Supprimer {0}", current.name)}
               onClick={() => ask(current)}
             >
               <DeleteIcon />
@@ -667,19 +672,19 @@ export function MediaVault({
           <div className="mv-bar">
             <button
               type="button"
-              aria-label="Précédent"
+              aria-label={tr("Précédent")}
               disabled={index <= 0}
               onClick={() => page(-1)}
             >
               <ArrowBackIcon />
             </button>
             <output>
-              {index + 1} / {sequence.length} · {size(current.bytes)} ·{" "}
+              {index + 1} / {sequence.length} · {size(current.bytes, tr)} ·{" "}
               {dates.format(current.createdAt)}
             </output>
             <button
               type="button"
-              aria-label="Suivant"
+              aria-label={tr("Suivant")}
               disabled={index >= sequence.length - 1}
               onClick={() => page(1)}
             >
@@ -696,8 +701,8 @@ export function MediaVault({
       >
         <DialogTitle id={dialogId}>
           {target && "count" in target
-            ? "Supprimer l’album"
-            : "Supprimer le fichier"}
+            ? tr("Supprimer l’album")
+            : tr("Supprimer le fichier")}
         </DialogTitle>
         {target && (
           <DialogContent>
@@ -705,9 +710,9 @@ export function MediaVault({
               <strong>{target.name}</strong>
               <p>
                 {"count" in target
-                  ? `L’album entier et ses ${target.count} copie(s) seront supprimés du coffre.`
-                  : "La copie sera supprimée du coffre."}{" "}
-                Cette action est définitive.
+                  ? tr("L’album entier et ses {0} copie(s) seront supprimés du coffre.", target.count)
+                  : tr("La copie sera supprimée du coffre.")}{" "}
+                {tr("Cette action est définitive.")}
               </p>
               {("count" in target ? target.count > 0 : !!target.sourcePath) && (
                 <label>
@@ -717,25 +722,24 @@ export function MediaVault({
                     disabled={busy || !!stale}
                     onChange={(e) => setOriginal(e.currentTarget.checked)}
                   />{" "}
-                  Supprimer aussi{" "}
+                  {tr("Supprimer aussi")}{" "}
                   {"count" in target
-                    ? "les fichiers originaux"
-                    : "le fichier original"}{" "}
-                  du bureau
+                    ? tr("les fichiers originaux")
+                    : tr("le fichier original")}{" "}
+                  {tr("du bureau")}
                 </label>
               )}
               {"sourcePath" in target && <p>{target.sourcePath}</p>}
               {original ? (
                 <Alert severity="warning">
-                  Le bureau doit être actif. Les fichiers à ces emplacements
-                  peuvent avoir changé depuis leur enregistrement.
+                  {tr("Le bureau doit être actif. Les fichiers à ces emplacements peuvent avoir changé depuis leur enregistrement.")}
                 </Alert>
               ) : (
-                <p>Les originaux restent sur le bureau.</p>
+                <p>{tr("Les originaux restent sur le bureau.")}</p>
               )}
               {stale && (
                 <Alert severity="warning">
-                  La sélection a changé. Fermez et vérifiez la liste.
+                  {tr("La sélection a changé. Fermez et vérifiez la liste.")}
                 </Alert>
               )}
               {failure && <Alert severity="error">{failure}</Alert>}
@@ -744,7 +748,7 @@ export function MediaVault({
         )}
         <DialogActions>
           <Button disabled={busy} onClick={() => setTarget(null)}>
-            Annuler
+            {tr("Annuler")}
           </Button>
           <Button
             color="error"
@@ -752,10 +756,10 @@ export function MediaVault({
             onClick={() => void remove()}
           >
             {busy
-              ? "Suppression…"
+              ? tr("Suppression…")
               : original
-                ? "Supprimer aussi du bureau"
-                : "Supprimer du coffre"}
+                ? tr("Supprimer aussi du bureau")
+                : tr("Supprimer du coffre")}
           </Button>
         </DialogActions>
       </AccessibleDialog>

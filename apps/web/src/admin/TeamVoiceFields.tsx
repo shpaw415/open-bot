@@ -1,3 +1,5 @@
+import { localizeField, providerText } from "../provider-copy"
+import { useDashboardText } from "../dashboard-language"
 import Select from "@shpaw415/mui-lite/Select"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useState } from "react"
@@ -29,11 +31,6 @@ export type TeamVoiceFieldsProps = {
   onChange: (field: string, value: string) => void
 }
 
-const SIDE_LABEL: Record<VoiceKind, string> = {
-  stt: "Speech to text",
-  tts: "Text to speech",
-}
-
 // The team voice overlay rendered from the same provider catalog as the
 // per-user Voice tab: per side, a provider select, then only the credential
 // fields and model select that provider takes. Voice and language have no
@@ -45,11 +42,11 @@ export function TeamVoiceFields({
   secrets,
   onChange,
 }: TeamVoiceFieldsProps) {
+  const { tr } = useDashboardText()
   if (providers.length === 0) {
     return (
       <Typography variant="caption" color="error">
-        Provider catalog unavailable — the control plane is older than this
-        dashboard. Update it before editing these settings.
+        {tr("Provider catalog unavailable — the control plane is older than this dashboard. Update it before editing these settings.")}
       </Typography>
     )
   }
@@ -78,6 +75,7 @@ function TeamVoiceSide({
   secrets,
   onChange,
 }: TeamVoiceFieldsProps & { side: VoiceKind }) {
+  const { tr } = useDashboardText()
   const providerField = `${side}Provider`
   const accountField = `${side}AccountId`
   const apiKeyField = `${side}ApiKey`
@@ -117,23 +115,23 @@ function TeamVoiceSide({
   return (
     <Stack spacing={0.5}>
       <Typography variant="caption" color="textSecondary">
-        {SIDE_LABEL[side]}
+        {side === "stt" ? tr("Speech to text") : tr("Text to speech")}
       </Typography>
       <div className="ob-provider-form">
         <Select
           name={`team-voice-${side}-provider`}
-          label={`${side.toUpperCase()} provider`}
+          label={tr("{0} provider", side.toUpperCase())}
           value={providerId}
           onSelect={pickProvider}
         >
           {[
             <option key="none" value="">
-              Not set
+              {tr("Not set")}
             </option>,
             ...(providerId && !spec
               ? [
                   <option key={providerId} value={providerId}>
-                    {`${providerId} (unsupported)`}
+                    {tr("{0} (unsupported)", providerId)}
                   </option>,
                 ]
               : []),
@@ -141,13 +139,13 @@ function TeamVoiceSide({
               .filter((item) => item.kind === side)
               .map((item) => (
                 <option key={item.id} value={item.id}>
-                  {item.label}
+                  {providerText(item.label, tr)}
                 </option>
               )),
           ]}
         </Select>
         {spec
-          ? spec.fields.map((field) =>
+          ? spec.fields.map((field) => localizeField(field, tr)).map((field) =>
               field.key === "accountId" ? (() => {
                 const accountFromVault =
                   accountSupplied && !values[accountField]
@@ -157,21 +155,21 @@ function TeamVoiceSide({
                     key={field.key}
                     label={
                       accountLocked
-                        ? `${field.label} (from team vault)`
+                        ? tr("{0} (from team vault)", field.label)
                         : accountFromVault
-                          ? `${field.label} (optional override — blank uses team vault)`
+                          ? tr("{0} (optional override — blank uses team vault)", field.label)
                           : field.label
                     }
                     value={values[accountField] ?? ""}
                     disabled={accountLocked}
                     placeholder={
-                      accountSupplied ? "From team vault" : field.placeholder
+                      accountSupplied ? tr("From team vault") : field.placeholder
                     }
                     helpText={
                       accountLocked
-                        ? "Using the Account ID from Shared keys. Check Override below to set a different one."
+                        ? tr("Using the Account ID from Shared keys. Check Override below to set a different one.")
                         : accountFromVault
-                          ? "Leave blank to use the Account ID from Shared keys, or enter a different one."
+                          ? tr("Leave blank to use the Account ID from Shared keys, or enter a different one.")
                           : field.hint
                     }
                     onChange={(event) =>
@@ -185,14 +183,14 @@ function TeamVoiceSide({
                   label={
                     vault.locked
                       ? keyStored
-                        ? `${field.label} (using saved override)`
-                        : `${field.label} (using team vault key)`
+                        ? tr("{0} (using saved override)", field.label)
+                        : tr("{0} (using team vault key)", field.label)
                       : keyStored
                         ? hasVaultKey
-                          ? `${field.label} (saved override — leave blank to keep)`
-                          : `${field.label} (stored — leave blank to keep)`
+                          ? tr("{0} (saved override — leave blank to keep)", field.label)
+                          : tr("{0} (stored — leave blank to keep)", field.label)
                         : hasVaultKey
-                          ? `${field.label} (override — leave blank for team vault)`
+                          ? tr("{0} (override — leave blank for team vault)", field.label)
                           : field.label
                   }
                   type="password"
@@ -200,20 +198,20 @@ function TeamVoiceSide({
                   value={values[apiKeyField] ?? ""}
                   placeholder={
                     source === "vault"
-                      ? "(blank uses team vault key)"
+                      ? tr("(blank uses team vault key)")
                       : keyStored
-                        ? "(stored — leave blank to keep)"
-                        : "(not set)"
+                        ? tr("(stored — leave blank to keep)")
+                        : tr("(not set)")
                   }
                   helpText={
                     vault.locked
                       ? keyStored
-                        ? "Using a saved override key. Check Override below to replace it."
-                        : "Using the key from Shared keys. Leave unchecked unless this side needs a different key."
+                        ? tr("Using a saved override key. Check Override below to replace it.")
+                        : tr("Using the key from Shared keys. Leave unchecked unless this side needs a different key.")
                       : keyStored
-                        ? "Leave blank to keep the stored key, or enter a new one."
+                        ? tr("Leave blank to keep the stored key, or enter a new one.")
                         : hasVaultKey
-                          ? "Enter a key to override Shared keys, or leave blank to use the team vault."
+                          ? tr("Enter a key to override Shared keys, or leave blank to use the team vault.")
                           : undefined
                   }
                   onChange={(event) =>
@@ -225,7 +223,7 @@ function TeamVoiceSide({
           : null}
         {hasVaultKey && (
           <VaultOverrideCheckbox
-            label={`Override ${side.toUpperCase()} key`}
+            label={tr("Override {0} key", side.toUpperCase())}
             checked={vault.checked}
             onChange={(checked) => {
               vault.setChecked(checked)
@@ -237,7 +235,7 @@ function TeamVoiceSide({
             }}
           />
         )}
-        {model === "@cf/myshell-ai/melotts" && <small>MeloTTS has retired. Choose an Aura model for your team.</small>}
+        {model === "@cf/myshell-ai/melotts" && <small>{tr("MeloTTS has retired. Choose an Aura model for your team.")}</small>}
         <Requirements missing={missing} part={side} onValidity={onValidity} />
         {spec && spec.models.length > 0 ? (
           <InventoryPicker
@@ -250,7 +248,7 @@ function TeamVoiceSide({
             }}
             options={voiceModelOptions(spec)}
             allowCustom={false}
-            label={`${side.toUpperCase()} model`}
+            label={tr("{0} model", side.toUpperCase())}
             value={model}
             onChange={(id) => onChange(modelField, id)}
           />

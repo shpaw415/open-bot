@@ -1,3 +1,4 @@
+import { useDashboardText } from "../dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import { useEffect, useRef, useState } from "react"
@@ -86,6 +87,23 @@ function valid(view: ScalingView) {
 }
 
 export function Scaling() {
+  const { tr } = useDashboardText()
+  const resultLabels = tr.base === "fr" ? {
+    none: "En attente de la première observation du planificateur.",
+    failed: "Échec du dernier contrôle. Vérifiez le journal du contrôleur avant de continuer.",
+    inventory: "Impossible de rapprocher les données du fournisseur.",
+    budget: "Les nouveaux achats sont suspendus.",
+    waiting: "La file n’avait pas besoin de ressources supplémentaires admissibles.",
+    kept: "La machine existante a été conservée.",
+    changed: "Le contrôleur a traité une étape du cycle de vie.",
+    idle: "Aucune capacité supplémentaire nécessaire.",
+  } : results
+  const alertLabels = tr.base === "fr" ? {
+    spent: "Les frais cumulés atteignent le budget.",
+    projected: "Les frais prévus atteignent le budget.",
+    capacity: "La réservation d’une machine virtuelle atteindrait le budget.",
+  } : alerts
+  const kindLabels = tr.base === "fr" ? {desktop: "Réveils du bureau", sandbox: "Bacs à sable", worker: "Workers de l’API Open Bot"} : labels
   const [data, setData] = useState<ScalingView>()
   const [error, setError] = useState("")
   const [action, setAction] = useState({ sending: false })
@@ -122,7 +140,7 @@ export function Scaling() {
         if (controller.signal.aborted) return
         clearTimeout(expiry)
         setData(undefined)
-        setError("Scaling status unavailable. Retrying automatically.")
+        setError(tr("Scaling status unavailable. Retrying automatically."))
       }
       timer = setTimeout(poll, 4000)
     }
@@ -132,7 +150,7 @@ export function Scaling() {
       clearTimeout(timer)
       clearTimeout(expiry)
     }
-  }, [action])
+  }, [action, tr])
 
   async function pause() {
     pollController.current?.abort()
@@ -148,7 +166,7 @@ export function Scaling() {
       setData(next)
       setError("")
     } catch {
-      setError("Pause could not be confirmed. Checking the controller.")
+      setError(tr("Pause could not be confirmed. Checking the controller."))
     } finally {
       setAction({ sending: false })
     }
@@ -157,78 +175,76 @@ export function Scaling() {
   const reading = data?.reading
   const costs = reading?.costs
   return (
-    <section className="ob-release" aria-label="Scaling pilot">
+    <section className="ob-release" aria-label={tr("Scaling pilot")}>
       <div className="ob-release-row">
-        <h2>Scaling pilot</h2>
+        <h2>{tr("Scaling pilot")}</h2>
         <Button
           variant="outlined"
           color="error"
           disabled={sending || data?.paused}
           onClick={pause}
         >
-          {sending ? "Pausing…" : "Pause automation"}
+          {sending ? tr("Pausing…") : tr("Pause automation")}
         </Button>
       </div>
       <p>
-        Pausing blocks new scaling operations. Existing workloads continue. A
-        request already sent to OVHcloud may finish. Only the operator can
-        resume.
+        {tr("Pausing blocks new scaling operations. Existing workloads continue. A request already sent to OVHcloud may finish. Only the operator can resume.")}
       </p>
       {error && <Alert severity="warning">{error}</Alert>}
       {data ? (
         <>
           <div aria-live="polite">
             <strong>
-              {data.paused ? "Paused" : "Enabled"}
-              {data.busy ? " · Check in progress" : ""}
+              {data.paused ? tr("Paused") : tr("Enabled")}
+              {data.busy ? tr(" · Check in progress") : ""}
             </strong>
-            <p>Managed VM · {data.phase}</p>
-            <p>{results[data.result]}</p>
+            <p>{tr("Managed VM · ")}{data.phase}</p>
+            <p>{resultLabels[data.result]}</p>
           </div>
           {reading ? (
             <>
               <div>
-                <h3>Last observation</h3>
+                <h3>{tr("Last observation")}</h3>
                 <p>
-                  {reading.hosts} healthy manual hosts · Lowest available memory{" "}
-                  {reading.minAvailableMiB} MiB
+                  {reading.hosts}{tr(" healthy manual hosts · Lowest available memory")}{" "}
+                  {reading.minAvailableMiB}{tr(" MiB")}
                 </p>
                 <div className="ob-scaling-queues">
                   {kinds.map((kind) => {
                     const queue = reading.waiting[kind]
                     return (
                       <div key={kind}>
-                        <strong>{labels[kind]}</strong>
-                        <div>{queue.count} waiting</div>
+                        <strong>{kindLabels[kind]}</strong>
+                        <div>{queue.count}{tr(" waiting")}</div>
                         {queue.count > 0 && (
-                          <small>Oldest wait {queue.oldestMs} ms</small>
+                          <small>{tr("Oldest wait ")}{queue.oldestMs} ms</small>
                         )}
                       </div>
                     )
                   })}
                 </div>
                 <p>
-                  Other delays ·{" "}
+                  {tr("Other delays ·")}{" "}
                   {reasons
                     .filter((name) => reading.blocked[name] > 0)
-                    .map((name) => `${name} ${reading.blocked[name]}`)
-                    .join(" · ") || "None"}
+                    .map((name) => `${tr.base === "fr" ? ({ quota: "quota", policy: "politique", storage: "stockage", database: "base de données", provider: "fournisseur", other: "autre" })[name] : name} ${reading.blocked[name]}`)
+                    .join(" · ") || tr("None")}
                 </p>
               </div>
               {costs ? (
                 <div>
-                  <h3>Monthly spending · {costs.currency}</h3>
+                  <h3>{tr("Monthly spending · ")}{costs.currency}</h3>
                   {costs.alert && (
                     <Alert severity="warning">
-                      {alerts[costs.alert]} New purchases are frozen.
+                      {alertLabels[costs.alert]}{tr(" New purchases are frozen.")}
                     </Alert>
                   )}
                   <dl className="ob-scaling-costs">
-                    <dt>Accrued</dt>
+                    <dt>{tr("Accrued")}</dt>
                     <dd>{costs.accrued}</dd>
-                    <dt>Projected</dt>
+                    <dt>{tr("Projected")}</dt>
                     <dd>{costs.projected}</dd>
-                    <dt>With one VM reserved</dt>
+                    <dt>{tr("With one VM reserved")}</dt>
                     <dd>{costs.withCapacity}</dd>
                     <dt>Budget</dt>
                     <dd>{costs.budget}</dd>
@@ -236,16 +252,16 @@ export function Scaling() {
                 </div>
               ) : (
                 <Alert severity="warning">
-                  Fresh spending evidence is required before another purchase.
+                  {tr("Fresh spending evidence is required before another purchase.")}
                 </Alert>
               )}
             </>
           ) : (
-            <p>No fresh queue or cost readings.</p>
+            <p>{tr("No fresh queue or cost readings.")}</p>
           )}
         </>
       ) : (
-        !sending && !error && <output>Loading scaling status…</output>
+        !sending && !error && <output>{tr("Loading scaling status…")}</output>
       )}
     </section>
   )
