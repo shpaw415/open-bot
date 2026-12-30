@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import type { Db } from "@open-bot/db"
-import { managedSettings, managedKey, managedModels, managedProfiles, managedCatalog } from "./managed-ai"
+import { managedSettings, managedKey, managedModels, managedProfiles, managedCatalog, managedProviderConfig } from "./managed-ai"
 
 test("claim uses JSON and keeps the issued credential private through a catalog outage", async () => {
   const settings = new Map<string, string>()
@@ -160,5 +160,20 @@ test("desktop uses verified profiles, omits unsupported models and honors Auto a
     expect(managedCatalog(ids).models).toEqual({})
     const status = await managedSettings(new Request("https://test/api/managed-ai"), db, { id: "member", role: "admin" })
     expect(await status.json()).toMatchObject({ provider: "custom-acme", autoAvailable: false })
+  } finally { globalThis.fetch = original }
+})
+
+test("catalog outages preserve desktop defaults, explicit empty snapshots remove unavailable models", async () => {
+  const db = { getSetting: (k: string) => k === "managed_ai:member" ? "test" : "" } as unknown as Db
+  const original = globalThis.fetch
+  try {
+    globalThis.fetch = (async (_input: RequestInfo | URL) => new Response(null, { status: 503 })) as typeof fetch
+    expect(await managedProviderConfig(db, "member")).toEqual({})
+    await expect(managedModels(db, "member")).rejects.toThrow()
+    const empty = { credits: 5, chat: [], autoAvailable: false }
+    globalThis.fetch = (async (_input: RequestInfo | URL) => Response.json({ ...empty, chatProfiles: null })) as typeof fetch
+    expect(await managedProviderConfig(db, "member")).toEqual({})
+    globalThis.fetch = (async (_input: RequestInfo | URL) => Response.json({ ...empty, chatProfiles: [] })) as typeof fetch
+    expect(await managedProviderConfig(db, "member")).toMatchObject({ "open-bot-ai": { models: {} } })
   } finally { globalThis.fetch = original }
 })

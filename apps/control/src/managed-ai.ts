@@ -86,7 +86,7 @@ type ChatProfile = {
 }
 
 function chatProfiles(data: CapabilitiesPayload): ChatProfile[] {
-  if (!Array.isArray(data.chatProfiles)) return []
+  if (!Array.isArray(data.chatProfiles) || typeof data.autoAvailable !== "boolean") throw Error("invalid profiles")
   const seen = new Set(["auto"])
   return data.chatProfiles.slice(0, 1024).flatMap((m): ChatProfile[] => {
     // The desktop transport streams. Leave non-streaming models to API clients.
@@ -342,6 +342,16 @@ export async function managedProfiles(db: Db, id: string) {
   if (data.autoAvailable) ids.unshift("obai-auto")
   const profiles = data.chat.filter((m): m is ChatProfile => "tools" in m)
   return { ids, profiles }
+}
+
+// An absent managed entry tells the desktop merger to preserve the last
+// synchronized catalog. Only a successful lookup can clear its defaults.
+export async function managedProviderConfig(db: Db, id: string) {
+  const key = managedKey(db, id)
+  if (!key) return {}
+  const snapshot = await managedProfiles(db, id).catch(() => null)
+  if (!snapshot || managedKey(db, id) !== key) return {}
+  return { "open-bot-ai": managedCatalog(snapshot.ids, snapshot.profiles) }
 }
 
 export async function managedModels(db: Db, id: string) {

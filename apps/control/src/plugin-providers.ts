@@ -1,5 +1,5 @@
 import { beginOAuth, cancelOAuth, finishOAuth, oauthProfile, refreshOAuth } from "./connector-oauth"
-import { managedProfiles, managedCatalog, managedKey } from "./managed-ai"
+import { managedProviderConfig } from "./managed-ai"
 import { createHash } from "node:crypto"
 import type { Db, InstalledPlugin, User } from "@open-bot/db"
 import { type PluginProviderModel, validPluginProviders, validProviderModelId } from "@open-bot/plugin-kit"
@@ -173,10 +173,7 @@ export function syncInference(db: Db, uid: string, previous?: InstalledPlugin, h
     const user = db.userById(uid)
     if (!user) return
     const config = inferenceConfig(db, user)
-    if (managedKey(db, uid)) {
-      const { ids, profiles } = await managedProfiles(db, uid).catch(() => ({ ids: [], profiles: [] }))
-      Object.assign(config, { "open-bot-ai": managedCatalog(ids, profiles) })
-    }
+    Object.assign(config, await managedProviderConfig(db, uid))
     reconcileSelections(db, uid, config)
     if (await mergeInferenceProviders(uid, config))
       await restartForInference(db, uid, config, hub)
