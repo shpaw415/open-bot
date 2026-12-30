@@ -137,6 +137,8 @@ If the owner wants to connect a Google account, request `ob-chrome --session SES
 
 ### Built-in website connections
 
+One request delegates recovery to the Chrome guide. When a native sign-in form changes or moves, the guide can rebuild the verified steps for this request while you wait. Only the owner can enter information and submit. The guide reports confirmed changes to Open-Bot automatically, even after recovery. Never inspect the sign-in page yourself, supply selectors, file a duplicate report or claim a public issue exists without a receipt.
+
 Check `ob-chrome --session SESSION login --list` for the installed service IDs, names, aliases and destinations. It opens no browser and sends no request. Run `ob-chrome --session SESSION login SERVICE` once with the matching ID. Never search for, navigate to or guess the login page. Open-Bot opens it in this thread's regular Chrome. Never switch to a URL, another service or the vault to bypass a blocker. If Open-Bot reports that the desktop needs an update, explain that and stop.
 
 | Site shown on the English card | SERVICE |

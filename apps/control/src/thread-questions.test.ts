@@ -3645,6 +3645,113 @@ async function desktopLoginWorld(origin: string, ...views: WebsiteView[]) {
   }
 }
 
+test("desktop login reports a verified change once without blocking cancellation or exposing the guide", async () => {
+  const origin = "https://www.facebook.com"
+  const w = await desktopLoginWorld(
+    origin,
+    { phase: "checking" },
+    {
+      phase: "credentials",
+      loginChange: "form",
+      text: "private.example",
+      siteError: "private.example",
+    },
+  )
+  let finish!: () => void
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const report = spyOn(
+    await import("./improvements"),
+    "reportLoginChange",
+  ).mockImplementation(async () => {
+    await pending
+    return undefined
+  })
+  try {
+    const { id, owner, denyDesktop } = await w.request()
+    expect(await owner("open")).toMatchObject({ state: "checking" })
+    expect(report).not.toHaveBeenCalled()
+    const step = await owner("status")
+    expect(step).toMatchObject({
+      state: "guided",
+      stage: "credentials",
+      attemptsUsed: 0,
+    })
+    expect(JSON.stringify(step)).not.toMatch(/private\.example|loginChange/)
+    expect(await owner("status")).toEqual(step)
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenCalledWith(w.db, "u", origin, "form")
+    await denyDesktop()
+    expect(await owner("cancel")).toEqual({ state: "cancelled" })
+    expect(w.db.userQuestion(id, "u")?.state).toBe("rejected")
+    expect(w.actions).toEqual(["open", "cancel"])
+    expect(w.send).not.toHaveBeenCalled()
+  } finally {
+    finish()
+    report.mockRestore()
+    await w.close()
+  }
+})
+
+test("desktop login ignores a recovered step that finished after Cancel", async () => {
+  const w = await desktopLoginWorld("https://www.facebook.com")
+  const report = spyOn(
+    await import("./improvements"),
+    "reportLoginChange",
+  ).mockResolvedValue(undefined)
+  let finish!: (view: WebsiteView) => void
+  const delayed = new Promise<WebsiteView>((resolve) => {
+    finish = resolve
+  })
+  w.guide.run.mockImplementationOnce(() => delayed)
+  try {
+    const { owner } = await w.request()
+    const opening = owner("open")
+    await until(() => w.guide.run.mock.calls.length === 1)
+    const cancel = owner("cancel")
+    await until(() => w.guide.close.mock.calls.length === 1)
+    finish({ phase: "credentials", loginChange: "form" })
+    expect((await opening).state).toBe("interrupted")
+    expect((await cancel).state).toBe("cancelled")
+    expect(report).not.toHaveBeenCalled()
+    expect(w.actions).toEqual(["open", "cancel"])
+  } finally {
+    finish({})
+    report.mockRestore()
+    await w.close()
+  }
+})
+
+test("desktop login never files a structural change for a challenge, refusal or untrusted category", async () => {
+  const report = spyOn(
+    await import("./improvements"),
+    "reportLoginChange",
+  ).mockResolvedValue(undefined)
+  try {
+    for (const view of [
+      { phase: "unsupported", reason: "challenge", loginChange: "form" },
+      { phase: "rejected", reason: "credentials", loginChange: "location" },
+      { phase: "credentials", loginChange: "not-a-category" },
+    ]) {
+      const w = await desktopLoginWorld(
+        "https://www.facebook.com",
+        view as WebsiteView,
+      )
+      try {
+        const { owner } = await w.request()
+        await owner("open")
+        await owner("cancel")
+        expect(report).not.toHaveBeenCalled()
+      } finally {
+        await w.close()
+      }
+    }
+  } finally {
+    report.mockRestore()
+  }
+})
+
 async function outdatedDesktop(origin: string, missing: string) {
   const w = await desktopLoginWorld(origin)
   try {

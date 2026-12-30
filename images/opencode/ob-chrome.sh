@@ -9,6 +9,7 @@ if [ "${1:-}" != "--session" ] || [ -z "${2:-}" ]; then
   echo "       Use openai for ChatGPT, anthropic for Claude and zai for Z.ai Chat. Use openai-platform or claude-console for developer sites. Website sign-in leaves model access unchanged." >&2
   echo "       Keep stores and accounts separate. Google Account only, never third-party OAuth." >&2
   echo "       Run once without searching for or opening a login page. No credentials or vault. When waiting=true, point to “Connect to [site]” and end the turn." >&2
+  echo "       The guide adapts verified first-party forms and reports confirmed changes to Open-Bot automatically. Never repeat a login to test it." >&2
   echo "       The owner submits each step in Open-Bot's connection modal. Never give browser instructions, operate the screen or retry." >&2
   echo "       After the owner confirms the account, Open-Bot resumes the task automatically in this thread's regular Chrome. Leave the account signed in." >&2
   echo "       For other sites use ob-chrome --session SESSION login HTTPS_LOGIN_URL | vault REQUEST read|click X Y|type X Y TEXT|scroll DY|navigate /path|close" >&2

@@ -70,7 +70,10 @@ async function exercise(host: string, run: (f: Fixture) => Promise<void>) {
             new URLSearchParams(await req.text()),
           )
           posts.push(fields)
-          if (pathname === "/login/" && fields.pass !== password)
+          if (
+            pathname === "/login/" &&
+            (fields.pass ?? fields.secret) !== password
+          )
             return html(
               `<div id="login_error" role="alert">The password you entered is incorrect.</div>${facebook}`,
             )
@@ -100,6 +103,7 @@ async function exercise(host: string, run: (f: Fixture) => Promise<void>) {
           })
         }
         switch (pathname) {
+          case "/login":
           case "/login/":
             return html(facebook)
           case "/ap/signin":
@@ -149,9 +153,91 @@ async function exercise(host: string, run: (f: Fixture) => Promise<void>) {
 }
 
 headed(
+  "Facebook reports a direct login link even when the destination has the original controls",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab, posts }) => {
+      await evaluate(
+        tab,
+        `document.body.innerHTML = '<a href="/login">Log in</a>';void 0`,
+      )
+      expect(await guide.run({ action: "inspect" })).toEqual({
+        phase: "checking",
+      })
+      await Bun.sleep(350)
+      expect(await guide.run({ action: "inspect" })).toEqual({
+        phase: "checking",
+        loginChange: "location",
+      })
+      await waitForPage(tab, "location.pathname === '/login'")
+      expect((await inspect(guide, "credentials")).loginChange).toBeUndefined()
+      expect(posts).toEqual([])
+    })
+  },
+  10000,
+)
+
+headed(
+  "Facebook blocks an unverified submission path with the original controls on every action",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab, posts }) => {
+      const old = await editor(guide, "credentials")
+      await evaluate(tab, `document.forms[0].action="/auth/sign-in";void 0`)
+      expect(
+        await guide.run({
+          action: "input",
+          generation: old.generation,
+          event: { type: "paste", text: owner },
+        }),
+      ).toMatchObject({ phase: "unsupported" })
+      expect(
+        await guide.run({ action: "editor", stage: "credentials" }),
+      ).toMatchObject({ phase: "unsupported" })
+      expect(await guide.run({ action: "inspect" })).toEqual({
+        phase: "checking",
+      })
+      expect(await inspect(guide, "unsupported")).toMatchObject({
+        reason: "changed",
+        loginChange: "unmapped",
+      })
+      expect(
+        await evaluate(tab, "document.querySelector('#email').value"),
+      ).toBe("")
+      expect(posts).toEqual([])
+    })
+  },
+  10000,
+)
+
+headed(
+  "Facebook recovers a replacement form at a new first-party path and preserves account review",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab, posts }) => {
+      await evaluate(
+        tab,
+        `history.replaceState(null, "", "/fr-ca/accounts/sign-in");
+        document.querySelector("#email").name = "member";
+        document.querySelector("#pass").name = "secret";
+        document.querySelector("button").name = "connect";void 0`,
+      )
+      expect(await inspect(guide, "credentials")).toMatchObject({
+        loginChange: "location",
+      })
+      const view = await fillFacebook(guide, password)
+      expect(posts).toHaveLength(0)
+      await commit(guide, view)
+      expect((await inspect(guide, "account")).generation).toBeTruthy()
+      expect(posts).toEqual([{ member: owner, secret: password, connect: "" }])
+    })
+  },
+  15000,
+)
+
+headed(
   "Facebook requires complete fields and a fresh commit for each rejection",
   async () => {
-    await exercise("facebook.com", async ({ guide, posts }) => {
+    await exercise("facebook.com", async ({ guide, posts, tab }) => {
+      // An explicit ARIA role on a native button is still one action.
+      await evaluate(tab, 'document.querySelector("button").role = "button"')
       const empty = await editor(guide, "credentials")
       expect(
         await guide.run({ action: "commit", generation: empty.generation }),
@@ -206,11 +292,15 @@ headed(
   30000,
 )
 
-async function submitFacebook(guide: DesktopGuide) {
+async function fillFacebook(guide: DesktopGuide, value: string) {
   const empty = await editor(guide, "credentials")
   const name = await input(guide, empty, { type: "paste", text: owner })
   const next = await input(guide, name, { type: "key", key: "Tab" })
-  const filled = await input(guide, next, { type: "paste", text: "wrong" })
+  return input(guide, next, { type: "paste", text: value })
+}
+
+async function submitFacebook(guide: DesktopGuide) {
+  const filled = await fillFacebook(guide, "wrong")
   await commit(guide, filled)
   return filled
 }
@@ -229,6 +319,152 @@ async function rejectInPlace(guide: DesktopGuide, tab: CdpSocket) {
   )
   await submitFacebook(guide)
 }
+
+// The visible Facebook action runs the site's handler. The unnamed input
+// supplies native form semantics but is never the owner's click target.
+async function facebookLogin(tab: CdpSocket, french = false) {
+  const page = `<form id="login_form" method="post" novalidate>
+    <input id="email" name="email" autocomplete="username webauthn">
+    <input id="pass" name="pass" type="password" autocomplete="current-password">
+    <div role="button" tabindex="0" aria-label="${french ? "Se connecter" : "Log In"}"
+      onclick="window.actions++;this.closest('form').requestSubmit()">
+      <span>${french ? "Se connecter" : "Log in"}</span>
+    </div>
+    <div hidden><input type="submit" onclick="window.hiddenClicks++"></div>
+  </form>`
+  await evaluate(
+    tab,
+    `history.replaceState(null, "", "/login/?next=" + encodeURIComponent(location.origin + "/"))
+     window.actions = window.hiddenClicks = 0
+     document.body.innerHTML = ${JSON.stringify(page)}
+     document.forms[0].onsubmit = () => false;void 0`,
+  )
+}
+
+async function changeFacebookLogin(tab: CdpSocket, change: string) {
+  await evaluate(
+    tab,
+    `(() => {
+    const form = document.forms[0], action = form.querySelector('[role=button]'),
+      submit = form.querySelector('[type=submit]')
+    ${change}
+  })()`,
+  )
+}
+
+for (const french of [false, true]) {
+  headed(
+    `Facebook ${french ? "Se connecter" : "Log in"} activates only the visible action and supports correction`,
+    async () => {
+      await exercise("facebook.com", async ({ guide, tab, posts }) => {
+        await facebookLogin(tab, french)
+        expect(await guide.run({ action: "inspect" })).toMatchObject({
+          phase: "credentials",
+        })
+        expect(
+          await evaluate(tab, "window.actions + window.hiddenClicks"),
+        ).toBe(0)
+        await rejectInPlace(guide, tab)
+        expect(await inspect(guide, "rejected")).toMatchObject({
+          reason: "password",
+          correctionStage: "credentials",
+        })
+        const correction = await openEditor(guide, "credentials")
+        const fixed = await input(guide, correction, {
+          type: "paste",
+          text: password,
+        })
+        expect(
+          await evaluate(
+            tab,
+            "[window.actions, window.hiddenClicks, window.clicks]",
+          ),
+        ).toEqual([1, 0, 1])
+        expect(posts).toHaveLength(0)
+        await evaluate(tab, "document.forms[0].onsubmit = null")
+        await commit(guide, fixed)
+        expect((await inspect(guide, "account")).generation).toBeTruthy()
+        expect(posts).toEqual([{ email: owner, pass: password }])
+      })
+    },
+    30000,
+  )
+}
+
+headed(
+  "Facebook refuses ambiguous actions and unverified form owners before entry",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab, posts }) => {
+      for (const change of [
+        "action.after(action.cloneNode(true))",
+        "action.innerText = 'Create account'",
+        "action.ariaLabel = 'Continue with Google'",
+        "action.setAttribute('aria-labelledby', 'other')",
+        "action.tabIndex = -1",
+        "action.hidden = true",
+        "action.style.transform = 'translateX(-200vw)'",
+        "action.ariaDisabled = 'true'",
+        "action.setAttribute('formaction', '/register/')",
+        "form.inert = true",
+        "action.append(document.createElement('a'))",
+        "document.body.append(action)",
+        "submit.remove()",
+        "submit.parentElement.hidden = false",
+        "submit.disabled = true",
+        "submit.formAction = 'https://example.test/'",
+        "form.insertAdjacentHTML('beforeend', '<button name=login>Log in</button>')",
+        "form.insertAdjacentHTML('beforeend', '<input type=submit>')",
+        "form.insertAdjacentHTML('beforeend', '<input type=hidden name=pass>')",
+        "form.insertAdjacentHTML('beforeend', '<input type=image>')",
+        "form.elements.email.setAttribute('form', form.id);document.body.append(form.elements.email)",
+        "form.id = 'other'",
+        "form.method = 'get'",
+        "form.target = '_blank'",
+        "form.action = '/register/'",
+        "history.replaceState(null, '', '/checkpoint/')",
+      ]) {
+        await facebookLogin(tab)
+        await changeFacebookLogin(tab, change)
+        expect(await guide.run({ action: "inspect" }), change).toMatchObject({
+          phase: "unsupported",
+          reason: "changed",
+        })
+      }
+      expect(posts).toHaveLength(0)
+    })
+  },
+  30000,
+)
+
+headed(
+  "Facebook binds both controls and their labels to the displayed credentials",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab, posts }) => {
+      for (const change of [
+        "action.replaceWith(action.cloneNode(true))",
+        "submit.replaceWith(submit.cloneNode(true))",
+        "action.innerText = action.ariaLabel = 'Se connecter'",
+        "submit.formTarget = '_blank'",
+      ]) {
+        await facebookLogin(tab)
+        const filled = await fillFacebook(guide, password)
+        await changeFacebookLogin(tab, change)
+        expect(
+          await guide.run({ action: "commit", generation: filled.generation }),
+          change,
+        ).toMatchObject({
+          phase: "unsupported",
+          reason: "changed",
+        })
+        expect(
+          await evaluate(tab, "window.actions + window.hiddenClicks"),
+        ).toBe(0)
+      }
+      expect(posts).toHaveLength(0)
+    })
+  },
+  30000,
+)
 
 for (const [reason, message] of [
   ["unknown", "Cannot find an account"],

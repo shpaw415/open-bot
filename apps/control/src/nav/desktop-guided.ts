@@ -4,11 +4,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import type { WebsiteView } from "../website-browser"
-import {
-  type CdpSocket,
-  listPageTargets,
-  openSocket,
-} from "./cdp"
+import { type CdpSocket, listPageTargets, openSocket } from "./cdp"
 import {
   type DesktopSite,
   desktopSite,
@@ -17,10 +13,10 @@ import {
   matchesLoginRefusal,
   reviewStamp,
 } from "./desktop-login-sites"
-
-import { loginPort } from "./login-epoch"
 import { loginElements } from "./login-elements"
+import { loginPort } from "./login-epoch"
 import type { LoginFields } from "./login-profile"
+import { discoverLogin, loginPath, recoveryPolicy } from "./login-recovery"
 
 type Clip = {
   x: number
@@ -30,10 +26,13 @@ type Clip = {
   scale: number
 }
 type Snapshot = WebsiteView & {
+  entryPath?: string
+  temporary?: boolean
   clip?: Clip
   stamp?: string
   visibleRefusal?: boolean
 }
+type SubmitControl = HTMLButtonElement | HTMLInputElement
 type Correction = {
   target: string
   reason: NonNullable<WebsiteView["reason"]>
@@ -60,6 +59,10 @@ type Action = {
   aiSubmitted?: boolean
   pendingPhase?: string
   codeNotified?: boolean
+  recovery?: ReturnType<typeof recoveryPolicy>
+  followLogin?: boolean
+  identifierSubmitted?: boolean
+  recoveredTarget?: string
 }
 
 // Executed in a dedicated isolated world in the pinned top-level frame.
@@ -70,6 +73,8 @@ async function provider(
   home: boolean,
   command: Action,
   dom: ReturnType<typeof loginElements>,
+  discover: typeof discoverLogin,
+  isLoginPath: typeof loginPath,
 ): Promise<Snapshot> {
   const changed: Snapshot = {
     phase: "unsupported",
@@ -79,11 +84,11 @@ async function provider(
   const world = globalThis as typeof globalThis & {
     nodes?: WeakMap<HTMLElement, { id: string; binding: string }>
     codeGuard?: {
-      activate: (button: HTMLButtonElement) => boolean
+      activate: (button: SubmitControl) => boolean
       release: () => void
     }
     submission?: {
-      submit: HTMLButtonElement
+      submit: SubmitControl
       label: string
       notice?: HTMLElement
     }
@@ -182,6 +187,87 @@ async function provider(
           ? "input[name=totpPin], input[name=idvPin], input#totpPin, input#idvPin"
           : "input#auth-mfa-otpcode, input[name=otpCode]",
   )
+  // Keep the catalog recipe when it still describes the complete step.
+  // A replacement can supply missing roles, never override a conflicting
+  // named control, reuse an editor or add a credential destination.
+  const matchesLabel = (
+    el: HTMLElement,
+    labels?: string[],
+    text = el.innerText,
+  ) => {
+    if (!labels) return true
+    const label = el instanceof HTMLInputElement ? el.value : text
+    return labels.some(
+      (value) => value.toLowerCase() === label.trim().toLowerCase(),
+    )
+  }
+  let recovered: SubmitControl | undefined
+  let change: WebsiteView["loginChange"]
+  if (command.recovery && !code.length && command.pendingPhase !== "code") {
+    // Restrictions and explicit challenges above take priority. Until the
+    // page settles, unfamiliar fields might be a replacement login form.
+    if (document.readyState !== "complete")
+      return command.action === "inspect" ? { phase: "checking" } : changed
+    const policy = command.recovery
+    const step = discover(
+      policy,
+      dom,
+      { user, pass },
+      !!command.followLogin,
+      !!command.identifierSubmitted,
+      isLoginPath,
+    )
+    if (step?.missing && !notices.some(Boolean))
+      return { phase: "checking", entryPath: "/" }
+    if (step?.link && !notices.some(Boolean))
+      return { phase: "checking", entryPath: step.link }
+    if (policy.linkOnly) return changed
+    // An unchanged submit button cannot authorize a new destination.
+    // Enforce this on every editor operation, including a direct open.
+    if (step?.unmapped) {
+      if (
+        command.action !== "inspect" ||
+        command.pendingPhase ||
+        correction ||
+        notices.some(Boolean)
+      )
+        return changed
+      return { ...changed, loginChange: "unmapped" }
+    }
+    const selector = profile
+      ? pass.length
+        ? profile.signIn
+        : profile.next
+      : facebook
+        ? "button[name=login], input[name=login]"
+        : pass.length
+          ? "#signInSubmit"
+          : "#continue"
+    const known = all(selector)
+    if (
+      step?.submit &&
+      (!login ||
+        !known.length ||
+        !matchesLabel(
+          step.submit,
+          step.pass ? profile?.signInLabels : profile?.nextLabels,
+        ) ||
+        user[0] !== step.user ||
+        pass[0] !== step.pass)
+    ) {
+      if (
+        known.some((el) => el !== step.submit) ||
+        (notices.some(Boolean) && !command.pendingPhase && !correction)
+      )
+        return changed
+      if (!user.length && step.user) user.push(step.user)
+      if (!pass.length && step.pass) pass.push(step.pass)
+      recovered = step.submit
+      change = policy.moved ? "location" : "form"
+      login = true
+    }
+  }
+  if (command.recoveredTarget && !recovered) return changed
   const fields = [...user, ...pass, ...code] as HTMLInputElement[]
   if (profile?.ai) {
     const unsupported: Snapshot = {
@@ -673,39 +759,119 @@ async function provider(
     world.submission.submit.disabled
       ? world.submission.label
       : el.innerText
-  const buttons = Array.from(
-    document.querySelectorAll<HTMLElement>(button),
-  ).filter((el) => {
-    if (!el.matches("button, input[type=submit]")) return false
-    if (labels) {
-      const label = el instanceof HTMLInputElement ? el.value : buttonText(el)
+  const buttons = recovered
+    ? [recovered]
+    : Array.from(document.querySelectorAll<HTMLElement>(button)).filter(
+        (el): el is SubmitControl => {
+          if (!el.matches("button, input[type=submit]")) return false
+          if (!matchesLabel(el, labels, buttonText(el))) return false
+          if (visible(el)) return true
+          const wrapper = el.closest(".a-button")
+          return (
+            !profile &&
+            !facebook &&
+            !google &&
+            el.matches("input.a-button-input[type=submit]") &&
+            el.getClientRects().length > 0 &&
+            getComputedStyle(el).visibility === "visible" &&
+            !!wrapper &&
+            visible(wrapper) &&
+            !!wrapper.querySelector(".a-button-text")
+          )
+        },
+      )
+  const form = fields[0].form
+  // Facebook's new form pairs a visible scripted action with a hidden
+  // native submit. Check the native owner and destination as usual, but
+  // only ever activate the visible action the site supplies.
+  let facebookAction: HTMLElement | undefined
+  if (facebook && phase === "credentials" && form) {
+    const loginLabel = /^(?:log in|se connecter)$/i
+    const actions = Array.from(
+      form.querySelectorAll<HTMLDivElement>("div[role=button]"),
+    ).filter(
+      (el) =>
+        loginLabel.test(el.innerText.trim()) ||
+        loginLabel.test(el.getAttribute("aria-label")?.trim() ?? ""),
+    )
+    if (actions.length) {
+      const blocked =
+        "[hidden],[inert],[aria-hidden=true i],[aria-disabled=true i],:disabled"
       if (
-        !labels.some(
-          (value) => value.toLowerCase() === label.trim().toLowerCase(),
+        buttons.length ||
+        actions.length !== 1 ||
+        !/^\/login\/?$/.test(path) ||
+        form.id !== "login_form" ||
+        form.action !== url ||
+        form.method !== "post" ||
+        fields.some(
+          (el) =>
+            el.closest("form") !== form ||
+            el.hasAttribute("form") ||
+            el.closest(blocked),
         )
       )
-        return false
+        return changed
+      const action = actions[0]
+      const box = action.getBoundingClientRect()
+      const overrides =
+        "[form],[formaction],[formmethod],[formtarget],[formenctype],[formnovalidate]"
+      if (
+        action.getAttribute("tabindex") !== "0" ||
+        action.closest("form") !== form ||
+        action.innerText.trim().toLowerCase() !==
+          action.getAttribute("aria-label")?.trim().toLowerCase() ||
+        !visible(action) ||
+        box.width <= 1 ||
+        box.height <= 1 ||
+        box.right <= 0 ||
+        box.left >= innerWidth ||
+        box.bottom + scrollY <= 0 ||
+        getComputedStyle(action).pointerEvents === "none" ||
+        action.closest(blocked) ||
+        action.matches(
+          `${overrides},[disabled],[aria-labelledby],[aria-haspopup],[popovertarget],[commandfor]`,
+        ) ||
+        action.parentElement?.closest(
+          "a,button,label,[role=button],[role=link]",
+        ) ||
+        action.querySelector(
+          "a,button,input,select,textarea,[role=button],[role=link]",
+        )
+      )
+        return changed
+      const other = Array.from(form.elements).filter(
+        (el) =>
+          el !== user[0] &&
+          el !== pass[0] &&
+          !el.matches("input[type=hidden]:not([name=email],[name=pass])"),
+      )
+      const native = other[0]
+      if (
+        other.length !== 1 ||
+        !(native instanceof HTMLInputElement) ||
+        native.type !== "submit" ||
+        native.name ||
+        native.closest("form") !== form ||
+        !native.closest("[hidden]") ||
+        visible(native) ||
+        native.matches(`${overrides},:disabled,[aria-disabled=true i]`) ||
+        // Image submitters are excluded from form.elements.
+        form.querySelector("input[type=image]") ||
+        document.querySelector("input[type=image][form=login_form]")
+      )
+        return changed
+      facebookAction = action
+      buttons.push(native)
     }
-    if (visible(el)) return true
-    const wrapper = el.closest(".a-button")
-    return (
-      !profile &&
-      !facebook &&
-      !google &&
-      el.matches("input.a-button-input[type=submit]") &&
-      el.getClientRects().length &&
-      getComputedStyle(el).visibility === "visible" &&
-      wrapper &&
-      visible(wrapper) &&
-      !!wrapper.querySelector(".a-button-text")
-    )
-  })
-  const submit = buttons[0] as HTMLButtonElement
-  const form = fields[0].form
+  }
+  const submit = buttons[0]
   const sameSiteAction = (value: string) => {
     const target = new URL(value, url)
     if (target.origin !== location.origin || target.username || target.password)
       return false
+    if (facebook && phase === "credentials" && command.recovery)
+      return command.recovery.targets.includes(target.pathname)
     if (!profile || target.href === url) return true
     return (
       !target.search &&
@@ -779,10 +945,17 @@ async function provider(
               submit.type,
               submit.name,
               submit.value,
-              profile ? buttonText(submit) : undefined,
+              profile || recovered ? buttonText(submit) : undefined,
+              submit.getAttribute("aria-label"),
               submit.form === form,
             ])
-          : JSON.stringify([el.getAttribute("name"), el.getAttribute("type")])
+          : el === facebookAction
+            ? JSON.stringify([el.innerText, el.getAttribute("aria-label")])
+            : JSON.stringify([
+                el.getAttribute("name"),
+                el.getAttribute("type"),
+                el.getAttribute("autocomplete"),
+              ])
     let node = ids.get(el)
     if (node?.binding !== binding) {
       node = { id: crypto.randomUUID(), binding }
@@ -790,9 +963,16 @@ async function provider(
     }
     return node.id
   }
-  const target = [...fields, submit, ...(form ? [form] : [])]
-    .map(identity)
-    .join("/")
+  const controls: HTMLElement[] = [...fields, submit]
+  if (form) controls.push(form)
+  if (facebookAction) controls.push(facebookAction)
+  const target = controls.map(identity).join("/")
+  if (
+    recovered &&
+    command.action !== "inspect" &&
+    command.recoveredTarget !== target
+  )
+    return changed
   const stamp = () =>
     target + "/" + fields.findIndex((el) => el === document.activeElement)
   if (
@@ -845,7 +1025,8 @@ async function provider(
     identifier: emailOnly ? "email" : (profile?.identifier ?? "email_or_phone"),
   }
   if (command.action === "inspect") {
-    if (!rejection) return { ...base, stamp: target }
+    if (!rejection)
+      return { ...base, stamp: target, ...(change && { loginChange: change }) }
     if (
       !form ||
       submit.form !== form ||
@@ -854,6 +1035,7 @@ async function provider(
       return { ...rejection, stamp: target }
     return {
       ...rejection,
+      temporary: !!recovered,
       correctionStage: phase,
       stamp: target,
       identifier: base.identifier,
@@ -982,11 +1164,14 @@ async function provider(
           home,
           { ...command, codeNotified: true },
           dom,
+          discover,
+          isLoginPath,
         )
       } else if (command.codeNotified) {
         if (!world.codeGuard?.activate(submit)) return changed
       } else {
-        submit.click()
+        const action = facebookAction ?? submit
+        action.click()
       }
       delete world.edits
     } finally {
@@ -1167,6 +1352,11 @@ export class DesktopGuide {
   private choicesSent = new Set<string>()
   private steamSubmitted = false
   private aiSubmitted = false
+  private canFollowLogin = true
+  private checkedHome = false
+  private identifierSubmitted = false
+  private candidate?: { key: string; seen: number }
+  private recovered?: { loader: string; url: string; target: string }
   private active = false
   private closed = false
   constructor(
@@ -1220,10 +1410,16 @@ export class DesktopGuide {
       const url = new URL(frame.url)
       const home = loginLanding(this.site, frame.url) === "home"
       const formAllowed = loginFormAllowed(this.site, frame.url)
+      const recovery = recoveryPolicy(
+        this.site,
+        url,
+        this.checkedHome && this.canFollowLogin,
+      )
       if (
         inspect &&
         !home &&
         !formAllowed &&
+        !recovery &&
         (frame.url === this.site.entry ||
           (this.site.id === "outlook" &&
             url.origin === "https://login.microsoftonline.com" &&
@@ -1238,12 +1434,24 @@ export class DesktopGuide {
             )))
       )
         return { phase: "checking" }
-      if (url.username || url.password || (!home && !formAllowed))
+      if (url.username || url.password || (!home && !formAllowed && !recovery))
         return { phase: "unsupported", reason: "destination", refused: true }
+      if (!inspect || retry) this.canFollowLogin = false
+      if (
+        !inspect &&
+        this.recovered &&
+        (frame.loaderId !== this.recovered.loader ||
+          frame.url !== this.recovered.url)
+      )
+        return changed
       const action: Action = {
         action: inspect ? "inspect" : String(cmd.action),
         profile: this.site.fields,
         formAllowed,
+        recovery,
+        followLogin: this.canFollowLogin && !this.pending && !this.correction,
+        identifierSubmitted: this.identifierSubmitted,
+        recoveredTarget: !inspect ? this.recovered?.target : undefined,
         steamSubmitted: this.steamSubmitted,
         aiSubmitted: this.aiSubmitted,
         pendingPhase: this.pending?.phase,
@@ -1298,7 +1506,7 @@ export class DesktopGuide {
         "Runtime.callFunctionOn",
         {
           executionContextId,
-          functionDeclaration: `function(name,url,home,command){return (${provider.toString()})(name,url,home,command,(${loginElements.toString()})(command.profile))}`,
+          functionDeclaration: `function(name,url,home,command){return (${provider.toString()})(name,url,home,command,(${loginElements.toString()})(command.profile),${discoverLogin.toString()},${loginPath.toString()})}`,
           awaitPromise: true,
           returnByValue: true,
           arguments: [this.site.name, frame.url, home, action].map((value) => ({
@@ -1307,8 +1515,78 @@ export class DesktopGuide {
         },
       )) as { result: { value: Snapshot }; exceptionDetails?: unknown }
       if (exceptionDetails || !result.value) return changed
-      const { clip, stamp, visibleRefusal, correctionStage, ...view } =
-        result.value
+      const {
+        clip,
+        stamp,
+        visibleRefusal,
+        correctionStage,
+        entryPath,
+        temporary,
+        ...view
+      } = result.value
+      if (inspect && !retry) {
+        // Let a loading shell settle before following a link or reporting a
+        // changed form. Every observation must describe the same document.
+        if (entryPath || view.loginChange) {
+          const key = JSON.stringify([
+            frame.loaderId,
+            frame.url,
+            entryPath,
+            view.loginChange,
+            stamp,
+          ])
+          if (this.candidate?.key !== key) {
+            this.candidate = { key, seen: Date.now() }
+            return { phase: "checking" }
+          }
+          if (Date.now() - this.candidate.seen < 300)
+            return { phase: "checking" }
+          const live = await this.frame(socket)
+          if (
+            !this.current() ||
+            this.closed ||
+            live.loaderId !== frame.loaderId ||
+            live.url !== frame.url
+          )
+            return changed
+          if (entryPath) {
+            if (!action.followLogin || !recovery) return changed
+            // A 404/410 may only consult the catalog's own public home
+            // page once. Only an observed, clean sign-in link can leave it.
+            if (entryPath === "/") {
+              if (this.checkedHome || !recovery.original) return changed
+              if (!recovery.root) return { ...changed, loginChange: "location" }
+              this.checkedHome = true
+            } else {
+              if (
+                (!recovery.original && !recovery.linkOnly) ||
+                !loginPath(entryPath) ||
+                (this.checkedHome &&
+                  entryPath === new URL(this.site.entry).pathname)
+              )
+                return changed
+              this.canFollowLogin = false
+            }
+            const nav = (await socket.call("Page.navigate", {
+              url: this.site.origin + entryPath,
+            })) as { errorText?: string }
+            return {
+              ...(nav.errorText ? changed : { phase: "checking" as const }),
+              loginChange: "location",
+            }
+          }
+          if (stamp)
+            this.recovered = {
+              loader: frame.loaderId,
+              url: frame.url,
+              target: stamp,
+            }
+        } else {
+          this.candidate = undefined
+          if (!correction && view.phase !== "rejected")
+            this.recovered = undefined
+        }
+      }
       if (choose) {
         if (!view.confirmed)
           return { ...changed, reason: view.reason ?? "changed" }
@@ -1368,6 +1646,8 @@ export class DesktopGuide {
         this.choicesSent.clear()
         this.steamSubmitted = false
         this.aiSubmitted = false
+        this.recovered = undefined
+        this.identifierSubmitted = false
         return { phase: "checking" }
       }
       if (cmd.action === "commit") {
@@ -1376,6 +1656,7 @@ export class DesktopGuide {
             ? view
             : { ...changed, reason: view.reason ?? "changed" }
         this.refused = undefined
+        if (last?.phase === "username") this.identifierSubmitted = true
         if (this.site.fields?.ai && last?.phase === "username")
           this.aiSubmitted = true
         this.steamSubmitted =
@@ -1454,6 +1735,9 @@ export class DesktopGuide {
             target: stamp,
           }
           if (stamp && correctionStage === pending.phase) {
+            this.recovered = temporary
+              ? { loader: frame.loaderId, url: frame.url, target: stamp }
+              : undefined
             this.correction = {
               stage: correctionStage,
               loader: frame.loaderId,

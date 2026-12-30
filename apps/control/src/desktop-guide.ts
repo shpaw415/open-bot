@@ -88,6 +88,7 @@ export class DesktopSteps {
   private stamp?: string
   private confirmAgain = false
   private identifier?: WebsiteView["identifier"]
+  private reported = false
   constructor(
     private chrome: WebsiteBrowser,
     private db: Db,
@@ -95,6 +96,7 @@ export class DesktopSteps {
     private session: string,
     private current: () => boolean,
     private ai: boolean,
+    private report?: (change: NonNullable<WebsiteView["loginChange"]>) => void,
   ) {}
 
   get reviewed() {
@@ -147,6 +149,24 @@ export class DesktopSteps {
     if (!this.current()) return this.stop("closed")
     if (this.ai && (view.phase === "password" || view.phase === "credentials"))
       return this.stop("ai_password")
+    const change = view.loginChange
+    if (
+      command.action === "inspect" &&
+      !this.ai &&
+      change &&
+      !this.reported &&
+      ((change === "location" && view.phase === "checking") ||
+        ((change === "unmapped" || change === "location") &&
+          view.phase === "unsupported" &&
+          view.reason === "changed") ||
+        ((change === "form" || change === "location") &&
+          (view.phase === "username" ||
+            view.phase === "credentials" ||
+            view.phase === "password")))
+    ) {
+      this.reported = true
+      this.report?.(change)
+    }
     if (view.identifier) this.identifier = view.identifier
     if (view.phase === "rejected") {
       if (

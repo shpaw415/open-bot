@@ -11,8 +11,10 @@ import {
   type MarketplaceIssuePayload,
   NEW_ROW_LIMIT,
   parseImprovementInput,
+  reportLoginChange,
   stripSecrets,
 } from "./improvements"
+import { desktopServices } from "./nav/desktop-login-sites"
 
 function user(): User {
   return {
@@ -383,6 +385,98 @@ const BASE = {
   title: "ob-nav exits blocked with no url",
   detail: "Expected a url. Actual: blocked.",
 }
+
+describe("automatic built-in login reports", () => {
+  const origin = "https://www.facebook.com"
+
+  test("deduplicates concurrent and later reports and keeps the service and change distinct", async () => {
+    const opened = db()
+    const { deps, calls } = fakeDeps()
+    try {
+      const report = () => reportLoginChange(opened, "a", origin, "form", deps)
+      await Promise.all([report(), report()])
+      await report()
+      expect(calls.market).toHaveLength(1)
+      expect(opened.listImprovements()).toMatchObject([
+        { hits: 3, sessionId: null, plugin: null, routedTo: "github" },
+      ])
+      // Fingerprint the whole catalog without burning the per-user quota.
+      const keys = new Set<string>()
+      for (const site of desktopServices) {
+        const tmp = openDatabase(":memory:")
+        tmp.createUser(user())
+        try {
+          for (const kind of ["form", "location", "unmapped"]) {
+            const result = await reportLoginChange(
+              tmp,
+              "a",
+              site.origin,
+              kind,
+              deps,
+            )
+            expect(result).toMatchObject({
+              issue: { via: "github", repo: "shpaw415/open-bot" },
+            })
+            const payload = calls.market.at(-1)!
+            expect(payload.pluginId).toBeNull()
+            expect(payload.title).toContain(site.id)
+            expect(payload.detail).toContain("next release")
+            keys.add(payload.fingerprint)
+          }
+        } finally {
+          tmp.close()
+        }
+      }
+      expect(keys.size).toBe(3 * desktopServices.length)
+      expect(calls.issues).toEqual([])
+    } finally {
+      opened.close()
+    }
+  }, 15000)
+
+  test("never relays an older report's details, a browser value or a personal identity", async () => {
+    const opened = db()
+    const { deps, calls } = fakeDeps(marketplaceDown())
+    try {
+      const local = await reportLoginChange(opened, "a", origin, "location", {
+        ...deps,
+        allowExternal: () => false,
+      })
+      expect(local).toHaveProperty("warning")
+      const row = opened.listImprovements()[0]!
+      expect(row.routedTo).toBeNull()
+      fileImprovement(opened, user(), {
+        ...row,
+        detail: "private.example.test?credential=fixture-value ".repeat(25),
+        sessionId: "private_session",
+      })
+      expect(opened.improvementById(row.id)?.detail).toContain(
+        "private.example.test",
+      )
+      const invalid = ["secret", { form: "fixture-value" }, "toString", null]
+      for (const change of invalid)
+        await reportLoginChange(opened, "a", origin, change, deps)
+      await reportLoginChange(
+        opened,
+        "a",
+        "https://private.example.test",
+        "form",
+        deps,
+      )
+      await reportLoginChange(opened, "gone", origin, "form", deps)
+      expect(calls.issues).toHaveLength(0)
+      await reportLoginChange(opened, "a", origin, "location", deps)
+      expect(calls.issues).toHaveLength(1)
+      expect(calls.issues[0]?.repo).toBe("shpaw415/open-bot")
+      expect(calls.issues[0]?.title).toContain("facebook")
+      expect(JSON.stringify(calls)).not.toMatch(
+        /fixture-value|private[._]|a@localhost|credential=/,
+      )
+    } finally {
+      opened.close()
+    }
+  })
+})
 
 describe("improvement issue routing", () => {
   test("open-bot report relays through the marketplace to the open-bot repo", async () => {
