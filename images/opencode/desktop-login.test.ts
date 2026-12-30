@@ -109,43 +109,81 @@ test("sign-in alone blocks regular desktop commands and the recorder supervisor,
   const home = mkdtempSync(join(tmpdir(), "ob-login-tools-"))
   try {
     const root = join(home, ".open-bot")
-    for (const dir of ["vnc", "cdp", "recordings/thread"])
+    for (const dir of [
+      "vnc",
+      "cdp",
+      "recordings/thread",
+      "thread",
+      ".commands",
+    ])
       mkdirSync(join(root, dir), { recursive: true })
     writeFileSync(join(root, "vnc/thread"), "computer::5902")
     writeFileSync(join(root, "cdp/thread"), "9224")
-    writeFileSync(join(root, "vnc/thread.login"), "")
+    writeFileSync(join(root, "thread/display"), "2")
+    writeFileSync(join(root, ".commands/thread.lock"), "")
+    const started = readFileSync(`/proc/${process.pid}/stat`, "utf8").split(
+      " ",
+    )[21]
+    writeFileSync(
+      join(root, ".commands/thread.ticket"),
+      `${crypto.randomUUID()} ready ${process.pid} ${started} 2`,
+    )
+    const guard = join(home, "screen-guard.sh")
+    writeFileSync(
+      guard,
+      readFileSync(join(import.meta.dir, "screen-guard.sh"), "utf8")
+        .replaceAll("/home/agent", home)
+        .replaceAll("/run/open-bot/screens", root)
+        .replaceAll("/opt/open-bot", home),
+    )
     const env = {
       ...process.env,
       HOME: home,
+      OB_COMMAND_TICKET: "",
       OB_RECORD_FEEDER: join(home, "no-feeder.py"),
     }
+    // An invalid screen ticket gives the same refusal as a sign-in hold.
+    // First prove this screen is usable, then change only the login marker.
+    const ready = Bun.spawnSync(
+      [
+        "sh",
+        "-ec",
+        'session=thread; guard_no_wake=1; . "$1"; test -n "$OB_COMMAND_TICKET"',
+        "fixture",
+        guard,
+      ],
+      { env },
+    )
+    expect(ready.exitCode).toBe(0)
+    writeFileSync(join(root, "vnc/thread.login"), "")
     const run = (command: string, ...args: string[]) => {
       const script = readFileSync(
         join(import.meta.dir, `${command}.sh`),
         "utf8",
       )
         .replaceAll("/home/agent", home)
+        .replaceAll("/run/open-bot/screens", root)
+        .replaceAll("/opt/open-bot/screen-guard.sh", guard)
         .replaceAll("/opt/open-bot", import.meta.dir)
       return Bun.spawnSync(
         ["sh", "-c", script, command, "--session", "thread", ...args],
         { env },
       )
     }
-    for (const [command, verb] of [
-      ["ob-app", "list"],
-      ["ob-record", "start"],
-      ["ob-page", "read"],
-      ["ob-vnc", "capture"],
+    const reserved = "Screen changed or is reserved for sign-in"
+    const wait = "Wait for Open-Bot to resume the task"
+    for (const [command, verb, refusal] of [
+      ["ob-app", "list", reserved],
+      ["ob-record", "start", wait],
+      ["ob-record", "run", reserved],
+      ["ob-page", "read", reserved],
+      ["ob-vnc", "capture", wait],
     ]) {
       const result = run(command, verb)
       expect(result.exitCode).toBe(1)
       const message = result.stderr.toString()
       expect(message).not.toContain("until they say")
-      expect(message).toContain(
-        command === "ob-app"
-          ? "Wait for sign-in to finish"
-          : "Wait for Open-Bot to resume the task",
-      )
+      expect(message).toContain(refusal)
     }
     expect(JSON.parse(run("ob-tab-sweep").stdout.toString()).swept).toBe(0)
     const nav = Bun.spawnSync(
@@ -177,7 +215,16 @@ test("sign-in alone blocks regular desktop commands and the recorder supervisor,
     expect(
       JSON.parse(run("ob-record", "status").stdout.toString()).recording,
     ).toBe(true)
-    const child = run("ob-record", "run")
+    const child = Bun.spawnSync(
+      [
+        process.execPath,
+        join(import.meta.dir, "record.ts"),
+        "thread",
+        "2",
+        "run",
+      ],
+      { env },
+    )
     expect(child.exitCode).toBe(1)
     expect(child.stderr.toString()).toContain("user has this screen")
     expect(
