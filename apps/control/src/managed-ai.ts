@@ -61,7 +61,7 @@ export function managedOrigin() {
 async function fetchCapabilities(key: string, signal?: AbortSignal): Promise<CapabilitiesPayload> {
   const base = managedOrigin()
   const response = await fetch(`${base}/v1/capabilities`, {
-    headers: { authorization: `Bearer ${key}` },
+    headers: { authorization: `Bearer ${key}`, "x-open-bot-chat-profiles": "1" },
     redirect: "error",
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
   })
@@ -76,22 +76,52 @@ export async function managedSearchAvailable(key: string, signal: AbortSignal) {
   return (await fetchCapabilities(key, signal)).webSearch === true
 }
 
+type ChatProfile = {
+  id: string
+  model: string
+  tools: boolean
+  vision: boolean
+  context: number
+  output: number
+}
+
+function chatProfiles(data: CapabilitiesPayload): ChatProfile[] {
+  if (!Array.isArray(data.chatProfiles)) return []
+  const seen = new Set(["auto"])
+  return data.chatProfiles.slice(0, 1024).flatMap((m): ChatProfile[] => {
+    // The desktop transport streams. Leave non-streaming models to API clients.
+    if (!m || !modelId(m.id) || seen.has(m.id) || m.streaming !== true ||
+        typeof m.model !== "string" || m.model.length > 256 ||
+        typeof m.vision !== "boolean" || typeof m.tools !== "boolean" ||
+        !Number.isSafeInteger(m.context) || m.context < 1 || m.context > 4_194_304 ||
+        !Number.isSafeInteger(m.output) || m.output < 1 || m.output > Math.min(m.context, 16_384)) return []
+    seen.add(m.id)
+    return [{ id: m.id, model: m.model, vision: m.vision, tools: m.tools, context: m.context, output: m.output }]
+  })
+}
+
 async function capabilities(key: string) {
   const data = await fetchCapabilities(key)
+  const chat = data.chatProfiles === undefined
+    ? data.chat.filter(m => modelId(m?.id) && !m.id.startsWith("custom-") && m.id !== "auto")
+        .map(m => ({ id: m.id, model: m.model }))
+    : chatProfiles(data)
   return {
     plan: data.plan,
     credits: data.credits,
     meshy: Array.isArray(data.meshy) ? data.meshy.filter(v => typeof v === "string") : [],
-    features: Object.keys(data).filter(k => data[k] === true),
-    chat: data.chat.filter(m => /^[a-z0-9][a-z0-9.-]{0,99}$/.test(m.id)).map((m) => ({ id: m.id, model: m.model })),
+    features: Object.keys(data).filter(k => k !== "autoAvailable" && data[k] === true),
+    autoAvailable: data.autoAvailable === true || (data.autoAvailable === undefined && data.chatProfiles === undefined && !!chat.length),
+    chat,
   }
 }
 
 // Chat provider choice stored on the Open-bot AI account (portal → Providers).
-export const managedProviders = ["all", "workers-ai", "openai", "openrouter"] as const
-export type ManagedProvider = (typeof managedProviders)[number]
+export const managedProviders = ["all", "workers-ai", "openai", "openrouter", "anthropic", "google"] as const
+export type ManagedProvider = (typeof managedProviders)[number] | `custom-${string}`
 export type ManagedProviderInfo = { id: Exclude<ManagedProvider, "all">; plus: boolean; available: boolean; models: string[] }
-const validProvider = (v: unknown): v is ManagedProvider => managedProviders.includes(v as ManagedProvider)
+const validProvider = (v: unknown): v is ManagedProvider => managedProviders.some(p => p === v) ||
+  typeof v === "string" && /^custom-[a-z0-9][a-z0-9-]{0,30}$/.test(v)
 const modelId = (v: unknown): v is string => typeof v === "string" && /^[a-z0-9][a-z0-9.-]{0,99}$/.test(v)
 
 function providerPayload(data: unknown): { provider?: ManagedProvider; providers?: ManagedProviderInfo[] } {
@@ -100,10 +130,10 @@ function providerPayload(data: unknown): { provider?: ManagedProvider; providers
   if (!validProvider(provider) || !Array.isArray(providers)) return {}
   return {
     provider,
-    providers: providers.slice(0, 8).flatMap((p): ManagedProviderInfo[] => {
+    providers: providers.slice(0, 48).flatMap((p): ManagedProviderInfo[] => {
       const { id, plus, available, models } = (p ?? {}) as Record<string, unknown>
       if (!validProvider(id) || id === "all" || typeof plus !== "boolean" || typeof available !== "boolean" || !Array.isArray(models)) return []
-      return [{ id, plus, available, models: models.filter(modelId).slice(0, 100) }]
+      return [{ id, plus, available, models: models.filter(modelId).slice(0, 1024) }]
     }),
   }
 }
@@ -112,9 +142,9 @@ function providerPayload(data: unknown): { provider?: ManagedProvider; providers
 async function providerState(key: string) {
   try {
     const response = await fetch(`${managedOrigin()}/v1/provider`, {
-      headers: { authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(5000),
+      headers: { authorization: `Bearer ${key}`, "x-open-bot-chat-profiles": "1" }, redirect: "error", signal: AbortSignal.timeout(5000),
     })
-    return response.ok ? providerPayload(await response.json()) : {}
+    return response.ok ? providerPayload(await readBoundedJson(response, 1024 * 1024)) : {}
   } catch {
     return {}
   }
@@ -166,17 +196,19 @@ export function suiteKey(db: Db, id: string) {
   return db.getSetting(setting(db,id) + ":suite") === "1" ? managedKey(db,id) : null
 }
 
-export function managedCatalog(ids: string[]) {
+export function managedCatalog(ids: string[], profiles: ChatProfile[] = []) {
+  const index = new Map(profiles.map(p => [p.id, p]))
   return {
     name: "Open-bot AI", npm: "@ai-sdk/openai-compatible",
     options: { baseURL: "{env:OPEN_BOT_LLM_URL}", apiKey: "{env:OPEN_BOT_LLM_TOKEN}" },
-    models: Object.fromEntries(ids.map(model => {
+    models: Object.fromEntries(ids.filter(m => !m.startsWith("obai-custom-") || index.has(m.slice(5))).map(model => {
       const id = model.slice(5)
-      const vision = id === "auto" || id === "mistral" || /^(gpt|gemini|claude)-/.test(id)
+      const profile = index.get(id)
+      const vision = profile?.vision ?? (id === "auto" || id === "mistral" || /^(gpt|gemini|claude)-/.test(id))
       return [model, {
-        name: id === "auto" ? "Auto" : id, tool_call: true, attachment: vision,
+        name: id === "auto" ? "Auto" : id, tool_call: profile?.tools ?? true, attachment: vision,
         modalities: { input: vision ? ["text","image"] : ["text"], output: ["text"] },
-        limit: { context: 128000, output: 16384 },
+        limit: { context: profile?.context ?? 128000, output: profile?.output ?? 16384 },
       }]
     })),
   }
@@ -302,13 +334,18 @@ export async function managedSettings(
   return Response.json({ ...state, ...data, ...(await providerState(body.key)), connected: true })
 }
 
-export async function managedModels(db: Db, id: string) {
+export async function managedProfiles(db: Db, id: string) {
   const key = managedKey(db, id)
-  if (!key) return []
+  if (!key) return { ids: [], profiles: [] }
   const data = await capabilities(key)
-  return data.chat.length
-    ? ["obai-auto", ...data.chat.map((m) => `obai-${m.id}`)]
-    : []
+  const ids = data.chat.map(m => "obai-" + m.id)
+  if (data.autoAvailable) ids.unshift("obai-auto")
+  const profiles = data.chat.filter((m): m is ChatProfile => "tools" in m)
+  return { ids, profiles }
+}
+
+export async function managedModels(db: Db, id: string) {
+  return (await managedProfiles(db, id)).ids
 }
 
 export async function managedChat(

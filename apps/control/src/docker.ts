@@ -4800,7 +4800,8 @@ export const inferenceMergeScript = `
       const ref = cfg[field]
       if (typeof ref !== 'string') continue
       const id = ref.split('/')[0]
-      if (plugin.test(id) && !Object.hasOwn(incoming[id]?.models ?? {}, ref.slice(id.length + 1))) {
+      if ((plugin.test(id) || (id === 'open-bot-ai' && Object.hasOwn(incoming, id))) &&
+          !Object.hasOwn(incoming[id]?.models ?? {}, ref.slice(id.length + 1))) {
         delete cfg[field]
         changed = true
       }

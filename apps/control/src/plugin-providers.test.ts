@@ -312,9 +312,9 @@ test("desktop merge is idempotent, drops removed defaults and preserves other pr
     const path = join(dir, "opencode.json")
     const original = { provider: { "open-bot-ai": { name: "AI" } }, mcp: {}, small_model: "other/model" }
     writeFileSync(path, JSON.stringify({ ...original, model: `${id}/${model}` }))
-    function merge() {
+    function merge(config: object = inferenceConfig(db, user)) {
       const proc = Bun.spawnSync([process.execPath, "-e", inferenceMergeScript], {
-        env: { HOME: home }, stdin: Buffer.from(JSON.stringify(inferenceConfig(db, user))),
+        env: { HOME: home }, stdin: Buffer.from(JSON.stringify(config)),
       })
       expect(proc.exitCode).toBe(0)
       return proc.stdout.toString().trim()
@@ -325,6 +325,10 @@ test("desktop merge is idempotent, drops removed defaults and preserves other pr
     await post("revoke")
     expect(merge()).toBe("changed")
     expect(JSON.parse(readFileSync(path,"utf8"))).toEqual(original)
+    writeFileSync(path, JSON.stringify({ ...original, model: "open-bot-ai/obai-auto" }))
+    const provider = { "open-bot-ai": { name: "AI", models: {} } }
+    expect(merge(provider)).toBe("changed")
+    expect(JSON.parse(readFileSync(path,"utf8"))).toEqual({ ...original, provider })
   } finally { rmSync(home,{recursive:true,force:true}) }
 })
 
