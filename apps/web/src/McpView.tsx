@@ -1,3 +1,5 @@
+import { sourceText } from "./translate"
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
@@ -53,16 +55,18 @@ type McpServer = {
   plugin?: { id: string; name: string } | null
 }
 
-const STATUS_META: Record<
+function statusMeta(tr: ReturnType<typeof useDashboardText>["tr"]): Record<
   McpServer["status"],
   { label: string; color?: "success" | "warning" | "error" }
-> = {
-  connected: { label: "Connected", color: "success" },
-  disabled: { label: "Disabled" },
-  failed: { label: "Failed", color: "error" },
-  needs_auth: { label: "Needs auth", color: "warning" },
-  needs_client_registration: { label: "Needs client", color: "warning" },
-  unknown: { label: "Unknown" },
+> {
+  return {
+    connected: { label: tr("Connected"), color: "success" },
+    disabled: { label: tr("Disabled") },
+    failed: { label: tr("Failed"), color: "error" },
+    needs_auth: { label: tr("Needs auth"), color: "warning" },
+    needs_client_registration: { label: tr("Needs client"), color: "warning" },
+    unknown: { label: tr("Unknown") },
+  }
 }
 
 type Draft = {
@@ -87,20 +91,21 @@ const emptyDraft: Draft = {
 
 type CatalogDir = { id: string; kind: string; label: string; position: number }
 
-const UNGROUPED_LABEL = "Ungrouped"
 
-function parseStringMap(text: string, label: string) {
+function parseStringMap(text: string, label: string, tr = sourceText) {
   if (!text.trim()) return {}
   const parsed = JSON.parse(text) as unknown
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    throw new Error(`${label} must be a JSON object`)
+    throw new Error(tr("{0} must be a JSON object", label))
   for (const value of Object.values(parsed as Record<string, unknown>))
     if (typeof value !== "string")
-      throw new Error(`${label} values must be strings`)
+      throw new Error(tr("{0} values must be strings", label))
   return parsed as Record<string, string>
 }
 
 export function McpView() {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [servers, setServers] = useState<McpServer[]>([])
   const [live, setLive] = useState(true)
   const [loading, setLoading] = useState(true)
@@ -163,13 +168,13 @@ export function McpView() {
       setLive(false)
       setServers([])
       setError(
-        caught instanceof Error ? caught.message : "failed to load MCP servers",
+        caught instanceof Error ? caught.message : liveText.current.tr("failed to load MCP servers"),
       )
     } finally {
       setLoading(false)
       reloading.current = false
     }
-  }, [])
+  }, [liveText])
 
   useEffect(() => {
     void load()
@@ -239,18 +244,18 @@ export function McpView() {
       let headers: Record<string, string> | undefined
       try {
         if (draft.type === "local")
-          environment = parseStringMap(draft.environment, "Environment")
-        else headers = parseStringMap(draft.headers, "Headers")
+          environment = parseStringMap(draft.environment, "Environment", tr)
+        else headers = parseStringMap(draft.headers, "Headers", tr)
       } catch (caught) {
         throw new Error(
-          caught instanceof Error ? caught.message : "invalid JSON",
+          caught instanceof Error ? caught.message : tr("invalid JSON"),
         )
       }
       const name = draft.name.trim()
       const existing = servers.find((entry) => entry.name === name)
       if (existing && !draft.previousName)
         throw new Error(
-          "This name is in use. Edit the existing server instead.",
+          tr("This name is in use. Edit the existing server instead."),
         )
       const server =
         draft.type === "local"
@@ -278,10 +283,10 @@ export function McpView() {
       })
       setDraft(null)
       setPristine(null)
-      setSaved("Saved. OpenCode restarts to pick up the change.")
+      setSaved(tr("Saved. OpenCode restarts to pick up the change."))
       await load()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
+      setError(caught instanceof Error ? caught.message : tr("save failed"))
     } finally {
       setBusy(false)
     }
@@ -298,10 +303,10 @@ export function McpView() {
           method: "POST",
         },
       )
-      setSaved("Saved. OpenCode restarts to pick up the change.")
+      setSaved(tr("Saved. OpenCode restarts to pick up the change."))
       await load()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "change failed")
+      setError(caught instanceof Error ? caught.message : tr("change failed"))
     } finally {
       setBusy(false)
     }
@@ -314,10 +319,10 @@ export function McpView() {
     try {
       await api(`/api/mcp/${encodeURIComponent(name)}`, { method: "DELETE" })
       setConfirmName("")
-      setSaved("Removed. OpenCode restarts to pick up the change.")
+      setSaved(tr("Removed. OpenCode restarts to pick up the change."))
       await load()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "remove failed")
+      setError(caught instanceof Error ? caught.message : tr("remove failed"))
     } finally {
       setBusy(false)
     }
@@ -335,18 +340,18 @@ export function McpView() {
           method: "PUT",
           body: JSON.stringify({ label }),
         })
-        setSaved("Group renamed.")
+        setSaved(tr("Group renamed."))
       } else {
         await api("/api/catalog/dirs", {
           method: "POST",
           body: JSON.stringify({ kind: "mcp", label }),
         })
-        setSaved("Group created. Move servers into it from their card.")
+        setSaved(tr("Group created. Move servers into it from their card."))
       }
       setGroupDraft(null)
       await loadDirs()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
+      setError(caught instanceof Error ? caught.message : tr("save failed"))
     } finally {
       setBusy(false)
     }
@@ -360,10 +365,10 @@ export function McpView() {
         method: "DELETE",
       })
       setGroupConfirm("")
-      setSaved("Group removed. Its servers moved to the ungrouped list.")
+      setSaved(tr("Group removed. Its servers moved to the ungrouped list."))
       await loadDirs()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "remove failed")
+      setError(caught instanceof Error ? caught.message : tr("remove failed"))
     } finally {
       setBusy(false)
     }
@@ -379,7 +384,7 @@ export function McpView() {
       })
       await loadDirs()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "reorder failed")
+      setError(caught instanceof Error ? caught.message : tr("reorder failed"))
     } finally {
       setBusy(false)
     }
@@ -396,7 +401,7 @@ export function McpView() {
       setMoveServer(null)
       await loadDirs()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "move failed")
+      setError(caught instanceof Error ? caught.message : tr("move failed"))
     } finally {
       setBusy(false)
     }
@@ -429,7 +434,7 @@ export function McpView() {
             key,
             group: {
               id: null,
-              label: `From ${server.plugin.name}`,
+              label: tr("From {0}", server.plugin.name),
               count: 0,
               locked: true,
               badge: <PluginBadge plugin={server.plugin} />,
@@ -446,7 +451,7 @@ export function McpView() {
       if (!ungrouped)
         ungrouped = {
           key: "ungrouped",
-          group: { id: null, label: UNGROUPED_LABEL, count: 0 },
+          group: { id: null, label: tr("Ungrouped"), count: 0 },
           servers: [],
         }
       return ungrouped
@@ -463,7 +468,7 @@ export function McpView() {
       ...userBuckets.values(),
       ...(ungrouped ? [ungrouped] : []),
     ]
-  }, [servers, dirs, dirOf])
+  }, [tr, servers, dirs, dirOf])
 
   const groupActions = (dir: CatalogDir, index: number) => (
     <Stack direction="row" spacing={0.25} alignItems="center">
@@ -471,7 +476,7 @@ export function McpView() {
         size="small"
         variant="text"
         disabled={busy || index === 0}
-        aria-label={`Move ${dir.label} up`}
+        aria-label={tr("Move {0} up", dir.label)}
         onClick={() => {
           const ids = dirs.map((d) => d.id)
           ;[ids[index - 1], ids[index]] = [ids[index], ids[index - 1]]
@@ -484,7 +489,7 @@ export function McpView() {
         size="small"
         variant="text"
         disabled={busy || index === dirs.length - 1}
-        aria-label={`Move ${dir.label} down`}
+        aria-label={tr("Move {0} down", dir.label)}
         onClick={() => {
           const ids = dirs.map((d) => d.id)
           ;[ids[index + 1], ids[index]] = [ids[index], ids[index + 1]]
@@ -499,7 +504,7 @@ export function McpView() {
         disabled={busy}
         onClick={() => setGroupDraft({ id: dir.id, label: dir.label })}
       >
-        Rename
+        {tr("Rename")}
       </Button>
       <Button
         size="small"
@@ -514,20 +519,21 @@ export function McpView() {
           setGroupConfirm(dir.id)
         }}
       >
-        {groupConfirm === dir.id ? "Confirm delete" : "Delete"}
+        {groupConfirm === dir.id ? tr("Confirm delete") : tr("Delete")}
       </Button>
     </Stack>
   )
 
   const serverCard = (server: McpServer) => {
-    const meta = STATUS_META[server.status] ?? STATUS_META.unknown
+    const statuses = statusMeta(tr)
+    const meta = statuses[server.status] ?? statuses.unknown
     const guidance = {
-      failed: "Check the target and credentials, then refresh status.",
-      needs_auth: "Sign in with the server provider, then refresh status.",
-      needs_client_registration: "Register an OAuth client with the provider.",
-      unknown: "Connection not verified. Refresh status to check again.",
+      failed: tr("Check the target and credentials, then refresh status."),
+      needs_auth: tr("Sign in with the server provider, then refresh status."),
+      needs_client_registration: tr("Register an OAuth client with the provider."),
+      unknown: tr("Connection not verified. Refresh status to check again."),
       connected: "",
-      disabled: "Enable to make tools available.",
+      disabled: tr("Enable to make tools available."),
     }[server.status]
     const managed = Boolean(server.plugin)
     return (
@@ -541,7 +547,7 @@ export function McpView() {
         title={server.name}
         badge={
           <Stack direction="row" spacing={0.5} alignItems="center">
-            <Tip title={server.error || `Status: ${meta.label.toLowerCase()}`}>
+            <Tip title={server.error || tr("Status: {0}", meta.label.toLowerCase())}>
               <Chip
                 size="small"
                 color={meta.color}
@@ -554,10 +560,10 @@ export function McpView() {
           </Stack>
         }
         description={[
-          server.type === "remote" ? "Remote" : "Local",
-          server.target || "(no target)",
+          server.type === "remote" ? tr("Remote") : "Local",
+          server.target || tr("(no target)"),
           guidance,
-          managed && "Manage in Plugins",
+          managed && tr("Manage in Plugins"),
         ]
           .filter(Boolean)
           .join(" · ")}
@@ -567,10 +573,10 @@ export function McpView() {
             <Tip
               title={
                 managed
-                  ? `Managed by the ${server.plugin?.name} plugin — toggle it on the Plugins tab`
+                  ? tr("Managed by the {0} plugin — toggle it on the Plugins tab", server.plugin?.name)
                   : server.enabled
-                    ? "Disable this server"
-                    : "Enable this server"
+                    ? tr("Disable this server")
+                    : tr("Enable this server")
               }
             >
               <Switch
@@ -588,7 +594,7 @@ export function McpView() {
                 disabled={busy}
                 onClick={() => setMoveServer(server.name)}
               >
-                Move
+                {tr("Move")}
               </Button>
             )}
             <Button
@@ -597,7 +603,7 @@ export function McpView() {
               disabled={busy || managed || !live}
               onClick={() => openEdit(server)}
             >
-              Edit
+              {tr("Edit")}
             </Button>
             <Button
               size="small"
@@ -612,7 +618,7 @@ export function McpView() {
                 setConfirmName(server.name)
               }}
             >
-              {confirmName === server.name ? "Confirm delete" : "Delete"}
+              {confirmName === server.name ? tr("Confirm delete") : tr("Delete")}
             </Button>
           </>
         }
@@ -625,12 +631,12 @@ export function McpView() {
   return (
     <ConfigSection
       icon={<HubIcon />}
-      title="MCP servers"
-      description="Connection status comes from OpenCode. CLI providers connect separately using the servers allowed for each conversation. Changes restart OpenCode."
+      title={tr("MCP servers")}
+      description={tr("Connection status comes from OpenCode. CLI providers connect separately using the servers allowed for each conversation. Changes restart OpenCode.")}
       status={
         !loading && live && servers.length > 0
           ? {
-              label: `${servers.filter((s) => s.status === "connected").length} / ${servers.length} connected in OpenCode`,
+              label: tr("{0} / {1} connected in OpenCode", servers.filter((s) => s.status === "connected").length, servers.length),
             }
           : null
       }
@@ -639,26 +645,25 @@ export function McpView() {
         {error && !draft ? <Alert severity="error">{error}</Alert> : null}
         {saved ? <Alert severity="success">{saved}</Alert> : null}
         <Button {...tourTarget('mcp.refresh')} disabled={busy || loading} onClick={() => void load()}>
-          Refresh status
+          {tr("Refresh status")}
         </Button>
         {!live && !error && (
           <Alert severity="warning">
-            Live status is unavailable. Wait for the desktop to start, then
-            refresh status.
+            {tr("Live status is unavailable. Wait for the desktop to start, then refresh status.")}
           </Alert>
         )}
         {loading && servers.length === 0 ? (
           <>
             <Alert severity="info">
-              Loading MCP servers — this starts your desktop if it was asleep…
+              {tr("Loading MCP servers — this starts your desktop if it was asleep…")}
             </Alert>
             <GhostCards />
           </>
         ) : servers.length === 0 && !live ? null : servers.length === 0 ? (
           <EmptyState
             icon={<HubIcon width={24} height={24} />}
-            title="No MCP servers"
-            subtext="Add one below to give the agent more tools. Plugins can bring their own servers."
+            title={tr("No MCP servers")}
+            subtext={tr("Add one below to give the agent more tools. Plugins can bring their own servers.")}
           />
         ) : (
           <Stack spacing={2}>
@@ -670,6 +675,7 @@ export function McpView() {
               return (
                 <DirectorySection
                   key={section.key}
+                  sectionKey={section.key}
                   group={
                     section.group.id !== null && dirIndex >= 0
                       ? {
@@ -685,10 +691,10 @@ export function McpView() {
                   onToggle={toggleCollapsed}
                   emptyText={
                     section.group.locked
-                      ? "No servers in this group yet."
+                      ? tr("No servers in this group yet.")
                       : section.group.id !== null
-                        ? "No servers here — use Move on a server card."
-                        : "Everything not in a group lands here."
+                        ? tr("No servers here — use Move on a server card.")
+                        : tr("Everything not in a group lands here.")
                   }
                 >
                   {section.servers.map(serverCard)}
@@ -709,31 +715,30 @@ export function McpView() {
           >
             <DialogTitle id={titleId}>
               {draft.previousName
-                ? `Edit ${draft.previousName}`
-                : "New MCP server"}
+                ? tr("Edit {0}", draft.previousName)
+                : tr("New MCP server")}
             </DialogTitle>
             <DialogContent>
               <Stack spacing={2} sx={{ mt: 1 }}>
                 {error ? <Alert severity="error">{error}</Alert> : null}
                 <Typography variant="body2">
                   {draft.type === "local"
-                    ? "Local runs on your desktop. Separate arguments with spaces; shell quoting is not supported."
-                    : "Remote connects to the provider’s HTTP(S) MCP endpoint. Use HTTPS for credentials."}{" "}
-                  Optional settings take a JSON object with string values.
-                  Values are stored in opencode.json.
+                    ? tr("Local runs on your desktop. Separate arguments with spaces; shell quoting is not supported.")
+                    : tr("Remote connects to the provider’s HTTP(S) MCP endpoint. Use HTTPS for credentials.")}{" "}
+                  {tr("Optional settings take a JSON object with string values. Values are stored in opencode.json.")}
                 </Typography>
                 <TextField
                   {...(!draft.previousName && tourTarget('mcp.name'))}
-                  label="Name"
+                  label={tr("Name")}
                   value={draft.name}
-                  placeholder="my-server"
+                  placeholder={tr.base === "fr" ? "mon-serveur" : "my-server"}
                   disabled={Boolean(draft.previousName)}
                   onChange={(event) =>
                     setDraft({ ...draft, name: event.currentTarget.value })
                   }
                 />
                 <Typography variant="caption" color="textSecondary">
-                  Letters, digits, dots, dashes, or underscores — up to 64.
+                  {tr("Letters, digits, dots, dashes, or underscores — up to 64.")}
                 </Typography>
                 {draft.previousName ? null : (
                   <Select
@@ -745,16 +750,16 @@ export function McpView() {
                       setDraft({ ...draft, type: value as Draft["type"] })
                     }
                   >
-                    <option value="local">Local — run a command</option>
-                    <option value="remote">Remote — connect to a URL</option>
+                    <option value="local">{tr("Local — run a command")}</option>
+                    <option value="remote">{tr("Remote — connect to a URL")}</option>
                   </Select>
                 )}
                 {draft.type === "local" ? (
                   <TextField
                     {...connectionTarget}
-                    label="Command"
+                    label={tr("Command")}
                     value={draft.command}
-                    placeholder="npx -y @modelcontextprotocol/server-filesystem /home/agent/workspace"
+                    placeholder={tr("npx -y @modelcontextprotocol/server-filesystem /home/agent/workspace")}
                     onChange={(event) =>
                       setDraft({ ...draft, command: event.currentTarget.value })
                     }
@@ -772,7 +777,7 @@ export function McpView() {
                 )}
                 {draft.type === "local" ? (
                   <TextField
-                    label="Environment (JSON, optional)"
+                    label={tr("Environment (JSON, optional)")}
                     value={draft.environment}
                     multiline
                     rows={3}
@@ -786,24 +791,24 @@ export function McpView() {
                   />
                 ) : (
                   <TextField
-                    label="Headers (JSON, optional)"
+                    label={tr("Headers (JSON, optional)")}
                     value={draft.headers}
                     multiline
                     rows={3}
-                    placeholder={'{"Authorization": "Bearer …"}'}
+                    placeholder={tr("{\"Authorization\": \"Bearer …\"}")}
                     onChange={(event) =>
                       setDraft({ ...draft, headers: event.currentTarget.value })
                     }
                   />
                 )}
                 <Typography variant="caption" color="textSecondary">
-                  Saving restarts OpenCode. Running threads finish first.
+                  {tr("Saving restarts OpenCode. Running threads finish first.")}
                 </Typography>
               </Stack>
             </DialogContent>
             <DialogActions>
               <Button variant="text" disabled={busy} onClick={requestClose}>
-                Cancel
+                {tr("Cancel")}
               </Button>
               <Button
                 {...(!draft.previousName && tourTarget('mcp.save'))}
@@ -817,7 +822,7 @@ export function McpView() {
                 }
                 onClick={() => void save()}
               >
-                Save server
+                {tr("Save server")}
               </Button>
             </DialogActions>
           </AccessibleDialog>
@@ -829,16 +834,16 @@ export function McpView() {
             onClose={closeGroup}
           >
             <DialogTitle id={groupTitleId}>
-              {groupDraft.id ? "Rename group" : "New group"}
+              {groupDraft.id ? tr("Rename group") : tr("New group")}
             </DialogTitle>
             <DialogContent>
               <Stack spacing={2} sx={{ mt: 1 }}>
                 {error ? <Alert severity="error">{error}</Alert> : null}
                 <TextField
                   {...(!groupDraft.id && tourTarget('mcp.group.name'))}
-                  label="Label"
+                  label={tr("Label")}
                   value={groupDraft.label}
-                  placeholder="Data sources, Browsers…"
+                  placeholder={tr("Data sources, Browsers…")}
                   autoFocus
                   onChange={(event) =>
                     setGroupDraft({
@@ -854,14 +859,13 @@ export function McpView() {
                   }}
                 />
                 <Typography variant="caption" color="textSecondary">
-                  Organization only — groups live in the dashboard and never
-                  touch opencode.json.
+                  {tr("Organization only — groups live in the dashboard and never touch opencode.json.")}
                 </Typography>
               </Stack>
             </DialogContent>
             <DialogActions>
               <Button variant="text" disabled={busy} onClick={closeGroup}>
-                Cancel
+                {tr("Cancel")}
               </Button>
               <Button
                 {...(!groupDraft.id && tourTarget('mcp.group.save'))}
@@ -869,7 +873,7 @@ export function McpView() {
                 disabled={busy || !groupDraft.label.trim()}
                 onClick={() => void saveGroup()}
               >
-                {groupDraft.id ? "Save" : "Create group"}
+                {groupDraft.id ? tr("Save") : tr("Create group")}
               </Button>
             </DialogActions>
           </AccessibleDialog>
@@ -880,12 +884,12 @@ export function McpView() {
             aria-labelledby={moveTitleId}
             onClose={() => setMoveServer(null)}
           >
-            <DialogTitle id={moveTitleId}>Move « {moveServer} »</DialogTitle>
+            <DialogTitle id={moveTitleId}>{tr("Move « ")}{moveServer} »</DialogTitle>
             <DialogContent>
               <Stack spacing={2} sx={{ mt: 1 }}>
                 <Select
                   name="move-server-dir"
-                  label="Group"
+                  label={tr("Group")}
                   value={dirOf.get(moveServer) ?? ""}
                   onSelect={(value: string) => {
                     void assign(moveServer, value || null)
@@ -893,7 +897,7 @@ export function McpView() {
                 >
                   {[
                     <option key="none" value="">
-                      {UNGROUPED_LABEL}
+                      {tr("Ungrouped")}
                     </option>,
                     ...dirs.map((dir) => (
                       <option key={dir.id} value={dir.id}>
@@ -903,13 +907,13 @@ export function McpView() {
                   ]}
                 </Select>
                 <Typography variant="caption" color="textSecondary">
-                  Picking a group moves the server immediately.
+                  {tr("Picking a group moves the server immediately.")}
                 </Typography>
               </Stack>
             </DialogContent>
             <DialogActions>
               <Button variant="text" onClick={() => setMoveServer(null)}>
-                Close
+                {tr("Close")}
               </Button>
             </DialogActions>
           </AccessibleDialog>
@@ -921,7 +925,7 @@ export function McpView() {
             data-ob-tour="mcp.new"
             onClick={openNew}
           >
-            Add MCP server
+            {tr("Add MCP server")}
           </Button>
           <Button
             {...tourTarget('mcp.group')}
@@ -929,7 +933,7 @@ export function McpView() {
             disabled={busy || loading}
             onClick={() => setGroupDraft({ id: null, label: "" })}
           >
-            New group
+            {tr("New group")}
           </Button>
         </Stack>
       </Stack>

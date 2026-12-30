@@ -1,3 +1,5 @@
+import { sourceText } from "./translate"
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -186,48 +188,37 @@ export type ScopeEntry = {
 
 export type ScopeGroup = { id: string | null; label: string }
 
-const BUILTIN_LABEL = "Built-in"
-
-function scopePickerGroups(
-  entries: ScopeEntry[],
-  dirs: ScopeGroup[],
-): ScopeGroup[] {
-  const plugins = new Set<string>()
-  let builtin = false
+// Group by IDs, never by a translated caption. A user directory named
+// “Ungrouped” or “Built-in” must stay separate from the default sections.
+function scopePickerGroups(entries: ScopeEntry[], dirs: ScopeGroup[], tr = sourceText) {
+  const group = (id: string, label: string) => ({ id, label, members: [] as ScopeEntry[] })
+  const folders = new Map(dirs.filter(dir => dir.id).map(dir => [dir.id, group("dir:" + dir.id, dir.label)]))
+  const plugins = new Map<string, ReturnType<typeof group>>()
+  const builtin = group("builtin", tr("Built-in"))
+  const ungrouped = group("ungrouped", tr("Ungrouped"))
   for (const entry of entries) {
-    if (entry.dirId) continue
-    if (entry.pluginName) {
-      plugins.add(
-        entry.groupLabel
-          ? `From ${entry.pluginName} · ${entry.groupLabel}`
-          : `From ${entry.pluginName}`,
-      )
-      continue
-    }
-    if (entry.seed) builtin = true
+    const folder = entry.dirId && folders.get(entry.dirId)
+    if (folder) folder.members.push(entry)
+    else if (entry.pluginName) {
+      const key = JSON.stringify([entry.pluginName, entry.groupLabel ?? ""])
+      let section = plugins.get(key)
+      if (!section) {
+        const label = entry.groupLabel
+          ? tr("From {0} · {1}", entry.pluginName, entry.groupLabel)
+          : tr("From {0}", entry.pluginName)
+        section = group("plugin:" + key, label)
+        plugins.set(key, section)
+      }
+      section.members.push(entry)
+    } else if (entry.seed) builtin.members.push(entry)
+    else ungrouped.members.push(entry)
   }
   return [
-    ...[...plugins].sort().map((label) => ({ id: null, label })),
-    ...dirs,
-    ...(builtin ? [{ id: null, label: BUILTIN_LABEL }] : []),
-    { id: null, label: "Ungrouped" },
+    ...[...plugins.values()].sort((a, b) => a.label.localeCompare(b.label, tr.locale)),
+    ...folders.values(),
+    builtin,
+    ungrouped,
   ]
-}
-
-// Which picker group an entry renders under: a user directory wins (the
-// user moved it there), then the plugin section, then Built-in for unfiled
-// seed skills, then Ungrouped.
-function entryGroupLabel(entry: ScopeEntry, dirs: ScopeGroup[]): string {
-  if (entry.dirId) {
-    const dir = dirs.find((group) => group.id === entry.dirId)
-    if (dir) return dir.label
-  }
-  if (entry.pluginName)
-    return entry.groupLabel
-      ? `From ${entry.pluginName} · ${entry.groupLabel}`
-      : `From ${entry.pluginName}`
-  if (entry.seed) return BUILTIN_LABEL
-  return "Ungrouped"
 }
 
 export async function readScopeCatalog(signal: AbortSignal) {
@@ -298,6 +289,7 @@ export function ScopePicker(props: {
   onToggleGroup: (names: string[], select: boolean) => void
   onClearAll: () => void
 }) {
+  const { tr } = useDashboardText()
   const query = props.filter.trim().toLowerCase()
   const pool = new Map<string, ScopeEntry>()
   for (const entry of props.entries) pool.set(entry.name, entry)
@@ -330,15 +322,13 @@ export function ScopePicker(props: {
         ? "warning"
         : undefined
   const atCap = cap >= props.max
-  const groups = scopePickerGroups([...pool.values()], props.dirs)
+  const groups = scopePickerGroups([...pool.values()], props.dirs, tr)
   const grouped = groups
-    .map((group) => {
-      const members = [...pool.values()].filter(
-        (entry) => entryGroupLabel(entry, props.dirs) === group.label,
-      )
-      const visible = members.filter(matches)
-      return { group, members, visible }
-    })
+    .map((group) => ({
+      group,
+      members: group.members,
+      visible: group.members.filter(matches),
+    }))
     .filter((item) => item.visible.length > 0)
   const [groupError, setGroupError] = useState<string>("")
   const blockToggle = props.noneChip ? (
@@ -358,8 +348,8 @@ export function ScopePicker(props: {
         <Typography variant="subtitle2">{props.sectionTitle}</Typography>
         <Typography variant="caption" color="textSecondary">
           {props.noneActive
-            ? "Blocked. Select the chip again to restore access."
-            : `${props.lockedTitle} already allows ${props.allChip.toLowerCase()}.`}
+            ? tr("Blocked. Select the chip again to restore access.")
+            : tr("{0} already allows {1}.", props.lockedTitle, props.allChip.toLowerCase())}
         </Typography>
         {blockToggle}
       </Stack>
@@ -378,7 +368,7 @@ export function ScopePicker(props: {
       if (adding.length === 0) return
       if (cap + adding.filter((entry) => entry.name !== props.runtimeEntry).length > props.max) {
         setGroupError(
-          `This would exceed the limit of ${props.max} — select fewer.`,
+          tr("This would exceed the limit of {0} — select fewer.", props.max),
         )
         return
       }
@@ -432,7 +422,7 @@ export function ScopePicker(props: {
               color="textSecondary"
               sx={{ display: "block", mb: 0.5 }}
             >
-              From {props.lockedTitle}
+              {tr("From ")}{props.lockedTitle}
             </Typography>
             <Stack
               direction="row"
@@ -463,7 +453,7 @@ export function ScopePicker(props: {
             color="textSecondary"
             sx={{ display: "block", mb: 0.5 }}
           >
-            Added by you
+            {tr("Added by you")}
           </Typography>
         </Stack>
       ) : null}
@@ -471,12 +461,12 @@ export function ScopePicker(props: {
         <TextField
           label={props.filterLabel}
           value={props.filter}
-          placeholder="Search by name or description…"
+          placeholder={tr("Search by name or description…")}
           onChange={(event) => props.onFilter(event.currentTarget.value)}
         />
         {props.catalogFailed && !props.catalogLoading ? (
           <Alert severity="info" sx={{ py: 0.75 }}>
-            The live list is unavailable — add entries by name below.
+            {tr("The live list is unavailable — add entries by name below.")}
           </Alert>
         ) : null}
         {groupError ? (
@@ -486,7 +476,7 @@ export function ScopePicker(props: {
         ) : null}
         {atCap ? (
           <Typography variant="caption" color="error">
-            Limit reached: {props.max} maximum.
+            {tr("Limit reached: ")}{props.max} maximum.
           </Typography>
         ) : null}
         <Box
@@ -533,7 +523,7 @@ export function ScopePicker(props: {
               {grouped.length === 0 ? (
                 <Typography variant="caption" color="textSecondary">
                   {query
-                    ? `No results for « ${props.filter.trim()} »`
+                    ? tr("No results for « {0} »", props.filter.trim())
                     : props.noMatch}
                 </Typography>
               ) : (
@@ -548,7 +538,7 @@ export function ScopePicker(props: {
                     selectable.length > 0 && selectedCount === selectable.length
                   const partial = selectedCount > 0 && !allSelected
                   return (
-                    <Box key={group.label}>
+                    <Box key={group.id}>
                       <Stack
                         direction="row"
                         spacing={0.75}
@@ -565,8 +555,8 @@ export function ScopePicker(props: {
                         <Tip
                           title={
                             allSelected
-                              ? "Unselect the whole group"
-                              : "Allow the whole group"
+                              ? tr("Unselect the whole group")
+                              : tr("Allow the whole group")
                           }
                         >
                           <Chip
@@ -635,7 +625,7 @@ export function ScopePicker(props: {
               disabled={atCap}
               onClick={props.onManualAdd}
             >
-              Add
+              {tr("Add")}
             </Button>
           </Stack>
         ) : null}
@@ -664,6 +654,7 @@ function ScopeChip({
   onToggle: (name: string) => void
   title?: string
 }) {
+  const { tr } = useDashboardText()
   const chip = (
     <Chip
       size="small"
@@ -682,21 +673,23 @@ function ScopeChip({
   )
   if (!locked) return title ? <Tip title={title}>{chip}</Tip> : chip
   return (
-    <Tip key={name} title={`From ${lockedTitle} — always allowed`}>
+    <Tip key={name} title={tr("From {0} — always allowed", lockedTitle)}>
       {chip}
     </Tip>
   )
 }
 
-function scopedDescription(kind: string, names: string[]): string {
+function scopedDescription(kind: string, names: string[], tr = sourceText): string {
   const head = names.slice(0, 2).join(", ")
   const rest = names.length - 2
   return rest > 0
-    ? `Only loads ${kind}: ${head}, +${rest} more`
-    : `Only loads ${kind}: ${head}`
+    ? tr("Only loads {0}: {1}, +{2} more", kind, head, rest)
+    : tr("Only loads {0}: {1}", kind, head)
 }
 
 export function Personalities() {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [personas, setPersonas] = useState<PersonaInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
@@ -724,12 +717,12 @@ export function Personalities() {
       setError(
         caught instanceof Error
           ? caught.message
-          : "failed to load personalities",
+          : liveText.current.tr("failed to load personalities"),
       )
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [liveText])
 
   useEffect(() => {
     void load()
@@ -946,7 +939,7 @@ export function Personalities() {
     if (draft.id === ASSISTANT_ID) return
     if (!SKILL_NAME.test(name)) {
       setError(
-        "Skill names use lowercase letters, digits, hyphens, or underscores.",
+        tr("Skill names use lowercase letters, digits, hyphens, or underscores."),
       )
       return
     }
@@ -977,7 +970,7 @@ export function Personalities() {
     if (!draft || !name) return
     if (!MCP_NAME.test(name)) {
       setError(
-        "MCP server names use letters, digits, dots, hyphens, or underscores.",
+        tr("MCP server names use letters, digits, dots, hyphens, or underscores."),
       )
       return
     }
@@ -1034,7 +1027,7 @@ export function Personalities() {
       setError(
         caught instanceof Error
           ? caught.message
-          : "Could not duplicate personality",
+          : tr("Could not duplicate personality"),
       )
     } finally {
       setBusy(false)
@@ -1052,7 +1045,7 @@ export function Personalities() {
   async function save() {
     if (!draft) return
     if (manualName.trim() || manualMcp.trim()) {
-      setError("Add or clear the typed skill or server name before saving.")
+      setError(tr("Add or clear the typed skill or server name before saving."))
       return
     }
     setError("")
@@ -1098,20 +1091,20 @@ export function Personalities() {
       }
       const scopeNote = draft.builtin
         ? draft.skillsNone || draft.mcpNone
-          ? "Blocked entries stay off; unblock to bring them back."
+          ? tr("Blocked entries stay off; unblock to bring them back.")
           : draft.id === ASSISTANT_ID
-            ? "All skills and built-in MCP servers stay on; your MCP additions load too."
-            : "Built-in skills and MCP servers stay on; your additions load too."
+            ? tr("All skills and built-in MCP servers stay on; your MCP additions load too.")
+            : tr("Built-in skills and MCP servers stay on; your additions load too.")
         : [
             restricted
               ? restricted.length > 0
-                ? "Only the allowed skills load in new threads."
-                : "Every skill is blocked in new threads."
+                ? tr("Only the allowed skills load in new threads.")
+                : tr("Every skill is blocked in new threads.")
               : "",
             mcpRestricted
               ? mcpRestricted.length > 0
-                ? "Only the allowed MCP servers load in new threads."
-                : "Every MCP server is blocked in new threads."
+                ? tr("Only the allowed MCP servers load in new threads.")
+                : tr("Every MCP server is blocked in new threads.")
               : "",
           ]
             .filter(Boolean)
@@ -1119,11 +1112,11 @@ export function Personalities() {
       setDraft(null)
       setPristine(null)
       setSaved(
-        `Saved. Start a new thread and pick it.${scopeNote ? ` ${scopeNote}` : ""}`,
+        tr("Saved. Start a new thread and pick it.{0}", scopeNote ? ` ${scopeNote}` : ""),
       )
       await load()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
+      setError(caught instanceof Error ? caught.message : tr("save failed"))
     } finally {
       setBusy(false)
     }
@@ -1140,10 +1133,10 @@ export function Personalities() {
         setPristine(null)
       }
       setConfirmId("")
-      setSaved("Removed. Threads that used it fall back to Assistant.")
+      setSaved(tr("Removed. Threads that used it fall back to Assistant."))
       await load()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "remove failed")
+      setError(caught instanceof Error ? caught.message : tr("remove failed"))
     } finally {
       setBusy(false)
     }
@@ -1154,17 +1147,17 @@ export function Personalities() {
   ).length
 
   const lockedTitle =
-    draft?.pluginName ?? (draft?.builtin ? "the desktop" : "the plugin")
+    draft?.pluginName ?? (draft?.builtin ? tr("the desktop") : tr("the plugin"))
 
   return (
     <ConfigSection
       icon={<PersonIcon />}
-      title="Personalities"
-      description="Pick a personality when starting a thread. Duplicate one to customize its instructions and choose which skills and MCP servers it can use."
+      title={tr("Personalities")}
+      description={tr("Pick a personality when starting a thread. Duplicate one to customize its instructions and choose which skills and MCP servers it can use.")}
       status={
         personas.length > 0
           ? {
-              label: `${personas.length} total · ${customCount} custom`,
+              label: tr("{0} total · {1} custom", personas.length, customCount),
             }
           : null
       }
@@ -1175,33 +1168,31 @@ export function Personalities() {
         ) : null}
         {copy && (
           <AccessibleDialog open aria-labelledby={titleId} onClose={closeCopy}>
-            <DialogTitle id={titleId}>Duplicate {copy.source.name}</DialogTitle>
+            <DialogTitle id={titleId}>{tr("Duplicate ")}{copy.source.name}</DialogTitle>
             <DialogContent>
               <Stack spacing={2}>
                 {error && <Alert severity="error">{error}</Alert>}
                 <Typography variant="body2">
-                  Create an independent custom personality with the current
-                  scope. You can edit it after creation.
+                  {tr("Create an independent custom personality with the current scope. You can edit it after creation.")}
                 </Typography>
                 <TextField
                   autoFocus
                   disabled={busy}
-                  label="New ID"
-                  placeholder="my-assistant"
+                  label={tr("New ID")}
+                  placeholder={tr.base === "fr" ? "mon-assistant" : "my-assistant"}
                   value={copy.slug}
                   onChange={(event) =>
                     setCopy({ ...copy, slug: event.currentTarget.value })
                   }
                 />
                 <Typography variant="caption">
-                  Start with a lowercase letter or digit. Hyphens and
-                  underscores allowed. Maximum 48 characters.
+                  {tr("Start with a lowercase letter or digit. Hyphens and underscores allowed. Maximum 48 characters.")}
                 </Typography>
               </Stack>
             </DialogContent>
             <DialogActions>
               <Button disabled={busy} onClick={closeCopy}>
-                Cancel
+                {tr("Cancel")}
               </Button>
               <Button
                 variant="contained"
@@ -1210,7 +1201,7 @@ export function Personalities() {
                 }
                 onClick={() => void duplicate()}
               >
-                Create copy
+                {tr("Create copy")}
               </Button>
             </DialogActions>
           </AccessibleDialog>
@@ -1221,8 +1212,8 @@ export function Personalities() {
         ) : personas.length === 0 ? (
           <EmptyState
             icon={<FaceIcon width={24} height={24} />}
-            title="No personalities yet"
-            subtext="Add one below, or ask the bot to create one. Plugins can install their own."
+            title={tr("No personalities yet")}
+            subtext={tr("Add one below, or ask the bot to create one. Plugins can install their own.")}
           />
         ) : (
           personas.map((persona) => {
@@ -1239,7 +1230,7 @@ export function Personalities() {
                 key={persona.id}
                 avatar={
                   persona.builtin ? (
-                    <Tip title="Built-in — scope extends with added skills, cannot be deleted">
+                    <Tip title={tr("Built-in — scope extends with added skills, cannot be deleted")}>
                       <ItemAvatar tone="muted">
                         <LockIcon width={20} height={20} />
                       </ItemAvatar>
@@ -1253,12 +1244,12 @@ export function Personalities() {
                 title={persona.name}
                 badge={
                   <>
-                    {persona.teamPack && <small>Équipe · {persona.teamPack}</small>}
+                    {persona.teamPack && <small>{tr("Équipe · ")}{persona.teamPack}</small>}
                     {persona.plugin ? (
                       <PluginBadge plugin={persona.plugin} />
                     ) : null}
                     {persona.builtin ? (
-                      <Tip title="Built-in — scope extends with added skills, cannot be deleted">
+                      <Tip title={tr("Built-in — scope extends with added skills, cannot be deleted")}>
                         <LockIcon
                           width={16}
                           height={16}
@@ -1275,8 +1266,8 @@ export function Personalities() {
                           <Tip
                             title={
                               persona.skillsNone
-                                ? "Every skill is blocked for this personality"
-                                : "Every skill loads — seed, plugin, and custom"
+                                ? tr("Every skill is blocked for this personality")
+                                : tr("Every skill loads — seed, plugin, and custom")
                             }
                           >
                             <Chip
@@ -1285,30 +1276,30 @@ export function Personalities() {
                               sx={{ borderRadius: "8px", flexShrink: 0 }}
                             >
                               {persona.skillsNone
-                                ? "Skills blocked"
-                                : "All skills"}
+                                ? tr("Skills blocked")
+                                : tr("All skills")}
                             </Chip>
                           </Tip>
                         ) : (
-                          <Tip title="Only the desktop's built-in skills load by default">
+                          <Tip title={tr("Only the desktop's built-in skills load by default")}>
                             <Chip
                               size="small"
                               variant="outlined"
                               sx={{ borderRadius: "8px", flexShrink: 0 }}
                             >
-                              Built-in skills
-                              {builtinExtras ? ` +${builtinExtras}` : " only"}
+                              {tr("Built-in skills")}
+                              {builtinExtras ? ` +${builtinExtras}` : tr(" only")}
                             </Chip>
                           </Tip>
                         )}
                         {!mcpRestricted && (
-                          <Tip title="Servers not owned by a plugin, plus your additions">
+                          <Tip title={tr("Servers not owned by a plugin, plus your additions")}>
                             <Chip
                               size="small"
                               variant="outlined"
                               sx={{ borderRadius: "8px", flexShrink: 0 }}
                             >
-                              Non-plugin MCP
+                              {tr("Non-plugin MCP")}
                               {builtinMcpExtras ? ` +${builtinMcpExtras}` : ""}
                             </Chip>
                           </Tip>
@@ -1318,12 +1309,12 @@ export function Personalities() {
                       <>
                         {!restricted && (
                           <Chip size="small" variant="outlined">
-                            All skills
+                            {tr("All skills")}
                           </Chip>
                         )}
                         {!mcpRestricted && (
                           <Chip size="small" variant="outlined">
-                            All MCP
+                            {tr("All MCP")}
                           </Chip>
                         )}
                       </>
@@ -1332,8 +1323,8 @@ export function Personalities() {
                       <Tip
                         title={
                           restricted.length > 0
-                            ? `Allowed skills: ${restricted.join(", ")}`
-                            : "Every skill is blocked for this personality"
+                            ? tr("Allowed skills: {0}", restricted.join(", "))
+                            : tr("Every skill is blocked for this personality")
                         }
                       >
                         <Chip
@@ -1342,8 +1333,8 @@ export function Personalities() {
                           sx={{ borderRadius: "8px", flexShrink: 0 }}
                         >
                           {restricted.length === 0
-                            ? "Skills blocked"
-                            : `${restricted.length} skills only`}
+                            ? tr("Skills blocked")
+                            : tr("{0} skills only", restricted.length)}
                         </Chip>
                       </Tip>
                     ) : null}
@@ -1351,8 +1342,8 @@ export function Personalities() {
                       <Tip
                         title={
                           mcpRestricted.length > 0
-                            ? `Allowed MCP servers: ${mcpRestricted.join(", ")}`
-                            : "Every MCP server is blocked for this personality"
+                            ? tr("Allowed MCP servers: {0}", mcpRestricted.join(", "))
+                            : tr("Every MCP server is blocked for this personality")
                         }
                       >
                         <Chip
@@ -1361,12 +1352,10 @@ export function Personalities() {
                           sx={{ borderRadius: "8px", flexShrink: 0 }}
                         >
                           {mcpRestricted.length === 0
-                            ? "MCP blocked"
-                            : `${mcpRestricted.length} ${
-                                mcpRestricted.length === 1
-                                  ? "server"
-                                  : "servers"
-                              } only`}
+                            ? tr("MCP blocked")
+                            : tr("{0} {1} only", mcpRestricted.length, mcpRestricted.length === 1
+                                  ? (tr.base === "fr" ? "serveur" : "server")
+                                  : (tr.base === "fr" ? "serveurs" : "servers"))}
                         </Chip>
                       </Tip>
                     ) : null}
@@ -1375,15 +1364,15 @@ export function Personalities() {
                 description={
                   persona.builtin
                     ? persona.instruction ||
-                      "Default voice. No extra instructions."
+                      tr("Default voice. No extra instructions.")
                     : persona.instruction ||
                       (restricted
-                        ? scopedDescription("skills", restricted)
+                        ? scopedDescription(tr.base === "fr" ? "compétences" : "skills", restricted, tr)
                         : mcpRestricted
                           ? mcpRestricted.length > 0
-                            ? scopedDescription("MCP servers", mcpRestricted)
-                            : "MCP is blocked for this personality"
-                          : "Default voice. No extra instructions.")
+                            ? scopedDescription(tr("MCP servers"), mcpRestricted, tr)
+                            : tr("MCP is blocked for this personality")
+                          : tr("Default voice. No extra instructions."))
                 }
                 pluginOwned={Boolean(persona.plugin)}
                 actions={
@@ -1398,7 +1387,7 @@ export function Personalities() {
                         setCopy({ source: persona, slug: "" })
                       }}
                     >
-                      Duplicate
+                      {tr("Duplicate")}
                     </Button>
                     {persona.builtin ? (
                       <Button
@@ -1407,7 +1396,7 @@ export function Personalities() {
                         disabled={busy}
                         onClick={() => openEdit(persona)}
                       >
-                        Edit scope
+                        {tr("Edit scope")}
                       </Button>
                     ) : (
                       <>
@@ -1417,7 +1406,7 @@ export function Personalities() {
                           disabled={busy}
                           onClick={() => openEdit(persona)}
                         >
-                          {persona.plugin ? "Edit scope & details" : "Edit"}
+                          {persona.plugin ? tr("Edit scope & details") : tr("Edit")}
                         </Button>
                         <Button
                           size="small"
@@ -1433,8 +1422,8 @@ export function Personalities() {
                           }}
                         >
                           {confirmId === persona.id
-                            ? "Confirm delete"
-                            : "Delete"}
+                            ? tr("Confirm delete")
+                            : tr("Delete")}
                         </Button>
                       </>
                     )}
@@ -1457,10 +1446,10 @@ export function Personalities() {
           >
             <DialogTitle id={titleId}>
               {draft.builtin
-                ? `Scope for ${draft.name}`
+                ? tr("Scope for {0}", draft.name)
                 : draft.id
-                  ? "Edit personality"
-                  : "New personality"}
+                  ? tr("Edit personality")
+                  : tr("New personality")}
             </DialogTitle>
             <DialogContent>
               <Stack spacing={2} sx={{ mt: 1 }}>
@@ -1468,27 +1457,27 @@ export function Personalities() {
                 {draft.builtin ? (
                   <Typography variant="caption" color="textSecondary">
                     {draft.id === ASSISTANT_ID
-                      ? "Assistant defaults to all skills and non-plugin MCP servers. Add plugin servers or block either category."
-                      : "Defaults to built-in skills and non-plugin MCP servers. Add extras or block either category."}
+                      ? tr("Assistant defaults to all skills and non-plugin MCP servers. Add plugin servers or block either category.")
+                      : tr("Defaults to built-in skills and non-plugin MCP servers. Add extras or block either category.")}
                   </Typography>
                 ) : (
                   <>
                     <TextField
                       {...(!draft.id && tourTarget('persona.name'))}
-                      label="Name"
+                      label={tr("Name")}
                       value={draft.name}
-                      placeholder="Brand designer"
+                      placeholder={tr("Brand designer")}
                       onChange={(event) =>
                         setDraft({ ...draft, name: event.currentTarget.value })
                       }
                     />
                     <TextField
                       {...(!draft.id && tourTarget('persona.instructions'))}
-                      label="How to behave"
+                      label={tr("How to behave")}
                       value={draft.instruction}
                       multiline
                       rows={6}
-                      placeholder="Speak as a brand designer. Prefer concrete visual choices. Keep replies short."
+                      placeholder={tr("Speak as a brand designer. Prefer concrete visual choices. Keep replies short.")}
                       onChange={(event) =>
                         setDraft({
                           ...draft,
@@ -1498,34 +1487,34 @@ export function Personalities() {
                     />
                   </>
                 )}
-                <CatalogRecovery {...scope} subject="du catalogue" />
+                <CatalogRecovery {...scope} subject={tr("du catalogue")} />
                 <ScopePicker
-                  sectionTitle="Allowed skills"
+                  sectionTitle={tr("Allowed skills")}
                   unrestrictedPlugin={
                     draft.pluginName !== null && draft.baseLocked === null
                   }
                   caption={
                     draft.builtin
                       ? draft.id === ASSISTANT_ID
-                        ? "Every skill loads — seed, plugin, and custom. There is nothing to add; Block all skills turns skills off."
-                        : "Desktop built-in skills always load. Add plugin or custom skills on top."
+                        ? tr("Every skill loads — seed, plugin, and custom. There is nothing to add; Block all skills turns skills off.")
+                        : tr("Desktop built-in skills always load. Add plugin or custom skills on top.")
                       : draft.pluginName
-                        ? "Select extra skills below. Locked skills come from the plugin."
-                        : "Empty means all skills. A restricted persona loads only the ones listed."
+                        ? tr("Select extra skills below. Locked skills come from the plugin.")
+                        : tr("Empty means all skills. A restricted persona loads only the ones listed.")
                   }
-                  filterLabel="Search skills"
-                  allChip="All skills"
+                  filterLabel={tr("Search skills")}
+                  allChip={tr("All skills")}
                   emptyBase={
                     draft.builtin
                       ? draft.id === ASSISTANT_ID
-                        ? "All skills (loading the list…)"
-                        : "Loading the desktop's built-in skills…"
-                      : "All skills (no restriction declared)"
+                        ? tr("All skills (loading the list…)")
+                        : tr("Loading the desktop's built-in skills…")
+                      : tr("All skills (no restriction declared)")
                   }
-                  noMatch="No skills match the filter."
-                  loading="Loading skills…"
-                  manualLabel="Add skill by name"
-                  manualPlaceholder="research"
+                  noMatch={tr("No skills match the filter.")}
+                  loading={tr("Loading skills…")}
+                  manualLabel={tr("Add skill by name")}
+                  manualPlaceholder={tr("research")}
                   manualError={error}
                   entries={catalog?.skills ?? []}
                   dirs={catalog?.skillDirs ?? []}
@@ -1547,32 +1536,32 @@ export function Personalities() {
                   onToggle={toggleSkill}
                   onToggleGroup={toggleSkillsGroup}
                   onClearAll={clearSkills}
-                  noneChip="Block all skills"
+                  noneChip={tr("Block all skills")}
                   noneActive={draft.skillsNone}
                   onBlockAll={toggleSkillsNone}
                 />
                 <ScopePicker
-                  sectionTitle="Allowed MCP servers"
+                  sectionTitle={tr("Allowed MCP servers")}
                   unrestrictedPlugin={
                     draft.pluginName !== null && draft.mcpBaseLocked === null
                   }
                   caption={
                     draft.builtin
-                      ? "Desktop built-in MCP servers (the ones no plugin owns) always load. Add servers on top."
+                      ? tr("Desktop built-in MCP servers (the ones no plugin owns) always load. Add servers on top.")
                       : draft.pluginName
-                        ? "Select extra MCP servers below. Locked servers come from the plugin."
-                        : "Empty means all servers. A restricted persona loads only the listed servers' tools."
+                        ? tr("Select extra MCP servers below. Locked servers come from the plugin.")
+                        : tr("Empty means all servers. A restricted persona loads only the listed servers' tools.")
                   }
-                  filterLabel="Search servers"
-                  allChip="All servers"
+                  filterLabel={tr("Search servers")}
+                  allChip={tr("All servers")}
                   emptyBase={
                     draft.builtin
-                      ? "Loading the desktop's built-in MCP servers…"
-                      : "No servers included. Only the servers you add will load."
+                      ? tr("Loading the desktop's built-in MCP servers…")
+                      : tr("No servers included. Only the servers you add will load.")
                   }
-                  noMatch="No servers match the filter."
-                  loading="Loading servers…"
-                  manualLabel="Add server by name"
+                  noMatch={tr("No servers match the filter.")}
+                  loading={tr("Loading servers…")}
+                  manualLabel={tr("Add server by name")}
                   manualPlaceholder="stock"
                   manualError=""
                   entries={catalog?.mcp ?? []}
@@ -1596,7 +1585,7 @@ export function Personalities() {
                   onToggle={toggleMcp}
                   onToggleGroup={toggleMcpGroup}
                   onClearAll={clearMcp}
-                  noneChip="Block all servers"
+                  noneChip={tr("Block all servers")}
                   noneActive={draft.mcpNone}
                   onBlockAll={toggleMcpNone}
                 />
@@ -1604,7 +1593,7 @@ export function Personalities() {
             </DialogContent>
             <DialogActions>
               <Button variant="text" disabled={busy} onClick={requestClose}>
-                Cancel
+                {tr("Cancel")}
               </Button>
               <Button
                 {...(!draft.id && tourTarget('persona.save'))}
@@ -1616,7 +1605,7 @@ export function Personalities() {
                 }
                 onClick={() => void save()}
               >
-                {draft.builtin ? "Save scope" : "Save personality"}
+                {draft.builtin ? tr("Save scope") : tr("Save personality")}
               </Button>
             </DialogActions>
           </AccessibleDialog>
@@ -1627,7 +1616,7 @@ export function Personalities() {
           data-ob-tour="persona.new"
           onClick={openNew}
         >
-          Add personality
+          {tr("Add personality")}
         </Button>
       </Stack>
     </ConfigSection>

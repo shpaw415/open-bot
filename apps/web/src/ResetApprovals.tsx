@@ -1,3 +1,5 @@
+import { sourceText } from "./translate"
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
@@ -31,17 +33,17 @@ type ApprovalSummary = {
   } | null
 }
 
-function actionText(request: ApprovalSummary) {
+function actionText(request: ApprovalSummary, tr = sourceText) {
   return request.kind === "restore"
-    ? `restore this desktop from backup ${request.backupId ?? ""}`
-    : "factory-reset this desktop"
+    ? tr("restore this desktop from backup {0}", request.backupId ?? "")
+    : tr("factory-reset this desktop")
 }
 
-function resultText(result: NonNullable<ApprovalSummary["result"]>) {
-  if (result.state === "done") return `Finished: ${result.detail ?? "done"}`
+function resultText(result: NonNullable<ApprovalSummary["result"]>, tr = sourceText) {
+  if (result.state === "done") return `${tr.base === "fr" ? "Terminé" : "Finished"}: ${result.detail ?? (tr.base === "fr" ? "terminé" : "done")}`
   if (result.state === "failed")
-    return `Failed: ${result.error ?? "unknown error"}`
-  return "Running…"
+    return `${tr.base === "fr" ? "Échec" : "Failed"}: ${result.error ?? tr("unknown error")}`
+  return tr("Running…")
 }
 
 function formatRemaining(expiresAt: number, now: number) {
@@ -52,6 +54,7 @@ function formatRemaining(expiresAt: number, now: number) {
 }
 
 export function ResetApprovals() {
+  const { tr } = useDashboardText()
   const { subscribe } = useEventStream(true)
   const mobile = useMobile()
   const [request, setRequest] = useState<ApprovalSummary | null>(null)
@@ -110,7 +113,7 @@ export function ResetApprovals() {
           | undefined
         if (!result?.state) return
         if (result.id) recentResults.current.set(result.id, result)
-        setOutcome(resultText(result))
+        setOutcome(resultText(result, tr))
         setRequest((current) => {
           if (
             !current ||
@@ -171,7 +174,7 @@ export function ResetApprovals() {
         }, 2000)
       }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "approval failed")
+      setError(caught instanceof Error ? caught.message : tr("approval failed"))
     } finally {
       setBusy(false)
     }
@@ -186,7 +189,7 @@ export function ResetApprovals() {
       })
       setRequest(null)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "failed")
+      setError(caught instanceof Error ? caught.message : tr("failed"))
     } finally {
       setBusy(false)
     }
@@ -209,38 +212,35 @@ export function ResetApprovals() {
           }
           aria-labelledby={titleId}
         >
-          <DialogTitle id={titleId}>Confirm desktop {request.kind}</DialogTitle>
+          <DialogTitle id={titleId}>{tr.base === "fr" ? request.kind === "restore" ? "Confirmer la restauration du bureau" : "Confirmer la réinitialisation du bureau" : `Confirm desktop ${request.kind}`}</DialogTitle>
           <DialogContent>
             <Stack spacing={1.5} sx={{ mt: 0.5 }}>
               {error ? <Alert severity="error">{error}</Alert> : null}
               <Typography variant="body2">
-                The desktop's agent requests permission to {actionText(request)}
-                . This replaces or clears this desktop's files, packages,
-                browser logins, private synced plugin databases, and personal
-                memory
+                {tr("The desktop's agent requests permission to ")}{actionText(request, tr)}
+                {tr(". This replaces or clears this desktop's files, packages, browser logins, private synced plugin databases, and personal memory")}
                 {request.kind === "reset"
-                  ? " (media vault files and control-plane thread/cron metadata are also cleared and cannot be recovered from a desktop backup)"
+                  ? tr(" (media vault files and control-plane thread/cron metadata are also cleared and cannot be recovered from a desktop backup)")
                   : ""}
-                . Enter your account password to allow it — without your
-                password nothing happens.
+                {tr(". Enter your account password to allow it — without your password nothing happens.")}
               </Typography>
               {!approved ? (
                 <Typography variant="caption" color="textSecondary">
-                  Expires in {formatRemaining(request.expiresAt, now)}.
+                  {tr("Expires in ")}{formatRemaining(request.expiresAt, now)}.
                 </Typography>
               ) : null}
               {approved ? (
                 <Alert severity="info">
-                  Approved. The desktop is being{" "}
-                  {request.kind === "restore" ? "restored" : "reset"}.
+                  {tr("Approved. The desktop is being")}{" "}
+                  {request.kind === "restore" ? tr.base === "fr" ? "restauré" : "restored" : tr.base === "fr" ? "réinitialisé" : "reset"}.
                   {request.result
-                    ? ` ${resultText(request.result)}`
-                    : " This can take a few minutes."}
+                    ? ` ${resultText(request.result, tr)}`
+                    : tr(" This can take a few minutes.")}
                 </Alert>
               ) : (
                 <>
                   <TextField
-                    label="Account password"
+                    label={tr("Account password")}
                     type="password"
                     autoComplete="current-password"
                     value={password}
@@ -261,7 +261,7 @@ export function ResetApprovals() {
                         }
                       />
                     }
-                    label="Back up current state first (recommended)"
+                    label={tr("Back up current state first (recommended)")}
                   />
                 </>
               )}
@@ -270,7 +270,7 @@ export function ResetApprovals() {
           <DialogActions>
             {approved ? (
               <Button variant="contained" onClick={() => setRequest(null)}>
-                Close
+                {tr("Close")}
               </Button>
             ) : (
               <>
@@ -279,7 +279,7 @@ export function ResetApprovals() {
                   disabled={busy}
                   onClick={() => void deny()}
                 >
-                  Deny
+                  {tr("Deny")}
                 </Button>
                 <Button
                   variant="contained"
@@ -290,7 +290,7 @@ export function ResetApprovals() {
                     void approve()
                   }}
                 >
-                  Approve
+                  {tr("Approve")}
                 </Button>
               </>
             )}

@@ -1,3 +1,6 @@
+import { formatAgo } from "../time"
+import { sourceText } from "../translate"
+import { useDashboardText } from "../dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
 import FormControlLabel from "@shpaw415/mui-lite/FormControlLabel"
@@ -26,51 +29,43 @@ import { formatTokenCount } from "../team"
 import { tokensFor, type UsageDay } from "../usage-charts"
 import type { AdminUser, DayWindow, Invite } from "./types"
 
-function formatAgo(ts: number | null) {
-  if (!ts) return "—"
-  const minutes = Math.round((Date.now() - ts) / 60_000)
-  if (minutes < 1) return "just now"
-  if (minutes < 60) return `${minutes}m ago`
-  const hours = Math.round(minutes / 60)
-  if (hours < 48) return `${hours}h ago`
-  return `${Math.round(hours / 24)}d ago`
+function actionDescriptions(tr: typeof sourceText) {
+  return {
+    enable: [
+      tr("Enable account"),
+      tr("Allows this account to sign in again with its existing role."),
+    ],
+    disable: [
+      tr("Disable account"),
+      tr("Signs this user out, stops their desktop and blocks sign-in until you enable the account again."),
+    ],
+    promote: [
+      tr("Make admin"),
+      tr("Grants permission to manage all accounts, team settings and data, including deleting other accounts."),
+    ],
+    demote: [
+      tr("Remove admin access"),
+      tr("Changes this account to a regular user. They will lose access to administration and become subject to user quotas."),
+    ],
+    "reset-password": [
+      tr("Force password reset"),
+      tr("Signs this user out. Their current password still opens the password change screen. They must choose a new password to continue."),
+    ],
+    reset: [
+      tr("Reset desktop"),
+      tr("Deletes the desktop, workspace files, chat history, installed packages, browser logins, memory and plugin databases. The account and its keys are kept. The next start creates a fresh desktop."),
+    ],
+    delete: [
+      tr("Delete account"),
+      tr("Permanently deletes this account, its desktop and volumes, sandboxes, media, vault, plugin databases, sessions and usage history. This cannot be undone."),
+    ],
+    revoke: [
+      tr("Revoke invite"),
+      tr("This code will no longer work for registration. You’ll need to create a new invite to replace it."),
+    ],
+  } as const
 }
-
-const impact = {
-  enable: [
-    "Enable account",
-    "Allows this account to sign in again with its existing role.",
-  ],
-  disable: [
-    "Disable account",
-    "Signs this user out, stops their desktop and blocks sign-in until you enable the account again.",
-  ],
-  promote: [
-    "Make admin",
-    "Grants permission to manage all accounts, team settings and data, including deleting other accounts.",
-  ],
-  demote: [
-    "Remove admin access",
-    "Changes this account to a regular user. They will lose access to administration and become subject to user quotas.",
-  ],
-  "reset-password": [
-    "Force password reset",
-    "Signs this user out. Their current password still opens the password change screen. They must choose a new password to continue.",
-  ],
-  reset: [
-    "Reset desktop",
-    "Deletes the desktop, workspace files, chat history, installed packages, browser logins, memory and plugin databases. The account and its keys are kept. The next start creates a fresh desktop.",
-  ],
-  delete: [
-    "Delete account",
-    "Permanently deletes this account, its desktop and volumes, sandboxes, media, vault, plugin databases, sessions and usage history. This cannot be undone.",
-  ],
-  revoke: [
-    "Revoke invite",
-    "This code will no longer work for registration. You’ll need to create a new invite to replace it.",
-  ],
-} as const
-type AccountAction = Exclude<keyof typeof impact, "revoke">
+type AccountAction = Exclude<keyof ReturnType<typeof actionDescriptions>, "revoke">
 type Pending =
   | { user: AdminUser; action: AccountAction | null }
   | { invite: Invite; action: "revoke" }
@@ -123,11 +118,7 @@ function Search({
 }
 
 function statusOf(row: AdminUser) {
-  return row.disabled
-    ? "Disabled"
-    : row.mustChangePassword
-      ? "Password reset required"
-      : "Active"
+  return row.disabled ? "Disabled" : row.mustChangePassword ? "Password reset required" : "Active"
 }
 
 export function PeopleTab({
@@ -163,6 +154,10 @@ export function PeopleTab({
   onCopyInvite: (code: string) => void
   onResetDesktop: (user: AdminUser, backup: boolean) => Promise<void>
 }) {
+  const { tr } = useDashboardText()
+  const impact = actionDescriptions(tr)
+  const statuses = { Active: tr("Active"), Disabled: tr("Disabled"), "Password reset required": tr("Password reset required") }
+  const roleLabel = (role: string) => tr.base === "fr" && role === "user" ? "utilisateur" : role
   const [pane, width] = useElementWidth<HTMLDivElement>()
   const compact = width < 820
   const [query, setQuery] = useState("")
@@ -246,7 +241,7 @@ export function PeopleTab({
       })
     void onAct(`${path}/${action}`, { method: "POST" })
   }
-  const title = pending?.action ? impact[pending.action][0] : "Account actions"
+  const title = pending?.action ? impact[pending.action][0] : tr("Account actions")
   const rows = visible.map((row) => {
     const stats = tokensFor(daily, row.id)
     const selected = row.id === selectedId
@@ -254,7 +249,7 @@ export function PeopleTab({
       <Button
         size="small"
         variant={selected ? "outlined" : "text"}
-        aria-label={`Select ${row.email} for Usage`}
+        aria-label={tr("Select {0} for Usage", row.email)}
         aria-pressed={selected}
         sx={{
           maxWidth: "100%",
@@ -267,7 +262,7 @@ export function PeopleTab({
       >
         <span style={{ overflowWrap: "anywhere" }}>
           {row.email}
-          {row.id === meId ? " (you)" : ""}
+          {row.id === meId ? tr(" (you)") : ""}
         </span>
       </Button>
     )
@@ -275,7 +270,7 @@ export function PeopleTab({
       <Button
         size="small"
         variant="outlined"
-        aria-label={`Actions for ${row.email}`}
+        aria-label={tr("Actions for {0}", row.email)}
         aria-haspopup="dialog"
         disabled={locked}
         onClick={() => setPending({ user: row, action: null })}
@@ -294,7 +289,7 @@ export function PeopleTab({
               : "success"
         }
       >
-        {statusOf(row)}
+        {statuses[statusOf(row)]}
       </Chip>
     )
     const tokens = formatTokenCount(stats.total)
@@ -306,26 +301,26 @@ export function PeopleTab({
             {manage}
           </div>
           <div style={toolbar}>
-            {row.role}
+            {roleLabel(row.role)}
             {state}
           </div>
           <Typography variant="body2" color="textSecondary">
-            Desktop: {row.desktop} · Last active: {formatAgo(row.lastActiveAt)}
+            {tr("Desktop: ")}{row.desktop}{tr(" · Last active: ")}{row.lastActiveAt ? formatAgo(row.lastActiveAt, Date.now(), tr.base === "fr") : "—"}
           </Typography>
           <Typography variant="body2">
             {usageReady
-              ? `${tokens} tokens · ${stats.calls} calls`
-              : "Usage unavailable"}
+              ? tr("{0} tokens · {1} calls", tokens, stats.calls)
+              : tr("Usage unavailable")}
           </Typography>
         </Paper>
       )
     return (
       <TableRow key={row.id} selected={selected}>
         <TableCell sx={{ maxWidth: 280 }}>{email}</TableCell>
-        <TableCell>{row.role}</TableCell>
+        <TableCell>{roleLabel(row.role)}</TableCell>
         <TableCell>{state}</TableCell>
         <TableCell>{row.desktop}</TableCell>
-        <TableCell>{formatAgo(row.lastActiveAt)}</TableCell>
+        <TableCell>{row.lastActiveAt ? formatAgo(row.lastActiveAt, Date.now(), tr.base === "fr") : "—"}</TableCell>
         <TableCell align="right">{usageReady ? tokens : "—"}</TableCell>
         <TableCell align="right">{usageReady ? stats.calls : "—"}</TableCell>
         <TableCell>{manage}</TableCell>
@@ -345,7 +340,7 @@ export function PeopleTab({
       >
         <div style={toolbar}>
           <Search
-            label="Search by email, ID or desktop"
+            label={tr("Search by email, ID or desktop")}
             value={query}
             change={(v) => {
               setQuery(v)
@@ -353,7 +348,7 @@ export function PeopleTab({
             }}
           />
           <select
-            aria-label="Filter by role"
+            aria-label={tr("Filter by role")}
             style={selectStyle}
             value={role}
             onChange={(e) => {
@@ -361,12 +356,12 @@ export function PeopleTab({
               setPage(0)
             }}
           >
-            <option value="">All roles</option>
-            <option value="admin">Admin</option>
-            <option value="user">User</option>
+            <option value="">{tr("All roles")}</option>
+            <option value="admin">{tr("Admin")}</option>
+            <option value="user">{tr("User")}</option>
           </select>
           <select
-            aria-label="Filter by status"
+            aria-label={tr("Filter by status")}
             style={selectStyle}
             value={status}
             onChange={(e) => {
@@ -374,9 +369,9 @@ export function PeopleTab({
               setPage(0)
             }}
           >
-            <option value="">All statuses</option>
-            {["Active", "Disabled", "Password reset required"].map((s) => (
-              <option key={s}>{s}</option>
+            <option value="">{tr("All statuses")}</option>
+            {Object.entries(statuses).map(([key, label]) => (
+              <option key={key} value={key}>{label}</option>
             ))}
           </select>
           {query || role || status ? (
@@ -389,7 +384,7 @@ export function PeopleTab({
                 setPage(0)
               }}
             >
-              Clear filters
+              {tr("Clear filters")}
             </Button>
           ) : null}
         </div>
@@ -399,32 +394,32 @@ export function PeopleTab({
           <>
             <Typography variant="body2" color="textSecondary">
               <output>
-                {filtered.length} of {users.length} accounts
+                {filtered.length}{tr(" of ")}{users.length}{tr(" accounts")}
               </output>{" "}
-              · Last {days} days. Select an email to highlight it in Usage.
+              {tr("· Last ")}{days}{tr(" days. Select an email to highlight it in Usage.")}
             </Typography>
             {!rows.length ? (
               <Typography>
                 {users.length
-                  ? "No accounts match these filters."
-                  : "No accounts."}
+                  ? tr("No accounts match these filters.")
+                  : tr("No accounts.")}
               </Typography>
             ) : compact ? (
               rows
             ) : (
               <Paper variant="outlined">
                 <TableContainer sx={{ overflowX: "auto" }}>
-                  <Table size="small" stickyHeader aria-label="Accounts">
+                  <Table size="small" stickyHeader aria-label={tr("Accounts")}>
                     <TableHead>
                       <TableRow>
                         {[
-                          "Email",
-                          "Role",
-                          "Status",
-                          "Desktop",
-                          "Last active",
-                          "Tokens",
-                          "Calls",
+                          tr("Email"),
+                          tr("Role"),
+                          tr("Status"),
+                          tr("Desktop"),
+                          tr("Last active"),
+                          tr("Tokens"),
+                          tr("Calls"),
                           "Actions",
                         ].map((label) => (
                           <TableCell
@@ -449,7 +444,7 @@ export function PeopleTab({
               <div style={toolbar}>
                 <select
                   style={selectStyle}
-                  aria-label="Accounts per page"
+                  aria-label={tr("Accounts per page")}
                   value={size}
                   onChange={(e) => {
                     setSize(Number(e.currentTarget.value))
@@ -458,7 +453,7 @@ export function PeopleTab({
                 >
                   {[10, 25, 50, 100].map((n) => (
                     <option key={n} value={n}>
-                      {n} per page
+                      {n}{tr(" per page")}
                     </option>
                   ))}
                 </select>
@@ -467,7 +462,7 @@ export function PeopleTab({
                   disabled={!page}
                   onClick={() => setPage(page - 1)}
                 >
-                  Previous
+                  {tr("Previous")}
                 </Button>
                 <output>
                   {page + 1} / {pages}
@@ -477,7 +472,7 @@ export function PeopleTab({
                   disabled={page + 1 >= pages}
                   onClick={() => setPage(page + 1)}
                 >
-                  Next
+                  {tr("Next")}
                 </Button>
               </div>
             ) : null}
@@ -488,10 +483,10 @@ export function PeopleTab({
         <Stack spacing={1}>
           <div style={{ ...toolbar, justifyContent: "space-between" }}>
             <Typography variant="subtitle1">
-              Unused invites{" "}
+              {tr("Unused invites")}{" "}
               {!loading && !invitesUnavailable && (
                 <output>
-                  ({matches.length} of {unused.length})
+                  ({matches.length}{tr(" of ")}{unused.length})
                 </output>
               )}
             </Typography>
@@ -505,12 +500,12 @@ export function PeopleTab({
                 void onCreateInvite()
               }}
             >
-              Create invite
+              {tr("Create invite")}
             </Button>
           </div>
           {unused.length || inviteQuery ? (
             <Search
-              label="Search invites by code or email"
+              label={tr("Search invites by code or email")}
               value={inviteQuery}
               change={setInviteQuery}
             />
@@ -520,10 +515,10 @@ export function PeopleTab({
           ) : !matches.length ? (
             <Typography variant="body2">
               {invitesUnavailable
-                ? "Invitation list unavailable."
+                ? tr("Invitation list unavailable.")
                 : unused.length
-                  ? "No matching invites."
-                  : "No unused invites."}
+                  ? tr("No matching invites.")
+                  : tr("No unused invites.")}
             </Typography>
           ) : (
             matches.map((row) => (
@@ -537,26 +532,26 @@ export function PeopleTab({
                 >
                   <code>{row.code}</code>
                   <Typography variant="body2" color="textSecondary">
-                    {row.email || "Any email"} · Created{" "}
-                    {formatAgo(row.createdAt)}
+                    {row.email || tr("Any email")}{tr(" · Created")}{" "}
+                    {row.createdAt ? formatAgo(row.createdAt, Date.now(), tr.base === "fr") : "—"}
                   </Typography>
                 </div>
                 <Button
                   size="small"
                   startIcon={<ContentCopyIcon />}
-                  aria-label={`Copy invite ${row.code}`}
+                  aria-label={tr("Copy invite {0}", row.code)}
                   onClick={() => onCopyInvite(row.code)}
                 >
-                  Copy
+                  {tr("Copy")}
                 </Button>
                 <Button
                   size="small"
                   color="error"
                   disabled={locked}
-                  aria-label={`Revoke invite ${row.code}`}
+                  aria-label={tr("Revoke invite {0}", row.code)}
                   onClick={() => setPending({ invite: row, action: "revoke" })}
                 >
-                  Revoke
+                  {tr("Revoke")}
                 </Button>
               </div>
             ))
@@ -575,22 +570,21 @@ export function PeopleTab({
               <div>
                 <strong>
                   {user.email}
-                  {self ? " (you)" : ""}
+                  {self ? tr(" (you)") : ""}
                 </strong>
                 <Typography variant="body2">
-                  {user.role} · {statusOf(user)} · ID: {user.id}
+                  {roleLabel(user.role)} · {statuses[statusOf(user)]} · ID: {user.id}
                 </Typography>
               </div>
             ) : pending?.action === "revoke" ? (
               <div>
                 <code>{pending.invite.code}</code> ·{" "}
-                {pending.invite.email || "Any email"}
+                {pending.invite.email || tr("Any email")}
               </div>
             ) : null}
             {stale ? (
               <div role="alert">
-                This record changed or is no longer available. Close and review
-                the latest list.
+                {tr("This record changed or is no longer available. Close and review the latest list.")}
               </div>
             ) : pending?.action ? (
               <>
@@ -604,17 +598,15 @@ export function PeopleTab({
                           onChange={(e) => setBackup(e.currentTarget.checked)}
                         />
                       }
-                      label="Back up the desktop first (recommended)"
+                      label={tr("Back up the desktop first (recommended)")}
                     />
                     {backup && (
                       <div>
-                        Saves desktop volumes and private synced plugin
-                        databases; media vault files and control-plane
-                        thread/cron metadata are excluded.
+                        {tr("Saves desktop volumes and private synced plugin databases; media vault files and control-plane thread/cron metadata are excluded.")}
                       </div>
                     )}
                     {!backup && (
-                      <div role="alert">No new backup will be created.</div>
+                      <div role="alert">{tr("No new backup will be created.")}</div>
                     )}
                   </>
                 ) : null}
@@ -623,7 +615,7 @@ export function PeopleTab({
               <>
                 {self && (
                   <Typography variant="body2">
-                    You can’t disable, demote or delete your own account.
+                    {tr("You can’t disable, demote or delete your own account.")}
                   </Typography>
                 )}
                 {actions.map((action) => (
@@ -650,7 +642,7 @@ export function PeopleTab({
         </DialogContent>
         <DialogActions sx={{ flexWrap: "wrap" }}>
           <Button variant="text" onClick={() => setPending(null)}>
-            Cancel
+            {tr("Cancel")}
           </Button>
           {pending?.action && !stale ? (
             <Button

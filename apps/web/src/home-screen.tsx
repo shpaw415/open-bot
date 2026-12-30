@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 // Phone-style home screen for plugin dashboard tabs: a paginated grid of app
 // tiles. Swipe changes page, long-press enters edit mode (jiggle + drag to
 // move), dropping a tile on another entry creates a folder whose name is
@@ -191,6 +192,7 @@ export function HomeScreen({
     organize: (() => void) | undefined,
   ) => ReactNode
 }) {
+  const { tr } = useDashboardText()
   const tabFor = useMemo(
     () => new Map(tabs.map((tab) => [tab.key, tab])),
     [tabs],
@@ -679,7 +681,7 @@ export function HomeScreen({
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
       <div className="ob-organize">
-        Faites glisser une application sur une autre pour créer un dossier.
+        {tr("Faites glisser une application sur une autre pour créer un dossier.")}
         <Button
           variant="contained"
           onClick={() => {
@@ -687,7 +689,7 @@ export function HomeScreen({
             setEdit(false)
           }}
         >
-          Terminé
+          {tr("Terminé")}
         </Button>
       </div>
       <Box
@@ -805,7 +807,7 @@ export function HomeScreen({
                             textShadow: "0 1px 2px rgba(0,0,0,.35)",
                           }}
                         >
-                          {item.name || "Dossier"}
+                          {item.name || tr("Dossier")}
                         </Box>
                       </Box>
                     </Box>
@@ -918,7 +920,7 @@ export function HomeScreen({
               <TextField
                 autoFocus
                 value={folder.name}
-                placeholder="Nom du dossier"
+                placeholder={tr("Nom du dossier")}
                 onChange={(event) => renameFolder(event.currentTarget.value)}
                 sx={{
                   width: 240,
@@ -938,7 +940,7 @@ export function HomeScreen({
                     fontSize: 13,
                   }}
                 >
-                  Terminé
+                  {tr("Terminé")}
                 </Button>
               ) : null}
             </Box>

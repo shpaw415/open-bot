@@ -35,6 +35,7 @@ import { HttpError, httpErrorResponse, RetryableError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
 import { effectiveProto } from "./origin-guard"
 import { sha256 } from "./passwords"
+import { dashboardLanguages } from "./plugin-languages"
 import { editAppearance, installedAppearance } from "./plugin-appearance"
 import { fetchPluginArtifact } from "./plugin-artifact"
 import {
@@ -1880,6 +1881,24 @@ export function handlePlugins(
   if (path === "/api/plugins/conflicts" && req.method === "GET") {
     return json(inspectPluginNames(db, user.id))
   }
+  if (path === "/api/plugins/language") {
+    if (agent || req.headers.has("authorization") || !req.headers.has("cookie") ||
+        user.disabled || user.mustChangePassword)
+      return json({ error: "Dashboard session required" }, 403)
+    if (req.method === "GET") return dashboardLanguages(db, user.id)
+    if (req.method !== "PUT") return json({ error: "Method not allowed" }, 405)
+    const csrf = csrfErrorForCookieMutation(req, url, expectedDashboardOrigin(req, url, db))
+    if (csrf) return json({ error: csrf, code: "csrf_rejected" }, 403)
+    return readBoundedJson(req, 1024).then(body => {
+      const result = dashboardLanguages(db, user.id, body ?? null)
+      if (result.ok) hub.emit(user.id, { type: "dashboard-language.changed" })
+      return result
+    }, err => {
+      if (err instanceof HttpError) throw err
+      return json({ error: "Invalid JSON" }, 400)
+    })
+  }
+
   if (path === "/api/plugins/appearance" && req.method === "POST") {
     if (agent || req.headers.has("authorization") || !req.headers.has("cookie") ||
         user.disabled || user.mustChangePassword)

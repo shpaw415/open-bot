@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import {
   type ReactNode,
   type RefObject,
@@ -66,6 +67,7 @@ export default function ReferenceOverlay({
   sections: RefSectionView[]
   inputRef: RefObject<HTMLInputElement | null>
 }) {
+  const { tr } = useDashboardText()
   const tokens = useMemo(
     () => findReferenceTokens(text, sections),
     [text, sections],
@@ -257,8 +259,8 @@ export default function ReferenceOverlay({
             }}
           >
             {hover.ambiguous?.length
-              ? `Ambiguous mention — matches multiple ${hover.label.toLowerCase()}`
-              : `No ${hover.label.toLowerCase()} match this mention`}
+              ? tr("Ambiguous mention — matches multiple {0}", hover.label.toLowerCase())
+              : tr("No {0} match this mention", hover.label.toLowerCase())}
           </div>
         )
       ) : null}

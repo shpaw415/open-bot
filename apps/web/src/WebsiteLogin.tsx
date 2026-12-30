@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { chromeProfilesUrl } from "./chrome-profiles"
 import type { Question } from "./AgentQuestions"
@@ -49,15 +50,6 @@ export type WebsiteResult = {
 }
 type Result = WebsiteResult
 
-const messages: Record<string, string> = {
-  forbidden: "Ouvrez le tableau de bord dans une fenêtre sécurisée.",
-  interrupted:
-    "Connexion interrompue. Annulez cette demande et recommencez dans le fil.",
-  offline: "Réponse perdue. Vérifiez l’état avant de poursuivre.",
-  otherDevice: "Continuez sur l’appareil où vous avez ouvert Chrome.",
-  stale: "La demande a changé. Vérifiez son état.",
-  limited: "Trop de tentatives. Attendez 15 minutes.",
-}
 async function request(
   id: string,
   body: Record<string, unknown>,
@@ -1064,6 +1056,16 @@ export function WebsiteAccess({ thread, en }: { thread: string; en: boolean }) {
 }
 
 export function WebsiteAccounts() {
+  const { tr } = useDashboardText()
+  const messages: Record<string, string> = {
+    forbidden: tr("Ouvrez le tableau de bord dans une fenêtre sécurisée."),
+    interrupted:
+      tr("Connexion interrompue. Annulez cette demande et recommencez dans le fil."),
+    offline: tr("Réponse perdue. Vérifiez l’état avant de poursuivre."),
+    otherDevice: tr("Continuez sur l’appareil où vous avez ouvert Chrome."),
+    stale: tr("La demande a changé. Vérifiez son état."),
+    limited: tr("Trop de tentatives. Attendez 15 minutes."),
+  }
   const [result, setResult] = useState<Result>()
   const load = useCallback(async (data?: Record<string, unknown>) => {
     if (data) {
@@ -1080,22 +1082,21 @@ export function WebsiteAccounts() {
   }, [load])
   return (
     <section className="ob-web-accounts" data-ob-ui-protected="true">
-      <strong>Comptes de sites web</strong>
+      <strong>{tr("Comptes de sites web")}</strong>
       <p>
-        Chaque connexion par le coffre demande votre accord. Supprimer les
-        identifiants ferme aussi les sessions privées du site.
+        {tr("Chaque connexion par le coffre demande votre accord. Supprimer les identifiants ferme aussi les sessions privées du site.")}
       </p>
       {result && messages[result.state] && (
         <p role="alert">{messages[result.state]}</p>
       )}
       {result?.sessions?.map((s) => (
         <div key={s.id}>
-          {s.origin} · jusqu’à {new Date(s.expires).toLocaleTimeString()}{" "}
+          {s.origin}{tr(" · jusqu’à ")}{new Date(s.expires).toLocaleTimeString(tr.locale)}{" "}
           <button
             type="button"
             onClick={() => void load({ action: "stop", id: s.id })}
           >
-            Fermer la session
+            {tr("Fermer la session")}
           </button>
         </div>
       ))}
@@ -1105,16 +1106,16 @@ export function WebsiteAccounts() {
           <button
             type="button"
             onClick={() => {
-              if (window.confirm(`Supprimer les identifiants de ${s.origin} ?`))
+              if (window.confirm(tr("Supprimer les identifiants de {0} ?", s.origin)))
                 void load({ action: "delete", ...s })
             }}
           >
-            Supprimer
+            {tr("Supprimer")}
           </button>
         </div>
       ))}
       <button type="button" onClick={() => void load()}>
-        Actualiser
+        {tr("Actualiser")}
       </button>
     </section>
   )

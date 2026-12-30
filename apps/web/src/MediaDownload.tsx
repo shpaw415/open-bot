@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import {
   createContext,
   type ReactNode,
@@ -144,14 +145,15 @@ export function downloadName(src: string): string {
  * navigation.
  */
 export function MediaDownloadButton({ src }: { src: string }) {
+  const { tr } = useDashboardText()
   const name = downloadName(src)
   return (
     <a
       className="ob-dl-btn"
       href={src}
       download={name}
-      title={`Download ${name}`}
-      aria-label={`Download ${name}`}
+      title={tr("Download {0}", name)}
+      aria-label={tr("Download {0}", name)}
     >
       <DownloadIcon width={16} height={16} />
     </a>
@@ -200,6 +202,7 @@ function LightboxPortal({
   alt: string
   onClose: () => void
 }) {
+  const { tr } = useDashboardText()
   const closeRef = useRef<HTMLButtonElement | null>(null)
   const video = isVideoSrc(src)
   // The full-screen copy is a fresh load (workspace/media URLs are
@@ -228,7 +231,7 @@ function LightboxPortal({
       className="ob-lightbox"
       role="dialog"
       aria-modal="true"
-      aria-label="Full screen media"
+      aria-label={tr("Full screen media")}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
@@ -241,8 +244,8 @@ function LightboxPortal({
         type="button"
         className="ob-lightbox-close"
         onClick={onClose}
-        title="Close full screen"
-        aria-label="Close full screen"
+        title={tr("Close full screen")}
+        aria-label={tr("Close full screen")}
       >
         <CloseIcon width={20} height={20} />
       </button>
@@ -263,26 +266,26 @@ function LightboxPortal({
         <div className="ob-lightbox-status">
           {status === "error" ? (
             <div className="ob-lightbox-error" role="alert">
-              <span>This image could not be loaded.</span>
+              <span>{tr("This image could not be loaded.")}</span>
               <span className="ob-lightbox-error-actions">
                 <button
                   type="button"
                   className="ob-lightbox-action"
                   onClick={() => setAttempt((n) => n + 1)}
                 >
-                  Retry
+                  {tr("Retry")}
                 </button>
                 <a
                   className="ob-lightbox-action"
                   href={src}
                   download={downloadName(src)}
                 >
-                  Download
+                  {tr("Download")}
                 </a>
               </span>
             </div>
           ) : (
-            <output>Loading…</output>
+            <output>{tr("Loading…")}</output>
           )}
         </div>
       )}
@@ -298,6 +301,7 @@ export function MediaFullscreenButton({
   src: string
   alt?: string
 }) {
+  const { tr } = useDashboardText()
   const { open, setOpen, close } = useLightbox()
   return (
     <>
@@ -305,8 +309,8 @@ export function MediaFullscreenButton({
         type="button"
         className="ob-dl-btn ob-fs-btn"
         onClick={() => setOpen(true)}
-        title="View full screen"
-        aria-label="View full screen"
+        title={tr("View full screen")}
+        aria-label={tr("View full screen")}
       >
         <FullscreenIcon width={16} height={16} />
       </button>
@@ -358,6 +362,7 @@ const SNAPSHOT_PREFIX = "/api/workspace/snapshot/"
  * the snapshot manifest; the bytes are requested only near the viewport.
  */
 export function MediaImage({ src, alt = "" }: { src: string; alt?: string }) {
+  const { tr } = useDashboardText()
   const scope = useContext(MediaScopeContext)
   const { open, setOpen, close } = useLightbox()
   const [ref, near] = useNearViewport<HTMLSpanElement>()
@@ -390,9 +395,9 @@ export function MediaImage({ src, alt = "" }: { src: string; alt?: string }) {
       <span
         className="ob-media-broken"
         role="img"
-        aria-label={alt || "Image unavailable"}
+        aria-label={alt || tr("Image unavailable")}
       >
-        {alt || "This image could not be loaded."}
+        {alt || tr("This image could not be loaded.")}
       </span>
     )
   return (
@@ -434,8 +439,8 @@ export function MediaImage({ src, alt = "" }: { src: string; alt?: string }) {
         type="button"
         className="ob-dl-btn ob-fs-btn"
         onClick={() => setOpen(true)}
-        title="View full screen"
-        aria-label="View full screen"
+        title={tr("View full screen")}
+        aria-label={tr("View full screen")}
       >
         <FullscreenIcon width={16} height={16} />
       </button>

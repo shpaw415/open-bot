@@ -1,3 +1,5 @@
+import { localizeField } from "./provider-copy"
+import { useDashboardText } from "./dashboard-language"
 import { useLayoutEffect, useState } from "react"
 import type { useInventory } from "./InventoryPicker"
 import {
@@ -101,6 +103,7 @@ export function CatalogFields({
   secretStored,
   width,
 }: CatalogFieldsProps) {
+  const { tr } = useDashboardText()
   const sx = width ? { width } : undefined
   // Inventory can arrive after typing starts. Never submit a hidden draft.
   useLayoutEffect(() => {
@@ -108,10 +111,10 @@ export function CatalogFields({
   }, [credentialLock?.locked, values.apiKey, onChange])
   return (
     <>
-      {spec.fields.map((field) => {
+      {spec.fields.map((field) => localizeField(field, tr)).map((field) => {
         if (field.key === "endpoint" && automaticEndpoint(spec.id, values.endpoint)) {
           return <small key={field.key} className="ob-endpoint-preview">
-            Automatic endpoint{values.endpoint ? <code>{values.endpoint}</code> : <span>Generated from your Cloudflare settings on save.</span>}
+            {tr("Automatic endpoint")}{values.endpoint ? <code>{values.endpoint}</code> : <span>{tr("Generated from your Cloudflare settings on save.")}</span>}
           </small>
         }
         const locked = field.key === "apiKey" && credentialLock
@@ -123,10 +126,10 @@ export function CatalogFields({
             label={
               locked
                 ? field.key === "apiKey"
-                  ? stored || hasSavedSecret ? "Using the saved local key" : "Using the vault key"
-                  : `${field.label} (from vault)`
+                  ? stored || hasSavedSecret ? tr("Using the saved local key") : tr("Using the vault key")
+                  : tr("{0} (from vault)", field.label)
                 : hasSavedSecret
-                  ? `${field.label} (blank keeps the saved key)`
+                  ? tr("{0} (blank keeps the saved key)", field.label)
                   : field.label
             }
             type={locked ? undefined : "password"}
@@ -135,9 +138,9 @@ export function CatalogFields({
               locked
                 ? "••••••••"
                 : stored
-                  ? "(stored — leave blank to keep)"
+                  ? tr("(stored — leave blank to keep)")
                   : secretStored
-                    ? "(not set)"
+                    ? tr("(not set)")
                     : field.placeholder
             }
             helpText={field.hint}
@@ -150,7 +153,7 @@ export function CatalogFields({
             key={field.key}
             label={
               locked && field.key !== "endpoint"
-                ? `${field.label} (from vault)`
+                ? tr("{0} (from vault)", field.label)
                 : field.label
             }
             value={values[field.key] ?? ""}

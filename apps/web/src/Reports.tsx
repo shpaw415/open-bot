@@ -1,3 +1,5 @@
+import { formatAgo } from "./time"
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -49,20 +51,13 @@ const KIND_COLOR: Record<string, "primary" | "error" | "warning" | "success"> =
     feature: "success",
   }
 
-function formatAgo(ts: number) {
-  const minutes = Math.round((Date.now() - ts) / 60_000)
-  if (minutes < 1) return "just now"
-  if (minutes < 60) return `${minutes}m ago`
-  const h = Math.round(minutes / 60)
-  if (h < 48) return `${h}h ago`
-  return `${Math.round(h / 24)}d ago`
-}
-
 export function Reports({
   subscribe,
 }: {
   subscribe?: EventStream["subscribe"]
 }) {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [reports, setReports] = useState<PluginReport[] | null>(null)
   const [plugins, setPlugins] = useState<ReportSummary[]>([])
   const [statusFilter, setStatusFilter] = useState<ReportStatus | "all">("open")
@@ -90,9 +85,9 @@ export function Reports({
         setPlugins(body.plugins ?? [])
       })
       .catch((caught) =>
-        setError(caught instanceof Error ? caught.message : "load failed"),
+        setError(caught instanceof Error ? caught.message : liveText.current.tr("load failed")),
       )
-  }, [])
+  }, [liveText])
 
   useEffect(() => {
     load()
@@ -136,7 +131,7 @@ export function Reports({
       })
       load()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "failed")
+      setError(caught instanceof Error ? caught.message : tr("failed"))
     } finally {
       setBusyId("")
     }
@@ -154,15 +149,14 @@ export function Reports({
       <Stack direction="row" spacing={1} alignItems="center">
         <BugReportIcon />
         <Typography variant="subtitle1" sx={{ flex: 1 }}>
-          Plugin reports
+          {tr("Plugin reports")}
         </Typography>
-        <IconButton size="small" onClick={load} aria-label="refresh">
+        <IconButton size="small" onClick={load} aria-label={tr("refresh")}>
           <RefreshIcon />
         </IconButton>
       </Stack>
       <Typography variant="caption" color="textSecondary">
-        Findings the agent filed on this desktop while building or testing
-        plugins. Mention a plugin in any thread with @reports/&lt;slug&gt;.
+        {tr("Findings the agent filed on this desktop while building or testing plugins. Mention a plugin in any thread with @reports/<slug>.")}
       </Typography>
       {error ? (
         <Alert severity="error" onClose={() => setError("")}>
@@ -183,7 +177,7 @@ export function Reports({
             onClick={() => setStatusFilter(value)}
           >
             {value === "wontfix"
-              ? "Won't fix"
+              ? tr("Won't fix")
               : value[0]?.toUpperCase() + value.slice(1)}
           </Button>
         ))}
@@ -196,11 +190,11 @@ export function Reports({
           >
             {[
               <option key="all" value="">
-                All plugins
+                {tr("All plugins")}
               </option>,
               ...plugins.map((summary) => (
                 <option key={summary.plugin} value={summary.plugin}>
-                  {summary.plugin} ({summary.open} open / {summary.total})
+                  {summary.plugin} ({summary.open}{tr(" open / ")}{summary.total})
                 </option>
               )),
             ]}
@@ -217,16 +211,16 @@ export function Reports({
             type="search"
             className="ob-filter-field"
             autoComplete="off"
-            aria-label="Search reports"
-            placeholder="Search reports"
+            aria-label={tr("Search reports")}
+            placeholder={tr("Search reports")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
           <Select name="kind" value={kind} onSelect={setKind}>
-            <option value="">All kinds</option>
+            <option value="">{tr("All kinds")}</option>
             <option value="bug">Bug</option>
             <option value="friction">Friction</option>
-            <option value="feature">Feature</option>
+            <option value="feature">{tr("Feature")}</option>
           </Select>
           <Typography variant="caption">
             {shown.length} / {reports.length}
@@ -240,7 +234,7 @@ export function Reports({
               setQuery("")
             }}
           >
-            Clear filters
+            {tr("Clear filters")}
           </Button>
         </Stack>
       )}
@@ -249,12 +243,10 @@ export function Reports({
           <CircularProgress size={1.5} />
         </Box>
       ) : !shown.length && reports.length ? (
-        <Typography variant="body2">No reports match these filters.</Typography>
+        <Typography variant="body2">{tr("No reports match these filters.")}</Typography>
       ) : shown.length === 0 ? (
         <Typography variant="body2" color="textSecondary" sx={{ p: 2 }}>
-          No plugin reports here yet. When the agent finds a defect while
-          stress-testing a plugin, it files it with ob-report and it lands in
-          this list.
+          {tr("No plugin reports here yet. When the agent finds a defect while stress-testing a plugin, it files it with ob-report and it lands in this list.")}
         </Typography>
       ) : (
         shown.map((report) => {
@@ -275,19 +267,19 @@ export function Reports({
                     @reports/
                     <span style={{ fontWeight: 700 }}>{report.plugin}</span>
                     {" · "}
-                    {report.hits} {report.hits === 1 ? "hit" : "hits"} ·{" "}
-                    {formatAgo(report.lastSeenAt)}
+                    {report.hits} {report.hits === 1 ? tr("hit") : tr("hits")} ·{" "}
+                    {formatAgo(report.lastSeenAt, Date.now(), tr.base === "fr")}
                     {report.status !== "open" ? ` · ${report.status}` : ""}
                   </Typography>
                 </Stack>
                 <IconButton
                   size="small"
                   onClick={() => copyMention(report.plugin)}
-                  aria-label={`copy @reports/${report.plugin}`}
+                  aria-label={tr("copy @reports/{0}", report.plugin)}
                   title={
                     copied === report.plugin
-                      ? "Copied"
-                      : `Copy @reports/${report.plugin}`
+                      ? tr("Copied")
+                      : tr("Copy @reports/{0}", report.plugin)
                   }
                 >
                   <ContentCopyIcon />
@@ -295,7 +287,7 @@ export function Reports({
                 <IconButton
                   size="small"
                   onClick={() => setExpandedId(expanded ? "" : report.id)}
-                  aria-label={expanded ? "collapse" : "expand"}
+                  aria-label={expanded ? tr("collapse") : tr("expand")}
                   aria-expanded={expanded}
                 >
                   <Box
@@ -318,12 +310,12 @@ export function Reports({
                   </Typography>
                   {report.session ? (
                     <Typography variant="caption" color="textSecondary">
-                      session {report.session}
+                      {tr("session ")}{report.session}
                     </Typography>
                   ) : null}
                   {report.note ? (
                     <Typography variant="caption" color="textSecondary">
-                      note {report.note}
+                      {tr("note ")}{report.note}
                     </Typography>
                   ) : null}
                   <Stack direction="row" spacing={1}>
@@ -340,7 +332,7 @@ export function Reports({
                           }
                           onClick={() => void setStatus(report, "done")}
                         >
-                          Done
+                          {tr("Done")}
                         </Button>
                         <Button
                           size="small"
@@ -348,7 +340,7 @@ export function Reports({
                           disabled={busyId === report.id}
                           onClick={() => void setStatus(report, "wontfix")}
                         >
-                          Won't fix
+                          {tr("Won't fix")}
                         </Button>
                       </>
                     ) : (
@@ -358,7 +350,7 @@ export function Reports({
                         disabled={busyId === report.id}
                         onClick={() => void setStatus(report, "open")}
                       >
-                        Reopen
+                        {tr("Reopen")}
                       </Button>
                     )}
                   </Stack>

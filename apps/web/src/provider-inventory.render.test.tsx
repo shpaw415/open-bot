@@ -7,6 +7,7 @@ const ownsDom = !GlobalRegistrator.isRegistered
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" })
 const { createRoot } = await import("react-dom/client")
 const { ImageProvider } = await import("./ImageProvider")
+const { DashboardTextProvider } = await import("./dashboard-language")
 const { Watchdog } = await import("./Watchdog")
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 afterAll(async () => {
@@ -65,7 +66,7 @@ for (const kind of ["image", "watchdog"]) {
         ...(kind === "watchdog" ? ["baseUrl"] : []),
       ].map((key) => ({
         key,
-        label: key,
+        label: key === "apiKey" ? "API key" : key,
         placeholder: key,
         required: key !== "baseUrl",
         secret: key === "apiKey",
@@ -115,9 +116,14 @@ for (const kind of ["image", "watchdog"]) {
     const root = createRoot(container)
     try {
       resetTeamModeCache()
-      await act(async () =>
-        root.render(kind === "image" ? <ImageProvider /> : <Watchdog />),
+      const render = (base: string) => act(async () =>
+        root.render(
+          <DashboardTextProvider base={base}>
+            {kind === "image" ? <ImageProvider /> : <Watchdog />}
+          </DashboardTextProvider>,
+        ),
       )
+      await render("en")
       expect(container.textContent).toContain("Provider list")
       const override = () => [...container.querySelectorAll("label")]
         .find(label => label.textContent === "Override API key")!.querySelector("input")!
@@ -146,6 +152,12 @@ for (const kind of ["image", "watchdog"]) {
       await click(override())
       expect(input('[type="password"]').value).toBe("")
       await edit(input('[type="password"]'), "draft-secret")
+      await render("fr")
+      expect(container.textContent).toContain("Clé API")
+      expect(input('[type="password"]').value).toBe("draft-secret")
+      await render("en")
+      expect(input('[type="password"]').value).toBe("draft-secret")
+      expect(writes).toHaveLength(0)
       expect(container.textContent).toContain(hint)
       if (kind === "watchdog") {
         const [enabled, stop] = container.querySelectorAll<HTMLInputElement>(

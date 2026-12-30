@@ -61,12 +61,15 @@ test("every built-in tour page resolves with UI-accurate bilingual trails and na
     "Paramètres › Assistant › Compétences",
   )
 
-  // English: surfaces actual shell UI labels paired with English gloss; avoids double parens on MCP
+  // English shell, then English narration over a French shell.
   expect(formatTrail(resolveTourLocation("/config/skills", false).trail)).toBe(
+    "Settings › Assistant › Skills",
+  )
+  expect(formatTrail(resolveTourLocation("/config/skills", false, { uiFr: true }).trail)).toBe(
     "Paramètres (Settings) › Assistant › Compétences (Skills)",
   )
   expect(formatTrail(resolveTourLocation("/config/mcp", false).trail)).toBe(
-    "Paramètres (Settings) › Services et connexions (Services & connections) › Connexions avancées (MCP) — Advanced connections",
+    "Settings › Services and connections › Advanced connections (MCP)",
   )
 
   // Admin: bare /admin and /admin?tab=people share pageKey and default tabNav; Team stays accurate in FR
@@ -83,10 +86,10 @@ test("every built-in tour page resolves with UI-accurate bilingual trails and na
     tabNav: "admin:team",
   })
   expect(formatTrail(resolveTourLocation("/admin?tab=team", true).trail)).toBe(
-    "Administration › Team (Équipe)",
+    "Administration › Équipe",
   )
   expect(formatTrail(resolveTourLocation("/admin?tab=team", false).trail)).toBe(
-    "Administration (Admin) › Team",
+    "Administration › Team",
   )
 
   // Plugins tabs match catalogCopy exactly, normalize ?tab=catalog, include sub-tab in pageLabel, and respect uiFr
@@ -125,14 +128,14 @@ test("every built-in tour page resolves with UI-accurate bilingual trails and na
   expect(
     formatTrail(resolveTourLocation("/desktop", false, { mobile: true }).trail),
   ).toBe(
-    "Conversations › Environnement (Environment) › Ouvrir le bureau (Open desktop)",
+    "Conversations › Environment › Open desktop",
   )
 
   // In-page dialog params stay on the same pageKey and show real UI label + gloss in EN
   expect(tourPageKey("/automations")).toBe("/automations")
   expect(tourPageKey("/automations?job=new")).toBe("/automations")
   expect(formatTrail(resolveTourLocation("/automations?job=new", false).trail)).toBe(
-    "Automatisations (Automations) › Nouvelle automatisation (New automation)",
+    "Automations › New automation",
   )
 })
 
@@ -169,7 +172,7 @@ test("plugin pages resolve colon and slash routes identically with or without ta
     primaryNav: "apps",
   })
   expect(formatTrail(colon.trail)).toBe(
-    "Applications (Apps) › Stock Dashboard › Alerts",
+    "Apps › Stock Dashboard › Alerts",
   )
 
   const slash = resolveTourLocation("/stock/dashboard", true, { tabs })

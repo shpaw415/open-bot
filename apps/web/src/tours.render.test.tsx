@@ -1159,6 +1159,7 @@ test("switching pages shows the navigation trail, flags page switches, and illum
           steps={tour.steps}
           origin="/"
           mode="guide"
+          uiFr={true}
           fr={false}
           go={(dest) => history.replaceState(null, "", dest)}
           save={() => {}}

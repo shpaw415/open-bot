@@ -1,7 +1,8 @@
+import { sourceText, type Translate } from "./translate"
+import { useDashboardText } from "./dashboard-language"
 import { useRef, useState } from "react"
 import { MicIcon } from "./icons"
 import { normalizeSearchText } from "./search"
-import { NAV } from "./texts"
 import "./admin-help.css"
 
 type Guide = {
@@ -11,123 +12,124 @@ type Guide = {
   path: string
   action: string
 }
-const sections: { title: string; guides: Guide[]; admin?: boolean }[] = [
+function helpSections(tr: Translate): { title: string; guides: Guide[]; admin?: boolean }[] {
+  return [
   {
-    title: "Premiers pas",
+    title: tr("Premiers pas"),
     guides: [
       {
-        title: "Comment commencer une tâche ?",
+        title: tr("Comment commencer une tâche ?"),
         answer:
-          "Ouvrez une conversation et précisez le résultat souhaité. Par exemple : « Compare ces deux devis dans un tableau et indique les frais manquants. » Ajoutez les documents avant d’envoyer.",
+          tr("Ouvrez une conversation et précisez le résultat souhaité. Par exemple : « Compare ces deux devis dans un tableau et indique les frais manquants. » Ajoutez les documents avant d’envoyer."),
         tags: "chat thread démarrer",
         path: "/chat",
-        action: "Nouvelle conversation",
+        action: tr("Nouvelle conversation"),
       },
       {
-        title: "Aucun modèle disponible ?",
+        title: tr("Aucun modèle disponible ?"),
         answer:
-          "Connectez un service IA, puis choisissez un modèle. Si votre équipe gère la connexion, demandez à son administrateur de vérifier les accès.",
+          tr("Connectez un service IA, puis choisissez un modèle. Si votre équipe gère la connexion, demandez à son administrateur de vérifier les accès."),
         tags: "provider fournisseur connexion login api",
         path: "/config/providers",
-        action: "Vérifier les services IA",
+        action: tr("Vérifier les services IA"),
       },
       {
-        title: "Changer de modèle ou de niveau de réflexion",
+        title: tr("Changer de modèle ou de niveau de réflexion"),
         answer:
-          "Le sélecteur de la conversation ne modifie que ce fil. Pour les prochains fils, enregistrez un modèle par défaut dans les paramètres. Certains modèles ne proposent pas de niveau de réflexion.",
+          tr("Le sélecteur de la conversation ne modifie que ce fil. Pour les prochains fils, enregistrez un modèle par défaut dans les paramètres. Certains modèles ne proposent pas de niveau de réflexion."),
         tags: "thinking effort default",
         path: "/config/chat",
-        action: "Choisir le modèle par défaut",
+        action: tr("Choisir le modèle par défaut"),
       },
       {
-        title: "Joindre un fichier ou citer un projet",
+        title: tr("Joindre un fichier ou citer un projet"),
         answer:
-          "Utilisez « Ajouter un contexte » ou tapez @ dans le message pour rechercher un élément par son nom. Les projets se trouvent dans l’espace de travail d’Open-bot, pas sur votre ordinateur personnel.",
+          tr("Utilisez « Ajouter un contexte » ou tapez @ dans le message pour rechercher un élément par son nom. Les projets se trouvent dans l’espace de travail d’Open-bot, pas sur votre ordinateur personnel."),
         tags: "mention attachment contexte files",
         path: "/projects",
-        action: "Ouvrir les projets",
+        action: tr("Ouvrir les projets"),
       },
     ],
   },
   {
-    title: "Applications et tâches",
+    title: tr("Applications et tâches"),
     guides: [
       {
-        title: "Installer ou suspendre une extension",
+        title: tr("Installer ou suspendre une extension"),
         answer:
-          "Vérifiez les autorisations et les commandes proposées avant de confirmer. Certaines extensions ajoutent des outils sans application visible. Pour conserver la base synchronisée, désactivez l’extension au lieu de la désinstaller.",
+          tr("Vérifiez les autorisations et les commandes proposées avant de confirmer. Certaines extensions ajoutent des outils sans application visible. Pour conserver la base synchronisée, désactivez l’extension au lieu de la désinstaller."),
         tags: "plugin marketplace apps",
         path: "/config/plugins",
-        action: "Gérer les extensions",
+        action: tr("Gérer les extensions"),
       },
       {
-        title: "Programmer une automatisation",
+        title: tr("Programmer une automatisation"),
         answer:
-          "Choisissez une exécution unique ou répétée. Les expressions cron utilisent l’heure UTC. Après « Décider plus tard », retrouvez la question dans les notifications, le fil ou les automatisations. Vous avez jusqu’à sept jours pour répondre, même sur un autre appareil. Un refus ou l’expiration arrête cette exécution.",
+          tr("Choisissez une exécution unique ou répétée. Les expressions cron utilisent l’heure UTC. Après « Décider plus tard », retrouvez la question dans les notifications, le fil ou les automatisations. Vous avez jusqu’à sept jours pour répondre, même sur un autre appareil. Un refus ou l’expiration arrête cette exécution."),
         tags: "planning schedule cron résultat",
         path: "/automations",
-        action: "Ouvrir les automatisations",
+        action: tr("Ouvrir les automatisations"),
       },
       {
-        title: "Retrouver une image, une vidéo ou un modèle 3D",
+        title: tr("Retrouver une image, une vidéo ou un modèle 3D"),
         answer:
-          "Ouvrez l’album de la conversation dans le coffre à médias. Supprimer le fil conserve son album. Avant de supprimer un média, vérifiez si la suppression du fichier original est cochée.",
+          tr("Ouvrez l’album de la conversation dans le coffre à médias. Supprimer le fil conserve son album. Avant de supprimer un média, vérifiez si la suppression du fichier original est cochée."),
         tags: "media vault glb",
         path: "/media",
-        action: "Ouvrir les médias",
+        action: tr("Ouvrir les médias"),
       },
       {
-        title: "Personnaliser un assistant",
+        title: tr("Personnaliser un assistant"),
         answer:
-          "Créez un assistant avec vos consignes, puis choisissez les compétences et les connexions MCP utiles. Sélectionnez-le au début de la conversation.",
+          tr("Créez un assistant avec vos consignes, puis choisissez les compétences et les connexions MCP utiles. Sélectionnez-le au début de la conversation."),
         tags: "persona skills",
         path: "/config/personas",
-        action: "Gérer les assistants",
+        action: tr("Gérer les assistants"),
       },
     ],
   },
   {
-    title: "Dépannage et compte",
+    title: tr("Dépannage et compte"),
     guides: [
       {
-        title: "Le bureau est en veille ou la réponse tarde",
+        title: tr("Le bureau est en veille ou la réponse tarde"),
         answer:
-          "La veille conserve les conversations. Envoyer un message ou ouvrir une application peut réveiller le bureau. Si une réponse tarde, vérifiez les notifications et les tâches en cours avant de renvoyer la demande.",
+          tr("La veille conserve les conversations. Envoyer un message ou ouvrir une application peut réveiller le bureau. Si une réponse tarde, vérifiez les notifications et les tâches en cours avant de renvoyer la demande."),
         tags: "desktop asleep bloqué erreur lent",
         path: "/config/processes",
-        action: "Vérifier les processus",
+        action: tr("Vérifier les processus"),
       },
       {
-        title: "Le microphone ou la lecture ne fonctionne pas",
+        title: tr("Le microphone ou la lecture ne fonctionne pas"),
         answer:
-          "Autorisez le microphone pour ce site dans le navigateur. Vérifiez ensuite les services de dictée et de lecture séparément. Les essais peuvent consommer votre quota.",
+          tr("Autorisez le microphone pour ce site dans le navigateur. Vérifiez ensuite les services de dictée et de lecture séparément. Les essais peuvent consommer votre quota."),
         tags: "voice audio speech micro stt tts",
         path: "/config/voice",
-        action: "Vérifier la voix",
+        action: tr("Vérifier la voix"),
       },
       {
-        title: "La recherche en mémoire échoue",
+        title: tr("La recherche en mémoire échoue"),
         answer:
-          "Vérifiez le diagnostic de recherche sémantique lorsque le bureau est actif. Si le fournisseur refuse la clé, vérifiez le service d’embeddings ou contactez votre administrateur.",
+          tr("Vérifiez le diagnostic de recherche sémantique lorsque le bureau est actif. Si le fournisseur refuse la clé, vérifiez le service d’embeddings ou contactez votre administrateur."),
         tags: "openviking memory",
         path: "/config/memory",
-        action: "Voir le diagnostic",
+        action: tr("Voir le diagnostic"),
       },
       {
-        title: "Sécuriser la connexion et récupérer l’accès",
+        title: tr("Sécuriser la connexion et récupérer l’accès"),
         answer:
-          "Ajoutez une application d’authentification ou une clé d’accès. Conservez les codes de récupération hors de cet appareil. Chaque code remplace une seule fois le second facteur après le mot de passe.",
+          tr("Ajoutez une application d’authentification ou une clé d’accès. Conservez les codes de récupération hors de cet appareil. Chaque code remplace une seule fois le second facteur après le mot de passe."),
         tags: "2fa totp passkey login password",
         path: "/config/account",
-        action: "Connexion et sécurité",
+        action: tr("Connexion et sécurité"),
       },
       {
-        title: "Mon quota est atteint",
+        title: tr("Mon quota est atteint"),
         answer:
-          "Consultez votre consommation si un quota est défini. Les quotas hebdomadaires de l’instance repartent le lundi à minuit UTC. Les limites du fournisseur peuvent suivre un autre calendrier.",
+          tr("Consultez votre consommation si un quota est défini. Les quotas hebdomadaires de l’instance repartent le lundi à minuit UTC. Les limites du fournisseur peuvent suivre un autre calendrier."),
         tags: "tokens usage limite",
         path: "/config/keys",
-        action: "Voir les clés et le quota",
+        action: tr("Voir les clés et le quota"),
       },
     ],
   },
@@ -136,28 +138,29 @@ const sections: { title: string; guides: Guide[]; admin?: boolean }[] = [
     admin: true,
     guides: [
       {
-        title: "Inviter une personne",
+        title: tr("Inviter une personne"),
         answer:
-          "Dans People, créez une invitation et transmettez son code en privé. Vérifiez le compte sélectionné avant de changer son rôle.",
+          tr("Dans Utilisateurs, créez une invitation et transmettez son code en privé. Vérifiez le compte sélectionné avant de changer son rôle."),
         tags: "invite users",
         path: "/admin",
-        action: "Ouvrir People",
+        action: tr("Ouvrir Utilisateurs"),
       },
       {
-        title: "Gérer les accès et les limites de l’équipe",
+        title: tr("Gérer les accès et les limites de l’équipe"),
         answer:
-          "Dans Team, vérifiez le mode actif avant de modifier les services partagés. Consultez les limites individuelles pour ajuster les quotas et les ressources.",
+          tr("Dans Équipe, vérifiez le mode actif avant de modifier les services partagés. Consultez les limites individuelles pour ajuster les quotas et les ressources."),
         tags: "team admin quotas",
         path: "/admin?tab=team",
-        action: "Ouvrir Team",
+        action: tr("Ouvrir Équipe"),
       },
     ],
   },
 ]
+}
 
-export function helpResults(query: string, isAdmin: boolean) {
+export function helpResults(query: string, isAdmin: boolean, tr = sourceText) {
   const words = normalizeSearchText(query.trim()).split(/\s+/)
-  return sections
+  return helpSections(tr)
     .filter((s) => !s.admin || isAdmin)
     .map((section) => ({
       ...section,
@@ -182,13 +185,14 @@ export function Help({
   onNewThread: (seed?: string) => void
   isAdmin?: boolean
 }) {
+  const { NAV, tr } = useDashboardText()
   const [query, setQuery] = useState("")
   const input = useRef<HTMLInputElement>(null)
-  const groups = helpResults(query, isAdmin)
+  const groups = helpResults(query, isAdmin, tr)
   const count = groups.reduce((n, g) => n + g.guides.length, 0)
   const searching = Boolean(query.trim())
   return (
-    <div className="ob-scroll ob-view-enter ob-guide" lang="fr">
+    <div className="ob-scroll ob-view-enter ob-guide">
       <div className="ob-guide-inner">
         <div className="ob-guide-actions" style={{ marginBottom: 12 }}>
           <button
@@ -211,15 +215,14 @@ export function Help({
         </div>
         <h1>{NAV.help}</h1>
         <p>
-          Recherchez une réponse ou ouvrez directement l’outil dont vous avez
-          besoin.
+          {tr("Recherchez une réponse ou ouvrez directement l’outil dont vous avez besoin.")}
         </p>
         <input
           ref={input}
           type="search"
           autoComplete="off"
-          placeholder="Modèle, fichiers, microphone…"
-          aria-label="Rechercher dans l’aide"
+          placeholder={tr("Modèle, fichiers, microphone…")}
+          aria-label={tr.label("help.search")}
           value={query}
           onChange={(e) => setQuery(e.currentTarget.value)}
           onKeyDown={(e) => {
@@ -233,8 +236,8 @@ export function Help({
           <output>
             {searching
               ? count
-                ? `${count} résultat${count === 1 ? "" : "s"}`
-                : "Aucun résultat. Essayez un autre mot."
+                ? tr("{0} résultat{1}", count, count === 1 ? "" : "s")
+                : tr("Aucun résultat. Essayez un autre mot.")
               : ""}
           </output>
           {searching ? (
@@ -245,18 +248,18 @@ export function Help({
                 input.current?.focus()
               }}
             >
-              Tout afficher
+              {tr("Tout afficher")}
             </button>
           ) : (
             <>
               <button type="button" onClick={() => onNewThread()}>
-                Nouvelle conversation
+                {tr("Nouvelle conversation")}
               </button>
               <button type="button" onClick={() => go("/config")}>
-                Paramètres
+                {tr.label("nav.settings")}
               </button>
               <button type="button" onClick={() => go("/apps")}>
-                Applications
+                {tr.label("nav.apps")}
               </button>
             </>
           )}
@@ -281,9 +284,7 @@ export function Help({
           </section>
         ))}
         <p>
-          Besoin d’aide pour une invitation, un mot de passe ou un quota ?
-          Contactez l’administrateur de votre instance en précisant le message
-          d’erreur, sans envoyer de clé ni de code.
+          {tr("Besoin d’aide pour une invitation, un mot de passe ou un quota ? Contactez l’administrateur de votre instance en précisant le message d’erreur, sans envoyer de clé ni de code.")}
         </p>
       </div>
     </div>

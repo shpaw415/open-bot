@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Avatar from "@shpaw415/mui-lite/Avatar"
 import Box from "@shpaw415/mui-lite/Box"
 import Paper from "@shpaw415/mui-lite/Paper"
@@ -19,8 +20,9 @@ export function PluginBadge({
   plugin: PluginOriginInfo
   maxWidth?: number
 }) {
+  const { tr } = useDashboardText()
   return (
-    <Tip title={`Installed by ${plugin.name}`}>
+    <Tip title={tr("Installed by {0}", plugin.name)}>
       <Chip
         size="small"
         icon={
@@ -199,6 +201,7 @@ export function ItemAvatar({
 // Loading placeholder matching ConfigItemCard geometry. No spinners in lists;
 // the ob-skeleton class carries the shimmer and its reduced-motion off-switch.
 export function GhostCards({ count = 3 }: { count?: number }) {
+  const { tr } = useDashboardText()
   return (
     <>
       <Box
@@ -210,7 +213,7 @@ export function GhostCards({ count = 3 }: { count?: number }) {
           clip: "rect(0 0 0 0)",
         }}
       >
-        Loading items
+        {tr("Loading items")}
       </Box>
       {Array.from({ length: count }, (_, index) => (
         <Paper

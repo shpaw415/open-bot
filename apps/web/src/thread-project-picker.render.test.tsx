@@ -1,3 +1,4 @@
+import { DashboardTextProvider } from "./dashboard-language"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
 const registered = !GlobalRegistrator.isRegistered
@@ -543,7 +544,7 @@ test("renders local projects outside team mode and groups team + local projects 
     expect(optionTexts(container)).toEqual([
       "Aucun projet",
       "Maza Local — ~/workspace/maza-local",
-      "My Plugin · plugin — ~/plugins-create/my-plugin",
+      "My Plugin · extension — ~/plugins-create/my-plugin",
     ])
     // Proper <label htmlFor> association
     const select = selectEl(container)
@@ -554,6 +555,23 @@ test("renders local projects outside team mode and groups team + local projects 
     await pick(container, "local:loc-1")
     expect(picks).toEqual(["local:loc-1"])
 
+    rerender(
+      <DashboardTextProvider base="en">
+        <ThreadProjectPicker
+          shared={false}
+          projects={[BILLING]}
+          localProjects={[LOCAL_PLUGIN]}
+          draftValue=""
+          onDraftChange={(ref) => picks.push(ref)}
+          subscribe={subscribe}
+        />
+      </DashboardTextProvider>,
+    )
+    await flush()
+    expect(optionTexts(container)).toEqual([
+      "No project",
+      "My Plugin · plugin — ~/plugins-create/my-plugin",
+    ])
     // When both team and local projects exist, they are cleanly grouped
     rerender(
       <ThreadProjectPicker

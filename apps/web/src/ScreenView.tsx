@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
@@ -28,7 +29,6 @@ import Stack from "./stack"
 import { TeachCapture } from "./TeachCapture"
 import TextField from "./TextField"
 import type { Demonstration } from "./teach"
-import { THREADS_UI } from "./texts"
 
 type VncRfb = {
   sendKey?: (keysym: number, code?: string, down?: boolean) => void
@@ -182,6 +182,7 @@ function ScreenPill({
 }
 
 function ScreenSteps({ phase }: { phase: 1 | 2 }) {
+  const { THREADS_UI } = useDashboardText()
   const step = (n: number, label: string) => (
     <span
       className={`ob-screen-step${
@@ -218,6 +219,7 @@ function SendKeys({
   focusFrame: () => void
   vertical?: boolean
 }) {
+  const { THREADS_UI } = useDashboardText()
   const [pasteOpen, setPasteOpen] = useState(false)
   const [pasteText, setPasteText] = useState("")
   const paste = () => {
@@ -324,6 +326,7 @@ export type ScreenCardProps = {
  * transcript stays readable and history shows where hands changed.
  */
 export function ScreenCard(props: ScreenCardProps) {
+  const { THREADS_UI, tr } = useDashboardText()
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const { state } = props
   if (props.touch) return <TouchCard {...props} />
@@ -422,7 +425,7 @@ export function ScreenCard(props: ScreenCardProps) {
         <div className="ob-screen-media">
           <VncFrame
             key={`${props.reloadKey}-${held ? "held" : "view"}`}
-            title="thread screen"
+            title={tr("thread screen")}
             path={props.path}
             interactive={held}
             frameRef={frameRef}
@@ -555,6 +558,7 @@ function TouchChoice({ fr, onTouch }: { fr?: boolean; onTouch: () => void }) {
 
 /** The mobile card is a preview. Only the foreground stage can send input. */
 function TouchCard(p: ScreenCardProps) {
+  const { THREADS_UI } = useDashboardText()
   const t = (english: string, french: string) => (p.fr ? french : english)
   const title = {
     older: t("Screen shared earlier", THREADS_UI.screenSharedOlder),
@@ -691,6 +695,7 @@ type StagePop = "" | "fit" | "keys" | "apps" | "assist"
  * current interactivity, so driving in a separate window works.
  */
 export function ScreenStage(props: ScreenStageProps) {
+  const { THREADS_UI, tr } = useDashboardText()
   const stageRef = useRef<HTMLDivElement | null>(null)
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const [fit, setFit] = useState<VncFit>(readFit)
@@ -770,7 +775,7 @@ export function ScreenStage(props: ScreenStageProps) {
       {props.path ? (
         <VncFrame
           key={`${props.path}-${props.reloadKey}-${props.held ? "held" : "view"}-${fit}`}
-          title="desktop"
+          title={tr("Desktop")}
           path={props.path}
           interactive={props.held}
           fit={fit}
@@ -1005,6 +1010,7 @@ export function ScreenPane({
   onClose: () => void
   onFullscreen: () => void
 }) {
+  const { THREADS_UI } = useDashboardText()
   return (
     <>
       <div className="ob-preview-split" onPointerDown={onDrag} />
@@ -1032,6 +1038,7 @@ export function ScreenOverlay({
   onClose,
   ...stage
 }: ScreenStageProps & { onClose: () => void }) {
+  const { THREADS_UI } = useDashboardText()
   return (
     <div className="ob-preview-overlay">
       <Stack direction="row" spacing={1} alignItems="center">
@@ -1062,6 +1069,7 @@ export function ScreenTakeover({
   title: string
   onClose: () => void
 }) {
+  const { THREADS_UI, tr } = useDashboardText()
   const [path, setPath] = useState("")
   const [error, setError] = useState("")
   const [held, setHeld] = useState(false)
@@ -1093,7 +1101,7 @@ export function ScreenTakeover({
           setError(
             caught instanceof Error
               ? caught.message
-              : "Impossible d’ouvrir l’écran de cet agent.",
+              : tr("Impossible d’ouvrir l’écran de cet agent."),
           )
       }
     })()

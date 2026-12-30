@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import { useEffect, useRef, useState } from "react"
 import { ApiHttpError, api } from "./api"
 import { useBackLayer } from "./back-nav"
@@ -13,13 +14,15 @@ import {
   matches,
   members,
   mergeReceipts,
-  modes,
+  modes as frenchModes,
+  englishModes,
   type Pack,
   Picker,
   packsPath as path,
   type Run,
   revisions,
   syncLabel,
+  packTabLabel,
   Tabs,
 } from "./pack-ui"
 import { useTeamMode } from "./team"
@@ -30,6 +33,8 @@ export function TeamPacks() {
   return team.mode === "team" && !team.unavailable ? <Library /> : null
 }
 function Library() {
+  const { tr } = useDashboardText()
+  const modes = tr.fr ? frenchModes : englishModes
   const [data, set] = useState<Data>(),
     [conflict, review] = useState<{ latest?: Data; fields: object }>(),
     [epoch, reset] = useState(0),
@@ -133,7 +138,7 @@ function Library() {
   function leave() {
     return (
       !(dirty || name) ||
-      confirm("Abandonner les modifications non enregistrées ?")
+      confirm(tr("Abandonner les modifications non enregistrées ?"))
     )
   }
   function navigate(next?: typeof editor) {
@@ -188,14 +193,14 @@ function Library() {
         op === "update" && (fields as { publish?: unknown }).publish === true
       tell(
         op === "sync"
-          ? "Synchronisation demandée"
+          ? tr("Synchronisation demandée")
           : published
-            ? "Mise à jour publiée"
+            ? tr("Mise à jour publiée")
             : op === "publish" || op === "rollback"
-              ? "Version publiée"
+              ? tr("Version publiée")
               : op
-                ? "Modifications enregistrées"
-                : "Liste actualisée",
+                ? tr("Modifications enregistrées")
+                : tr("Liste actualisée"),
       )
       return next
     } catch (e) {
@@ -250,10 +255,10 @@ function Library() {
         (Object.keys(value.snapshots ?? {}).length ||
           draft.plugins?.some((x: { snapshot?: string }) => x.snapshot))
       )
-        return fail("Import d’instantanés réservé aux administrateurs.")
+        return fail(tr("Import d’instantanés réservé aux administrateurs."))
       if (
         confirm(
-          `${portable ? "Archive portable" : "Brouillon sans instantanés"} · Importer « ${draft.name} » comme nouveau brouillon ?`,
+          tr("{0} · Importer « {1} » comme nouveau brouillon ?", portable ? (tr.fr ? "Archive portable" : "Portable archive") : (tr.fr ? "Brouillon sans instantanés" : "Draft without snapshots"), draft.name),
         )
       )
         await run("import", {
@@ -261,7 +266,7 @@ function Library() {
           snapshots: portable ? value.snapshots : undefined,
         })
     } catch {
-      fail("Fichier JSON invalide")
+      fail(tr("Fichier JSON invalide"))
     } finally {
       wait(false)
     }
@@ -311,35 +316,33 @@ function Library() {
         <div role="alert">
           {error}{" "}
           <button type="button" onClick={() => (data ? fail("") : run(""))}>
-            {data ? "Fermer" : "Réessayer"}
+            {data ? tr("Fermer") : tr("Réessayer")}
           </button>
         </div>
       ) : (
         <output aria-live="polite">
-          {busy ? "Opération en cours…" : notice}
+          {busy ? tr("Opération en cours…") : notice}
         </output>
       )}
       {conflict && (
         <div className="tp-conflict tp-card" role="alert" tabIndex={-1}>
-          <strong>Le catalogue a changé. Aucune action relancée.</strong>
+          <strong>{tr("Le catalogue a changé. Aucune action relancée.")}</strong>
           {latest ? (
             <>
               {remote?.draft && (
                 <p>
-                  Changements du serveur depuis votre ouverture :{"\n"}
-                  {diff(current?.draft, remote.draft, latest.packs)}
+                  {tr("Changements du serveur depuis votre ouverture :")}{"\n"}
+                  {diff(current?.draft, remote.draft, latest.packs, tr.fr)}
                   {JSON.stringify([current?.policy, current?.mode]) !==
                   JSON.stringify([remote.policy, remote.mode])
-                    ? "\nAccès ou déploiement modifiés."
+                    ? tr("\nAccès ou déploiement modifiés.")
                     : ""}
                 </p>
               )}
               {keep && (dirty || name) && (
                 <>
                   <p>
-                    Un nouvel enregistrement de vos modifications locales peut
-                    remplacer les changements du serveur. Vérifiez-les avant de
-                    continuer.
+                    {tr("Un nouvel enregistrement de vos modifications locales peut remplacer les changements du serveur. Vérifiez-les avant de continuer.")}
                   </p>
                   <button
                     type="button"
@@ -348,7 +351,7 @@ function Library() {
                       review(undefined)
                     }}
                   >
-                    Conserver mes modifications et réviser
+                    {tr("Conserver mes modifications et réviser")}
                   </button>
                 </>
               )}
@@ -366,7 +369,7 @@ function Library() {
                   }
                 }}
               >
-                Charger la version du serveur
+                {tr("Charger la version du serveur")}
               </button>
             </>
           ) : (
@@ -375,7 +378,7 @@ function Library() {
               disabled={busy}
               onClick={() => recover(conflict.fields)}
             >
-              Réessayer la lecture du catalogue
+              {tr("Réessayer la lecture du catalogue")}
             </button>
           )}
           {(dirty || name || editor) && (
@@ -390,7 +393,7 @@ function Library() {
                     )
               }
             >
-              Exporter mes modifications locales
+              {tr("Exporter mes modifications locales")}
             </button>
           )}
         </div>
@@ -414,19 +417,19 @@ function Library() {
           <>
             <header className="tp-row">
               <p className="tp-grow">
-                Partagez des assistants, des plugins et des ressources.
+                {tr("Partagez des assistants, des plugins et des ressources.")}
               </p>
               {data?.sync && (
                 <small>
-                  Mon bureau · {syncLabel(data.sync)} ·{" "}
-                  {new Date(data.sync.time).toLocaleString()} {data.sync.error}
+                  {tr("Mon bureau · ")}{syncLabel(data.sync, tr.fr)} ·{" "}
+                  {new Date(data.sync.time).toLocaleString(tr.locale)} {data.sync.error}
                 </small>
               )}
               <button
                 type="button"
                 disabled={dirty || (!data && !error)}
-                aria-label="Actualiser"
-                title="Actualiser"
+                aria-label={tr("Actualiser")}
+                title={tr("Actualiser")}
                 onClick={() => run("")}
               >
                 <RefreshIcon />
@@ -449,7 +452,7 @@ function Library() {
                     disabled={dirty || !!name}
                     onClick={() => file.current?.click()}
                   >
-                    Importer
+                    {tr("Importer")}
                   </button>
                   <button
                     type="button"
@@ -459,7 +462,7 @@ function Library() {
                     onClick={() => create(true)}
                   >
                     <AddIcon />
-                    Créer un pack
+                    {tr("Créer un pack")}
                   </button>
                 </>
               )}
@@ -468,7 +471,7 @@ function Library() {
               !error && (
                 <output
                   className="tp-skeleton"
-                  aria-label="Chargement des packs"
+                  aria-label={tr("Chargement des packs")}
                 />
               )
             ) : creating ? (
@@ -480,7 +483,7 @@ function Library() {
                 }}
               >
                 <label>
-                  Nom du pack
+                  {tr("Nom du pack")}
                   <input
                     required
                     maxLength={80}
@@ -491,14 +494,14 @@ function Library() {
                 </label>
                 <div className="tp-row">
                   <button type="button" onClick={() => navigate()}>
-                    Annuler
+                    {tr("Annuler")}
                   </button>
                   <button
                     className="tp-main"
                     type="submit"
                     disabled={!name.trim()}
                   >
-                    Créer le brouillon
+                    {tr("Créer le brouillon")}
                   </button>
                 </div>
               </form>
@@ -541,17 +544,17 @@ function Library() {
                         type="search"
                         autoComplete="off"
                         className="tp-grow"
-                        aria-label="Rechercher un pack"
-                        placeholder="Rechercher un pack…"
+                        aria-label={tr("Rechercher un pack")}
+                        placeholder={tr("Rechercher un pack…")}
                         value={q}
                         onChange={(e) => search(e.target.value)}
                       />
                       <select
-                        aria-label="Statut"
+                        aria-label={tr.fr ? "Statut" : "Status"}
                         value={status}
                         onChange={(e) => filter(e.target.value)}
                       >
-                        <option value="">Tous les statuts</option>
+                        <option value="">{tr("Tous les statuts")}</option>
                         {Object.entries(modes).map(([k, v]) => (
                           <option key={k} value={k}>
                             {v}
@@ -559,20 +562,20 @@ function Library() {
                         ))}
                         {manage && (
                           <>
-                            <option value="draft">Brouillon</option>
-                            <option value="trial">En test</option>
+                            <option value="draft">{tr("Brouillon")}</option>
+                            <option value="trial">{tr("En test")}</option>
                           </>
                         )}
-                        <option value="request">Demandes</option>
+                        <option value="request">{tr("Demandes")}</option>
                       </select>
                       <select
-                        aria-label="Trier"
+                        aria-label={tr("Trier")}
                         value={sort}
                         onChange={(e) => order(e.target.value)}
                       >
-                        <option value="az">Nom A–Z</option>
-                        <option value="za">Nom Z–A</option>
-                        <option value="version">Version ↓</option>
+                        <option value="az">{tr("Nom A–Z")}</option>
+                        <option value="za">{tr("Nom Z–A")}</option>
+                        <option value="version">{tr("Version ↓")}</option>
                       </select>
                       <small>
                         {rows.length} / {data.packs.length}
@@ -581,8 +584,8 @@ function Library() {
                     {!rows.length && (
                       <div className="tp-card">
                         <h3>
-                          Aucun pack{" "}
-                          {data.packs.length ? "correspondant" : "disponible"}
+                          {tr("Aucun pack")}{" "}
+                          {data.packs.length ? (tr.fr ? "correspondant" : "matching") : (tr.fr ? "disponible" : "available")}
                         </h3>
                         {data.packs.length ? (
                           <button
@@ -593,13 +596,13 @@ function Library() {
                               search("")
                             }}
                           >
-                            Voir tous les packs
+                            {tr("Voir tous les packs")}
                           </button>
                         ) : (
                           <p>
                             {data.canCreate
-                              ? "Créez ou importez votre premier pack."
-                              : "Demandez un accès à votre responsable."}
+                              ? tr("Créez ou importez votre premier pack.")
+                              : tr("Demandez un accès à votre responsable.")}
                           </p>
                         )}
                       </div>
@@ -613,10 +616,10 @@ function Library() {
                             <ExtensionIcon />
                             <h3 className="tp-grow">{p.name}</h3>
                             <span>
-                              {p.revision ? `v${p.revision}` : "Brouillon"}
+                              {p.revision ? `v${p.revision}` : tr("Brouillon")}
                             </span>
                             {p.policy?.trial && (
-                              <span className="tp-warn">En test</span>
+                              <span className="tp-warn">{tr("En test")}</span>
                             )}
                             {p.draft && (
                               <details className="tp-menu">
@@ -629,15 +632,15 @@ function Library() {
                                     onClick={() => exportPack(p)}
                                   >
                                     {data.admin
-                                      ? "Exporter l’archive portable"
-                                      : "Exporter le brouillon sans instantanés"}
+                                      ? tr("Exporter l’archive portable")
+                                      : tr("Exporter le brouillon sans instantanés")}
                                   </button>
                                   {p.policy && (
                                     <button
                                       type="button"
                                       onClick={() => edit("Historique")}
                                     >
-                                      Historique
+                                      {tr("Historique")}
                                     </button>
                                   )}
                                   {data.admin && (
@@ -646,11 +649,11 @@ function Library() {
                                       type="button"
                                       onClick={() =>
                                         confirm(
-                                          `Supprimer définitivement « ${p.name} » et ses versions pour toute l’équipe ?`,
+                                          tr("Supprimer définitivement « {0} » et ses versions pour toute l’équipe ?", p.name),
                                         ) && run("delete", { id: p.id })
                                       }
                                     >
-                                      Supprimer
+                                      {tr("Supprimer")}
                                     </button>
                                   )}
                                 </div>
@@ -659,34 +662,33 @@ function Library() {
                           </div>
                           {p.description && <p>{p.description}</p>}
                           <Knowledge p={p} />
-                          {delivery(p, data.sync) && (
-                            <small>{delivery(p, data.sync)}</small>
+                          {delivery(p, data.sync, tr.fr) && (
+                            <small>{delivery(p, data.sync, tr.fr)}</small>
                           )}
                           {items && (
                             <small>
-                              {p.draft ? "Brouillon · " : ""}
-                              {items.personas.length} assistants ·{" "}
+                              {p.draft ? tr("Brouillon · ") : ""}
+                              {items.personas.length}{tr(" assistants ·")}{" "}
                               {items.plugins.length} plugins ·{" "}
-                              {Object.keys(items.resources).length} types de
-                              ressources
+                              {Object.keys(items.resources).length}{tr(" types de ressources")}
                             </small>
                           )}
                           {p.items && (
                             <details>
-                              <summary>Contenu publié</summary>
+                              <summary>{tr("Contenu publié")}</summary>
                               {[
                                 ...p.items.personas,
                                 ...p.items.plugins.map(
                                   (x) => `${x.id} (${x.scope})`,
                                 ),
                                 ...p.items.resources,
-                              ].join(" · ") || "Vide"}
+                              ].join(" · ") || tr("Vide")}
                             </details>
                           )}
                           <div className="tp-row">
                             <small className="tp-grow">
                               {modes[p.mode]}
-                              {p.reach && ` · ${p.reach.direct} comptes ciblés`}
+                              {p.reach && tr(" · {0} comptes ciblés", p.reach.direct)}
                             </small>
                             {!!p.policy?.requests.length && (
                               <button
@@ -694,7 +696,7 @@ function Library() {
                                 className="tp-warn"
                                 onClick={() => edit("Accès")}
                               >
-                                {p.policy.requests.length} demandes
+                                {p.policy.requests.length}{tr(" demandes")}
                               </button>
                             )}
                             {p.offered && p.mode !== "required" && (
@@ -707,7 +709,7 @@ function Library() {
                                   })
                                 }
                               >
-                                {p.chosen ? "Désactiver" : "Installer"}
+                                {p.chosen ? tr("Désactiver") : tr("Installer")}
                                 <span className="tp-sr"> {p.name}</span>
                               </button>
                             )}
@@ -718,8 +720,8 @@ function Library() {
                                 onClick={() => run("request", { id: p.id })}
                               >
                                 {p.requested
-                                  ? "Demande envoyée"
-                                  : "Demander l’accès"}
+                                  ? tr("Demande envoyée")
+                                  : tr("Demander l’accès")}
                               </button>
                             )}
                             {p.draft && (
@@ -727,10 +729,10 @@ function Library() {
                                 className="tp-main"
                                 data-pack={p.id}
                                 type="button"
-                                aria-label={`${p.policy ? "Gérer" : "Modifier"} ${p.name}`}
+                                aria-label={`${p.policy ? tr("Gérer") : tr("Modifier")} ${p.name}`}
                                 onClick={() => edit("Général")}
                               >
-                                {p.policy ? "Gérer" : "Modifier"}
+                                {p.policy ? tr("Gérer") : tr("Modifier")}
                               </button>
                             )}
                           </div>
@@ -759,6 +761,7 @@ function Admin({
   tab: string
   mark: (b: boolean) => void
 }) {
+  const { tr } = useDashboardText()
   const [q, search] = useState(""),
     [id, choose] = useState(""),
     [name, rename] = useState(""),
@@ -788,19 +791,19 @@ function Admin({
     return (
       <div className="tp-card">
         <label>
-          Groupes et créateurs
+          {tr("Groupes et créateurs")}
           <select
             value={id}
             onChange={(e) => {
               if (
                 ids === undefined ||
-                confirm("Abandonner les modifications ?")
+                confirm(tr("Abandonner les modifications ?"))
               )
                 reset(e.target.value)
             }}
           >
-            <option value="">Créateurs de packs</option>
-            <option value="new">+ Nouveau groupe</option>
+            <option value="">{tr("Créateurs de packs")}</option>
+            <option value="new">{tr("+ Nouveau groupe")}</option>
             {data.groups.map((g) => (
               <option key={g.id} value={g.id}>
                 {g.name} ({g.members.length})
@@ -810,7 +813,7 @@ function Admin({
         </label>
         {id && (
           <label>
-            Nom du groupe
+            {tr("Nom du groupe")}
             <input
               maxLength={80}
               autoComplete="off"
@@ -826,7 +829,7 @@ function Admin({
         )}
         <Picker
           key={id}
-          title={id ? "Membres" : "Créateurs"}
+          title={id ? tr("Membres") : tr("Créateurs")}
           items={users}
           value={values}
           change={(x) => {
@@ -837,12 +840,12 @@ function Admin({
         />
         {changed && (
           <div className="tp-stack">
-            <strong>Modifications sur le serveur</strong>
-            {!!added.length && <p>Ajouts : {describe(added)}</p>}
-            {!!removed.length && <p>Retraits : {describe(removed)}</p>}
+            <strong>{tr("Modifications sur le serveur")}</strong>
+            {!!added.length && <p>{tr("Ajouts : ")}{describe(added)}</p>}
+            {!!removed.length && <p>{tr("Retraits : ")}{describe(removed)}</p>}
             {group && base.name !== group.name && (
               <p>
-                Nom : {base.name} → {group.name}
+                {tr("Nom : ")}{base.name} → {group.name}
               </p>
             )}
             <button
@@ -858,13 +861,13 @@ function Admin({
                 capture()
               }}
             >
-              Intégrer les changements et vérifier
+              {tr("Intégrer les changements et vérifier")}
             </button>
           </div>
         )}
         <div className="tp-row">
           <button type="button" onClick={() => reset(id)}>
-            Annuler
+            {tr("Annuler")}
           </button>
           <button
             className="tp-main"
@@ -882,7 +885,7 @@ function Admin({
               }
             }}
           >
-            Enregistrer
+            {tr("Enregistrer")}
           </button>
         </div>
       </div>
@@ -891,8 +894,8 @@ function Admin({
     <input
       type="search"
       autoComplete="off"
-      aria-label={`Filtrer ${tab}`}
-      placeholder="Filtrer…"
+      aria-label={tr("Filtrer {0}", packTabLabel(tab, tr.fr))}
+      placeholder={tr("Filtrer…")}
       value={q}
       onChange={(e) => search(e.target.value)}
     />
@@ -903,7 +906,7 @@ function Admin({
         <div className="tp-row">
           {field}
           <button type="button" onClick={() => run("sync")}>
-            Synchroniser tout le monde
+            {tr("Synchroniser tout le monde")}
           </button>
         </div>
         {data.packs
@@ -920,12 +923,12 @@ function Admin({
               <div className="tp-grow">
                 {u.email}
                 <p>
-                  {syncLabel(u.sync)}{" "}
-                  {u.sync?.time && new Date(u.sync.time).toLocaleString()}
+                  {syncLabel(u.sync, tr.fr)}{" "}
+                  {u.sync?.time && new Date(u.sync.time).toLocaleString(tr.locale)}
                 </p>
                 {u.sync && (
                   <small>
-                    Cible : {revisions(u.sync.target, data.packs)} · Appliquée :{" "}
+                    {tr("Cible : ")}{revisions(u.sync.target, data.packs)}{tr(" · Appliquée :")}{" "}
                     {revisions(u.sync.applied, data.packs)}
                   </small>
                 )}
@@ -935,10 +938,10 @@ function Admin({
               </div>
               <button
                 type="button"
-                aria-label={`Relancer la synchronisation de ${u.email}`}
+                aria-label={tr("Relancer la synchronisation de {0}", u.email)}
                 onClick={() => run("sync", { userId: u.id })}
               >
-                Relancer
+                {tr("Relancer")}
               </button>
             </div>
           ))}
@@ -946,7 +949,7 @@ function Admin({
     )
   const logs = data.audit
     .map((x) => [
-      new Date(x.at).toLocaleString(),
+      new Date(x.at).toLocaleString(tr.locale),
       users.find((u) => u.id === x.actor)?.name ?? x.actor,
       x.origin,
       x.op,
@@ -964,7 +967,7 @@ function Admin({
           value={op}
           onChange={(e) => filter(e.target.value)}
         >
-          <option value="">Toutes les actions</option>
+          <option value="">{tr("Toutes les actions")}</option>
           {[...new Set(data.audit.map((x) => x.op))].map((x) => (
             <option key={x}>{x}</option>
           ))}
@@ -987,10 +990,10 @@ function Admin({
             )
           }
         >
-          Exporter CSV ({logs.length})
+          {tr("Exporter CSV (")}{logs.length})
         </button>
       </div>
-      {!logs.length && <p>Aucune activité</p>}
+      {!logs.length && <p>{tr("Aucune activité")}</p>}
       {logs.map(([date, user, origin, action, target], i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: read-only audit entries have no unique event ID
         <div className="tp-row" key={`${date}-${i}`}>

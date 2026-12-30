@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import {
   Children,
   type ReactNode,
@@ -14,6 +15,7 @@ export function AppPages({
   enabled: boolean
   children: ReactNode
 }) {
+  const { tr } = useDashboardText()
   const track = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
   const aligned = useRef<typeof size | null>(null)
@@ -87,7 +89,7 @@ export function AppPages({
           <button
             key={n}
             type="button"
-            aria-label={`Page ${n} sur ${count}`}
+            aria-label={tr("Page {0} sur {1}", n, count)}
             aria-current={active === n - 1 ? "page" : undefined}
             onClick={() =>
               track.current?.scrollTo({

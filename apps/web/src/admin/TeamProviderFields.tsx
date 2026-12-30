@@ -1,3 +1,5 @@
+import { providerText } from "../provider-copy"
+import { useDashboardText } from "../dashboard-language"
 import Select from "@shpaw415/mui-lite/Select"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useLayoutEffect, useState } from "react"
@@ -25,9 +27,10 @@ export function Requirements({ missing, part = "provider", onValidity }: {
   part?: string
   onValidity?: TeamProviderFieldsProps["onValidity"]
 }) {
+  const { tr } = useDashboardText()
   const valid = !missing.length
   useLayoutEffect(() => { onValidity?.(part, valid) }, [onValidity, part, valid])
-  return valid ? null : <small role="status">Required: {missing.join(", ")}</small>
+  return valid ? null : <small role="status">{tr("Required: ")}{missing.map((label) => providerText(label, tr)).join(", ")}</small>
 }
 
 import { automaticEndpoint, clefAccount, clefUrl, followsClef } from "../clef"
@@ -44,6 +47,7 @@ export function TeamProviderFields({
   onValidity,
   onChange,
 }: TeamProviderFieldsProps) {
+  const { tr } = useDashboardText()
   const providerId = values.provider ?? ""
   const spec = specForId(providers, providerId)
   const model = spec
@@ -91,8 +95,7 @@ export function TeamProviderFields({
   if (providers.length === 0) {
     return (
       <Typography variant="caption" color="error">
-        Provider catalog unavailable — the control plane is older than this
-        dashboard. Update it before editing these settings.
+        {tr("Provider catalog unavailable — the control plane is older than this dashboard. Update it before editing these settings.")}
       </Typography>
     )
   }
@@ -101,24 +104,24 @@ export function TeamProviderFields({
     <div className="ob-provider-form">
       <Select
         name={`team-${section}-provider`}
-        label="Provider"
+        label={tr("Provider")}
         value={providerId}
         onSelect={pickProvider}
       >
         {[
           <option key="none" value="">
-            Not set
+            {tr("Not set")}
           </option>,
           ...(providerKnown
             ? []
             : [
                 <option key={providerId} value={providerId}>
-                  {`${providerId} (unsupported)`}
+                  {tr("{0} (unsupported)", providerId)}
                 </option>,
               ]),
           ...providers.map((item) => (
             <option key={item.id} value={item.id}>
-              {item.label}
+              {providerText(item.label, tr)}
             </option>
           )),
         ]}
@@ -140,11 +143,11 @@ export function TeamProviderFields({
           <InventoryPicker
             key={providerId}
             inventory={inventory}
-            label="Model"
+            label={tr("Model")}
             options={spec.models}
             value={model}
             allowCustom={spec.allowCustomModel}
-            placeholder={spec.defaultModel || "Model id"}
+            placeholder={spec.defaultModel || tr("Model id")}
             onChange={(next) => {
               onChange("model", next)
               if (followsClef(providerId, values.endpoint))

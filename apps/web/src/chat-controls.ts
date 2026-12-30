@@ -17,9 +17,14 @@ const EFFORT_LABELS: Record<string, string> = {
   thinking: "Réflexion activée",
 }
 
-export function effortLabel(variant: string): string {
+const EN_EFFORT_LABELS: Record<string, string> = {
+  none: "Off", minimal: "Minimal", low: "Low", medium: "Medium",
+  high: "High", xhigh: "Extra high", max: "Maximum", thinking: "Reasoning on",
+}
+
+export function effortLabel(variant: string, fr = true): string {
   return (
-    EFFORT_LABELS[variant] ?? variant.charAt(0).toUpperCase() + variant.slice(1)
+    (fr ? EFFORT_LABELS : EN_EFFORT_LABELS)[variant] ?? variant.charAt(0).toUpperCase() + variant.slice(1)
   )
 }
 

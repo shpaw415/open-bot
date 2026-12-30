@@ -1,3 +1,4 @@
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -97,7 +98,6 @@ import { usePluginWindow, WindowContext } from "./plugin-window"
 import { usePluginEmbedsOptional } from "./plugin-embed-context"
 import { isDesk, PARAM_PLUGIN_PATH } from "./routes"
 import Stack from "./stack"
-import { APPS_UI } from "./texts"
 import { subscribeThreadInfo, threadInfo } from "./thread-info"
 
 /** What the shell's apps view needs to know about the install-list fetch. */
@@ -245,6 +245,7 @@ function usePageData(
   tab: PluginTab,
   options?: { passive?: boolean; enabled?: boolean },
 ): PageDataState & { asleep: boolean } {
+  const liveText = useDashboardTextRef()
   const passive = options?.passive === true
   const enabled = options?.enabled !== false
   const [data, setData] = useState<Record<string, unknown>>({})
@@ -311,7 +312,7 @@ function usePageData(
           setError(
             caught instanceof Error
               ? caught.message
-              : "could not reach the app's data",
+              : liveText.current.tr("could not reach the app's data"),
           )
         })
         .finally(() => {
@@ -331,7 +332,7 @@ function usePageData(
       alive = false
       clearTimeout(retry)
     }
-  }, [tab.pluginId, tab.dataUrl, pollSeconds, nonce, passive, enabled])
+  }, [tab.pluginId, tab.dataUrl, pollSeconds, nonce, passive, enabled, liveText])
   const reload = useMemo(
     () => () => {
       setAsleep(false)
@@ -342,7 +343,7 @@ function usePageData(
   return { data, loading, error, asleep, reload }
 }
 
-function PageTabSkeleton() {
+function PageTabSkeleton({ fr }: { fr: boolean }) {
   return (
     <Stack spacing={2} aria-busy="true">
       <Box className="ob-skeleton" sx={{ height: 24, width: 220 }} />
@@ -356,7 +357,7 @@ function PageTabSkeleton() {
         ))}
       </Stack>
       <Box className="ob-skeleton" sx={{ height: 120, borderRadius: "12px" }} />
-      <output className="ob-sr-status">Loading app</output>
+      <output className="ob-sr-status">{fr ? "Chargement de l’application" : "Loading app"}</output>
     </Stack>
   )
 }
@@ -453,7 +454,7 @@ export function PageTab({
             {tab.title}
           </Typography>
         )}
-        {loading && !hasData ? <PageTabSkeleton /> : null}
+        {loading && !hasData ? <PageTabSkeleton fr={fr} /> : null}
         {!loading && error ? (
           <Alert severity={hasData ? "warning" : "error"}>
             {hasData
@@ -619,6 +620,7 @@ const FRAME_SKELETON_MAX_MS = 8_000
 const PLUGIN_DB_POLL_MS = 30_000
 
 function AppTabSkeleton({ tab }: { tab: PluginTab }) {
+  const { tr } = useDashboardText()
   return (
     <Box
       sx={{ height: "100%", width: "100%", p: 2, boxSizing: "border-box" }}
@@ -627,13 +629,13 @@ function AppTabSkeleton({ tab }: { tab: PluginTab }) {
       <Stack spacing={1.5}>
         <div className="ob-library-row">
           <AppTileIcon icon={tab.icon} name={tab.title} size={24} />
-          Ouverture de {tab.title}…
+          {tr("Ouverture de ")}{tab.title}…
         </div>
         <Box
           className="ob-skeleton"
           sx={{ height: "70%", minHeight: 260, borderRadius: "12px" }}
         />
-        <output className="ob-sr-status">Opening app</output>
+        <output className="ob-sr-status">{tr("Opening app")}</output>
       </Stack>
     </Box>
   )
@@ -646,6 +648,7 @@ function AppTabError({
   message: string
   onRetry: () => void
 }) {
+  const { tr } = useDashboardText()
   return (
     <Stack
       alignItems="center"
@@ -654,13 +657,13 @@ function AppTabError({
       sx={{ height: "100%", p: 3, textAlign: "center" }}
     >
       <Typography variant="subtitle1" component="h1">
-        This app did not open
+        {tr("This app did not open")}
       </Typography>
       <Typography variant="body2" color="textSecondary" sx={{ maxWidth: 440 }}>
         {message}
       </Typography>
       <Button variant="outlined" onClick={onRetry}>
-        Retry
+        {tr("Retry")}
       </Button>
     </Stack>
   )
@@ -1021,6 +1024,7 @@ function useFrameUiBridge(
   expanded: boolean,
   paneKind: "primary" | "secondary" | "modal" | "widget",
 ) {
+  const { tr } = useDashboardText()
   const seen = useRef(new Set<string>())
   const liveMeta = useRef({
     pluginName,
@@ -1164,7 +1168,7 @@ function useFrameUiBridge(
             kind: "plugin",
             id: pluginId,
             pluginId,
-            label: `Plugin · ${meta.pluginName || pluginId}`,
+            label: tr("Plugin · {0}", meta.pluginName || pluginId),
             pluginHasMessagesRead: meta.uiPerm.hasMessagesRead,
           },
           op,
@@ -1231,6 +1235,7 @@ export type AppTabProps = {
 const noopPost = () => {}
 
 function AppTabFrame({ tab, surface, passive = false, launch = null, identity = "", onNavigate, onClose, onPaneWidth, onWake, waking = false }: AppTabProps) {
+  const { tr } = useDashboardText()
   const restrictedSurface = isRestrictedSurface(surface)
   const [documentFrame, setDocumentFrame] = useState({ url: "", staticRevision: "", staticTab: "" })
   // Static frames have no bridge URL or frameRef, including after navigation.
@@ -1782,7 +1787,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         const message =
           caught instanceof Error
             ? caught.message
-            : "the app server did not answer"
+            : (fr ? "Le serveur de l’application n’a pas répondu" : "the app server did not answer")
         if (soft && current) {
           setReconnecting(true)
           return
@@ -2769,7 +2774,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     surface?.kind === "floating" || surface?.kind === "modal"
   if (compactSurface && phase === "minting") return null
   if (compactSurface && (phase === "error" || !src))
-    return <button type="button" title={error} onClick={() => setNonce(n => n + 1)}>Retry</button>
+    return <button type="button" title={error} onClick={() => setNonce(n => n + 1)}>{fr ? "Réessayer" : "Retry"}</button>
   if (phase === "minting") return <AppTabSkeleton tab={tab} />
   if (desktopAsleep && phase === "error") {
     return (
@@ -2842,7 +2847,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   if (phase === "error" || !src)
     return (
       <AppTabError
-        message={error || "The app server could not be reached."}
+        message={error || tr("The app server could not be reached.")}
         onRetry={() => desk ? host.open(tab.key) : setNonce((n) => n + 1)}
       />
     )
@@ -2906,7 +2911,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             pointerEvents: "none",
           }}
         >
-          Dashboard updated — reloading…
+          {tr("Dashboard updated — reloading…")}
         </Typography>
       ) : null}
       {!compactSurface && reconnecting ? (
@@ -3053,6 +3058,7 @@ export function PluginTabView({
 }
 
 function AppsLoadState({ status }: { status: PluginsViewStatus }) {
+  const { tr } = useDashboardText()
   return (
     <Stack
       spacing={2}
@@ -3061,7 +3067,7 @@ function AppsLoadState({ status }: { status: PluginsViewStatus }) {
     >
       {status.status === "loading" ? (
         <>
-          <output className="ob-sr-status">Loading apps</output>
+          <output className="ob-sr-status">{tr("Loading apps")}</output>
           <Stack
             direction="row"
             spacing={2}
@@ -3082,15 +3088,15 @@ function AppsLoadState({ status }: { status: PluginsViewStatus }) {
       {status.status === "error" ? (
         <>
           <Typography variant="subtitle1" component="h1">
-            Apps could not load
+            {tr("Apps could not load")}
           </Typography>
           <Typography variant="body2" color="textSecondary">
             {status.error ||
-              "The installed plugin list did not load. Nothing is broken on this page — the request failed."}
+              tr("The installed plugin list did not load. Nothing is broken on this page — the request failed.")}
           </Typography>
           <Box>
             <Button variant="outlined" onClick={() => void status.refresh()}>
-              Retry
+              {tr("Retry")}
             </Button>
           </Box>
         </>
@@ -3105,24 +3111,25 @@ function AppsLoadState({ status }: { status: PluginsViewStatus }) {
  * never replaces them.
  */
 function AppsStaleBanner({ status }: { status: PluginsViewStatus }) {
+  const { tr } = useDashboardText()
   if (status.status !== "error") return null
   return (
     <Alert severity="warning" sx={{ m: 1 }}>
-      {status.error || "The installed plugin list could not refresh."}
+      {status.error || tr("The installed plugin list could not refresh.")}
       <Box sx={{ mt: 1 }}>
         <Button
           size="small"
           variant="outlined"
           onClick={() => void status.refresh()}
         >
-          Retry
+          {tr("Retry")}
         </Button>
       </Box>
     </Alert>
   )
 }
 
-function kindLabel(tab: PluginTab): string {
+function kindLabel(tab: PluginTab, APPS_UI: ReturnType<typeof useDashboardText>["APPS_UI"]): string {
   if (tab.kind === "app") return APPS_UI.kindApp
   if (tab.kind === "iframe") return APPS_UI.kindIframe
   return APPS_UI.kindPage
@@ -3148,6 +3155,7 @@ function AppTileButton({
   onOpen: (tab: PluginTab) => void
   onToggleFavorite: (tab: PluginTab) => void
 }) {
+  const { APPS_UI, tr } = useDashboardText()
   return (
     <div className="ob-app-tile-wrap">
       <button
@@ -3183,7 +3191,7 @@ function AppTileButton({
         <span className="ob-app-name">
           <strong>{tab.title}</strong>
           <small>
-            {tab.pluginName === tab.title ? kindLabel(tab) : tab.pluginName}
+            {tab.pluginName === tab.title ? kindLabel(tab, APPS_UI) : tab.pluginName}
           </small>
         </span>
         {description && (
@@ -3194,7 +3202,7 @@ function AppTileButton({
         <button
           type="button"
           className="ob-app-fav ob-app-more"
-          aria-label={`Options de ${tab.title}`}
+          aria-label={tr("Options de {0}", tab.title)}
           onClick={() => onDetails(tab)}
         >
           <MoreVertIcon width={18} height={18} />
@@ -3294,6 +3302,7 @@ function AppsLauncher({
   onManagePlugins: () => void
   onDesktop?: () => void
 }) {
+  const { APPS_UI, tr } = useDashboardText()
   const [query, setQuery] = useState("")
   const desktopLabel = useContext(French) ? "Mode bureau" : "Desktop Mode"
   const [folderId, setFolderId] = useState<string | null>(null)
@@ -3354,10 +3363,10 @@ function AppsLauncher({
         const label = (item: (typeof entries)[number]) =>
           item.type === "app"
             ? (byKey.get(item.key)?.title ?? "")
-            : item.name || "Dossier"
+            : item.name || tr("Dossier")
         if (order === "name")
           entries.sort((a, b) =>
-            label(a).localeCompare(label(b), "fr", { numeric: true }),
+            label(a).localeCompare(label(b), tr.locale, { numeric: true }),
           )
         if (order === "recent") {
           const dates = new Map(recents.map((r) => [r.key, r.at]))
@@ -3387,7 +3396,7 @@ function AppsLauncher({
             >
               <AppsStaleBanner status={status} />
               <div className="ob-library-row">
-                <h1>Applications</h1>
+                <h1>{tr.label("nav.apps")}</h1>
                 {onDesktop && (
                   <button type="button" onClick={onDesktop} aria-label={desktopLabel} title={desktopLabel}>
                     <ComputerIcon width={21} height={21} />
@@ -3399,7 +3408,7 @@ function AppsLauncher({
                     <button
                       type="button"
                       aria-label={
-                        showSearch ? "Fermer la recherche" : APPS_UI.filter
+                        showSearch ? tr("Fermer la recherche") : APPS_UI.filter
                       }
                       aria-expanded={showSearch}
                       onClick={() =>
@@ -3414,7 +3423,7 @@ function AppsLauncher({
                     </button>
                     <button
                       type="button"
-                      aria-label="Options des applications"
+                      aria-label={tr("Options des applications")}
                       aria-expanded={tools}
                       onClick={() => {
                         setQuery("")
@@ -3502,13 +3511,13 @@ function AppsLauncher({
                   {tools && (
                     <>
                       <select
-                        aria-label="Trier les applications"
+                        aria-label={tr("Trier les applications")}
                         value={order}
                         onChange={(e) => setOrder(e.target.value)}
                       >
-                        <option value="custom">Mon ordre</option>
-                        <option value="name">Nom A–Z</option>
-                        <option value="recent">Récentes</option>
+                        <option value="custom">{tr("Mon ordre")}</option>
+                        <option value="name">{tr("Nom A–Z")}</option>
+                        <option value="recent">{tr("Récentes")}</option>
                       </select>
                       <button
                         type="button"
@@ -3523,10 +3532,10 @@ function AppsLauncher({
                           } catch {}
                         }}
                       >
-                        Liste
+                        {tr("Liste")}
                       </button>
                       <button type="button" disabled={!edit} onClick={edit}>
-                        Organiser
+                        {tr("Organiser")}
                       </button>
                       {mobile && (
                         <button type="button" onClick={onManagePlugins}>
@@ -3575,7 +3584,7 @@ function AppsLauncher({
                       </button>
                     )}
                     <h2>
-                      {current ? current.name || "Dossier" : APPS_UI.allApps}
+                      {current ? current.name || tr("Dossier") : APPS_UI.allApps}
                     </h2>
                   </div>
                 )}
@@ -3598,7 +3607,7 @@ function AppsLauncher({
                           <FolderIcon width={44} height={44} />
                           <span className="ob-app-name">
                             <strong>{label(item)}</strong>
-                            <small>{item.items.length} applications</small>
+                            <small>{item.items.length}{tr(" applications")}</small>
                           </span>
                         </button>
                       )
@@ -3628,7 +3637,7 @@ function AppsLauncher({
                       onClick={onAddPlugin}
                     >
                       <AddIcon width={32} height={32} />
-                      Ajouter
+                      {tr("Ajouter")}
                     </button>
                   )}
                 </AppPages>
@@ -3643,7 +3652,7 @@ function AppsLauncher({
                   <DialogContent>
                     <div className="ob-library-options">
                       <strong>
-                        {details.pluginName} · {kindLabel(details)}
+                        {details.pluginName} · {kindLabel(details, APPS_UI)}
                       </strong>
                       {details.pluginDescription}
                       <Button
@@ -3653,7 +3662,7 @@ function AppsLauncher({
                           onOpen(details)
                         }}
                       >
-                        Ouvrir
+                        {tr("Ouvrir")}
                       </Button>
                       {embeds?.openModal && (
                         <Button
@@ -3673,7 +3682,7 @@ function AppsLauncher({
                             onSplit(details)
                           }}
                         >
-                          Ouvrir en écran partagé
+                          {tr("Ouvrir en écran partagé")}
                         </Button>
                       )}
                       <Button
@@ -3683,8 +3692,8 @@ function AppsLauncher({
                         }}
                       >
                         {favorites.includes(details.key)
-                          ? "Retirer des favoris"
-                          : "Ajouter aux favoris"}
+                          ? tr("Retirer des favoris")
+                          : tr("Ajouter aux favoris")}
                       </Button>
                       {edit && (
                         <Button
@@ -3693,7 +3702,7 @@ function AppsLauncher({
                             edit()
                           }}
                         >
-                          Organiser les dossiers
+                          {tr("Organiser les dossiers")}
                         </Button>
                       )}
                       <Button
@@ -3707,13 +3716,13 @@ function AppsLauncher({
                     </div>
                   </DialogContent>
                   <DialogActions>
-                    <Button onClick={() => setDetails(null)}>Fermer</Button>
+                    <Button onClick={() => setDetails(null)}>{tr("Fermer")}</Button>
                   </DialogActions>
                 </AccessibleDialog>
               )}
               {status.refreshing ? (
                 <Typography variant="caption" color="textSecondary">
-                  Actualisation…
+                  {tr("Actualisation…")}
                 </Typography>
               ) : null}
             </div>
@@ -3738,6 +3747,7 @@ function OpenAppHeader({
   onToggleFavorite: (tab: PluginTab) => void
   onOpenConfig?: () => void
 }) {
+  const { APPS_UI } = useDashboardText()
   return (
     <Stack
       direction="row"
@@ -3784,7 +3794,7 @@ function OpenAppHeader({
           color="textSecondary"
           sx={{ lineHeight: 1.2 }}
         >
-          {tab.pluginName} · {kindLabel(tab)}
+          {tab.pluginName} · {kindLabel(tab, APPS_UI)}
         </Typography>
       </Box>
       <Box sx={{ flex: 1 }} />
@@ -3864,6 +3874,7 @@ export function PluginAppsView({
   /** Resize the split around this pane (a page asked for a share). */
   onPaneWidth?: (share: number) => void
 }) {
+  const { tr } = useDashboardText()
   const [favorites, setFavorites] = useState<string[]>(() => readFavorites())
   const [recents, setRecents] = useState<AppRecent[]>(() => readRecents())
   const [configOpenFor, setConfigOpenFor] = useState<string | null>(null)
@@ -3960,10 +3971,7 @@ export function PluginAppsView({
       >
         <Stack spacing={1.5}>
           <Typography variant="body2" color="textSecondary">
-            Aucune application pour l’instant. Les extensions qui livrent une
-            page de tableau de bord apparaissent ici une fois installées et
-            activées; certaines extensions fonctionnent directement dans les
-            conversations, sans interface.
+            {tr("Aucune application pour l’instant. Les extensions qui livrent une page de tableau de bord apparaissent ici une fois installées et activées; certaines extensions fonctionnent directement dans les conversations, sans interface.")}
           </Typography>
           <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
             <Button
@@ -3971,15 +3979,15 @@ export function PluginAppsView({
               startIcon={<AddIcon width={18} height={18} />}
               onClick={() => onAddPlugin()}
             >
-              Ajouter une application
+              {tr("Ajouter une application")}
             </Button>
             <Button variant="outlined" onClick={() => onManagePlugins()}>
-              Gérer les extensions
+              {tr("Gérer les extensions")}
             </Button>
           </Stack>
           {status.refreshing ? (
             <Typography variant="caption" color="textSecondary">
-              Actualisation…
+              {tr("Actualisation…")}
             </Typography>
           ) : null}
         </Stack>

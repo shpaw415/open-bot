@@ -1,3 +1,5 @@
+import { localizeField, providerText } from "./provider-copy"
+import { useDashboardText } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Divider from "@shpaw415/mui-lite/Divider"
@@ -163,8 +165,9 @@ function loadedSide(
 }
 
 export function VoiceProvider({suggestedVoice}: {suggestedVoice?:string} = {}) {
+  const { tr } = useDashboardText()
   return (
-    <ProviderEditor<VoiceForm> path="/api/voice" title="Voice">
+    <ProviderEditor<VoiceForm> path="/api/voice" title={tr("Voice")}>
       {(editor) => <VoiceDraft {...editor} suggestedVoice={suggestedVoice} />}
     </ProviderEditor>
   )
@@ -207,6 +210,7 @@ function useVoiceInventory(
 }
 
 function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<VoiceForm> & {suggestedVoice?:string}) {
+  const { tr } = useDashboardText()
   const providers = initial.providers ?? []
   const [sttDraft, setStt] = useState(() =>
     loadedSide(providers, "stt", initial.stt),
@@ -304,12 +308,12 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
             },
       ),
     })
-    saved(shared ? "Saved your voice and languages." : "Saved voice settings.")
+    saved(shared ? tr("Saved your voice and languages.") : tr("Saved voice settings."))
   }
 
   async function remove() {
     await api("/api/voice", { method: "DELETE" })
-    saved("Removed voice settings.")
+    saved(tr("Removed voice settings."))
   }
 
   const mic = initial.stt?.ready ?? (shared ? stt.hasKey || !!stt.keySource : !!stt.provider)
@@ -324,18 +328,18 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
           .join(" + "),
         color: "success" as const,
       }
-    : { label: initial.stt?.override || initial.tts?.override ? "Unavailable" : "Not set" }
+    : { label: initial.stt?.override || initial.tts?.override ? tr("Unavailable") : tr("Not set") }
   function overrideNotice(kind: VoiceKind) {
     const override = initial[kind]?.override
     if (!override) return null
     return override.model ? (
       <Alert severity="info">
-        {kind === "stt" ? "Microphone" : "Playback"} uses {override.model} from Config → Providers.
-        {kind === "tts" ? " The voice is Alloy." : ""} Clear the override to use the provider below.
+        {kind === "stt" ? "Microphone" : tr("Playback")}{tr(" uses ")}{override.model}{tr(" from Config → Providers.")}
+        {kind === "tts" ? tr(" The voice is Alloy.") : ""}{tr(" Clear the override to use the provider below.")}
       </Alert>
     ) : (
       <Alert severity="warning">
-        The selected {kind.toUpperCase()} model is unavailable. Change or clear it in Config → Providers.
+        {tr("The selected ")}{kind.toUpperCase()}{tr(" model is unavailable. Change or clear it in Config → Providers.")}
       </Alert>
     )
   }
@@ -372,63 +376,61 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
   return (
     <ConfigSection
       icon={<MicIcon />}
-      title="Voice"
-      description="Speech to text for the composer microphone and the voice that reads answers out loud in your browser. Pick a provider per side — only the fields, models and voices that provider takes are shown. Cloudflare and xAI reuse their vault key when no key is typed here."
-      status={dirty ? { label: "Unsaved" } : status}
+      title={tr("Voice")}
+      description={tr("Speech to text for the composer microphone and the voice that reads answers out loud in your browser. Pick a provider per side — only the fields, models and voices that provider takes are shown. Cloudflare and xAI reuse their vault key when no key is typed here.")}
+      status={dirty ? { label: tr("Unsaved") } : status}
     >
       <div className="ob-provider-form">
         {error ? <Alert severity="error">{error}</Alert> : null}
         {shared ? (
           <Alert severity="info">
-            Managed by your admin — the team's shared speech providers apply to
-            everyone. Your voice and languages stay yours. Contact your admin to change a model.
+            {tr("Managed by your admin — the team's shared speech providers apply to everyone. Your voice and languages stay yours. Contact your admin to change a model.")}
           </Alert>
         ) : null}
-        <Typography variant="subtitle2">Speech to text (microphone)</Typography>
+        <Typography variant="subtitle2">{tr("Speech to text (microphone)")}</Typography>
         {overrideNotice("stt")}
         <VoiceSide
           {...sideProps("stt", stt, setStt, sttSpec, sttVault)}
         />
         <Divider />
-        <Typography variant="subtitle2">Text to speech (read aloud)</Typography>
+        <Typography variant="subtitle2">{tr("Text to speech (read aloud)")}</Typography>
         {overrideNotice("tts")}
         <VoiceSide
           {...sideProps("tts", tts, setTts, ttsSpec, ttsVault)}
         />
         {tts.model === "@cf/myshell-ai/melotts" && (
           <Alert severity="warning">
-            MeloTTS has retired. {shared ? "Ask your admin to replace it." : "Choose an Aura model and speaker for your language."}
+            {tr("MeloTTS has retired. ")}{shared ? tr("Ask your admin to replace it.") : tr("Choose an Aura model and speaker for your language.")}
           </Alert>
         )}
         {mismatch && (
           <Alert severity="warning">
-            This voice speaks {ttsProfile?.language}. Choose a matching language or speech model.
-          </Alert>
+            {tr("This voice speaks ")}{ttsProfile?.language}{tr(". Choose a matching language or speech model.")}</Alert>
         )}
         <Stack {...tourTarget("voice.language")} spacing={2}>
           <Select
             name="stt-language"
-            label="Transcription language"
+            label={tr("Transcription language")}
             value={sttLanguage}
             disabled={busy}
             onSelect={setSttLanguage}
           >
             {voiceLanguages.map(([code, label]) => (
               <option key={code} value={code}>
-                {code === "auto" ? "Detect automatically" : label}
+                {code === "auto" ? tr("Detect automatically") : label}
               </option>
             ))}
           </Select>
           <Select
             name="tts-language"
-            label="Playback language"
+            label={tr("Playback language")}
             value={ttsLanguage}
             disabled={busy}
             onSelect={setTtsLanguage}
           >
             {voiceLanguages.map(([code, label]) => (
               <option key={code} value={code}>
-                {code === "auto" ? "Provider default" : label}
+                {code === "auto" ? tr("Provider default") : label}
               </option>
             ))}
           </Select>
@@ -442,11 +444,11 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
             }
             onClick={() => void run(save)}
           >
-            Save voice
+            {tr("Save voice")}
           </Button>
           {dirty && (
             <Button disabled={busy} onClick={cancel}>
-              Cancel
+              {tr("Cancel")}
             </Button>
           )}
           {shared ? null : initial.stt?.provider || initial.tts?.provider ? (
@@ -456,18 +458,18 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
               onClick={() => {
                 if (
                   window.confirm(
-                    "Remove both speech providers and reset voice preferences?",
+                    tr("Remove both speech providers and reset voice preferences?"),
                   )
                 )
                   void run(remove)
               }}
             >
-              Remove
+              {tr("Remove")}
             </Button>
           ) : null}
         </Stack>
         {dirty ? (
-          <small>Save or cancel changes before testing.</small>
+          <small>{tr("Save or cancel changes before testing.")}</small>
         ) : (
           !busy && (
             <VoiceTests stt={mic} tts={playback} />
@@ -485,6 +487,7 @@ async function readResponseError(response: Response, fallback: string) {
 }
 
 export function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
+  const { tr } = useDashboardText()
   const current = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState("")
@@ -505,19 +508,19 @@ export function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
     setSample("")
     try {
       if (kind === "stt") {
-        setMessage("Waiting for microphone permission…")
+        setMessage(tr("Waiting for microphone permission…"))
         const audio = await recordSample(signal, () =>
-          setMessage("Recording for 3 seconds. Speak now…"),
+          setMessage(tr("Recording for 3 seconds. Speak now…")),
         )
         signal.throwIfAborted()
-        if (!audio.size) throw new Error("No audio recorded.")
+        if (!audio.size) throw new Error(tr("No audio recorded."))
         const form = new FormData()
         form.append(
           "audio",
           audio,
           `sample.${audio.type.includes("mp4") ? "mp4" : audio.type.includes("ogg") ? "ogg" : "webm"}`,
         )
-        setMessage("Transcribing…")
+        setMessage(tr("Transcribing…"))
         const response = await fetch("/api/stt", {
           method: "POST",
           body: form,
@@ -527,7 +530,7 @@ export function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
           throw new Error(
             await readResponseError(
               response,
-              `Transcription failed (${response.status}). Check your speech provider.`,
+              tr("Transcription failed ({0}). Check your speech provider.", response.status),
             ),
           )
         }
@@ -535,34 +538,34 @@ export function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
         if (!signal.aborted)
           setMessage(
             body.text?.trim()
-              ? `Transcript: ${body.text}`
-              : "No speech detected. Try again.",
+              ? tr("Transcript: {0}", body.text)
+              : tr("No speech detected. Try again."),
           )
       } else {
-        setMessage("Generating voice sample…")
+        setMessage(tr("Generating voice sample…"))
         const response = await fetch("/api/tts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: "Hello, this is a voice test." }),
+          body: JSON.stringify({ text: tr("Hello, this is a voice test.") }),
           signal,
         })
         if (!response.ok) {
           throw new Error(
             await readResponseError(
               response,
-              `Speech generation failed (${response.status}). Check your speech provider.`,
+              tr("Speech generation failed ({0}). Check your speech provider.", response.status),
             ),
           )
         }
         const audio = await response.blob()
         signal.throwIfAborted()
-        if (!audio.size) throw new Error("No audio received.")
+        if (!audio.size) throw new Error(tr("No audio received."))
         setSample(URL.createObjectURL(audio))
-        setMessage("Sample ready. Press play to listen.")
+        setMessage(tr("Sample ready. Press play to listen."))
       }
     } catch (e) {
       if (!signal.aborted)
-        setMessage(e instanceof Error ? e.message : "Test failed. Try again.")
+        setMessage(e instanceof Error ? e.message : tr("Test failed. Try again."))
     } finally {
       if (current.current === controller) {
         current.current = null
@@ -574,19 +577,17 @@ export function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
   return (
     <Stack spacing={1}>
       <small>
-        Tests use the active configuration and may incur provider charges. The
-        microphone test records and sends 3 seconds of audio for transcription.
-        Playback sends “Hello, this is a voice test.”
+        {tr("Tests use the active configuration and may incur provider charges. The microphone test records and sends 3 seconds of audio for transcription. Playback sends “Hello, this is a voice test.”")}
       </small>
       <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
         {stt && (
           <Button disabled={busy} onClick={() => void test("stt")}>
-            Test microphone
+            {tr("Test microphone")}
           </Button>
         )}
         {tts && (
           <Button disabled={busy} onClick={() => void test("tts")}>
-            Test playback
+            {tr("Test playback")}
           </Button>
         )}
         {busy && (
@@ -595,10 +596,10 @@ export function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
               current.current?.abort()
               current.current = null
               setBusy(false)
-              setMessage("Test canceled.")
+              setMessage(tr("Test canceled."))
             }}
           >
-            Cancel test
+            {tr("Cancel test")}
           </Button>
         )}
       </Stack>
@@ -606,11 +607,11 @@ export function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
       {sample && (
         // biome-ignore lint/a11y/useMediaCaption: the full text of this fixed speech sample is displayed above
         <audio
-          aria-label="Voice sample"
+          aria-label={tr("Voice sample")}
           controls
           src={sample}
           style={{ maxWidth: "100%" }}
-          onError={() => setMessage("The browser could not play this sample.")}
+          onError={() => setMessage(tr("The browser could not play this sample."))}
         />
       )}
     </Stack>
@@ -648,6 +649,7 @@ function VoiceSide({
   onPickModel,
   busy,
 }: VoiceSideProps) {
+  const { tr } = useDashboardText()
   const voices = kind === "tts" ? voicesFor(spec, state.model) : undefined
   const keyKept = state.hasKey && state.provider === state.savedProvider
   const missing = missingRequired(state, spec, inventory)
@@ -658,35 +660,35 @@ function VoiceSide({
       <Select
         {...(kind === 'stt' ? tourTarget('voice.stt') : tourTarget('voice.tts'))}
         name={`${kind}-provider`}
-        label={`${kind.toUpperCase()} provider`}
+        label={tr("{0} provider", kind.toUpperCase())}
         value={state.provider}
         disabled={providers.length === 0 || shared || busy}
         onSelect={onPickProvider}
       >
         {[
           <option key="none" value="">
-            Not set
+            {tr("Not set")}
           </option>,
           ...providers
             .filter((item) => item.kind === kind)
             .map((item) => (
               <option key={item.id} value={item.id}>
-                {item.label}
+                {providerText(item.label, tr)}
               </option>
             )),
         ]}
       </Select>
       {!shared && missing.length > 0 && (
-        <small role="status">Required: {missing.join(", ")}</small>
+        <small role="status">{tr("Required: ")}{missing.map((label) => providerText(label, tr)).join(", ")}</small>
       )}
       {spec ? (
         <>
-          {spec.fields.map((field) =>
+          {spec.fields.map((field) => localizeField(field, tr)).map((field) =>
             field.key === "accountId" ? (
               <div key={field.key} data-ob-ui-protected="true">
                 <TextField
                   label={
-                    accountLocked ? `${field.label} (from vault)` : field.label
+                    accountLocked ? tr("{0} (from vault)", field.label) : field.label
                   }
                   value={state.accountId}
                   placeholder={field.placeholder}
@@ -706,9 +708,9 @@ function VoiceSide({
                 <TextField
                   label={
                     locked
-                      ? keyKept ? "Using a saved override" : "Using the vault key"
+                      ? keyKept ? tr("Using a saved override") : tr("Using the vault key")
                       : keyKept
-                        ? `${field.label} (blank keeps the saved key)`
+                        ? tr("{0} (blank keeps the saved key)", field.label)
                         : field.label
                   }
                   type="password"
@@ -722,7 +724,7 @@ function VoiceSide({
                 />
                 {(locked || checked) && !shared ? (
                   <VaultOverrideCheckbox
-                    label={`Override ${kind.toUpperCase()} key`}
+                    label={tr("Override {0} key", kind.toUpperCase())}
                     checked={checked}
                     disabled={busy}
                     onChange={(next) => {
@@ -749,7 +751,7 @@ function VoiceSide({
               }}
               options={voiceModelOptions(spec)}
               allowCustom={false}
-              label={`${kind.toUpperCase()} model`}
+              label={tr("{0} model", kind.toUpperCase())}
               value={state.model}
               disabled={shared || busy}
               onChange={onPickModel}
@@ -761,7 +763,7 @@ function VoiceSide({
               <Select
                 {...tourTarget('voice.speaker')}
                 name={`${kind}-voice`}
-                label="Voice"
+                label={tr("Voice")}
                 disabled={busy}
                 value={state.voiceCustom ? CUSTOM_VOICE : state.voice}
                 onSelect={(id) => {
@@ -781,7 +783,7 @@ function VoiceSide({
                   ...(voices.allowCustom
                     ? [
                         <option key={CUSTOM_VOICE} value={CUSTOM_VOICE}>
-                          Custom voice ID…
+                          {tr("Custom voice ID…")}
                         </option>,
                       ]
                     : []),
@@ -789,10 +791,10 @@ function VoiceSide({
               </Select>
               {voices.allowCustom && state.voiceCustom ? (
                 <TextField
-                  label="Custom voice ID"
+                  label={tr("Custom voice ID")}
                   disabled={busy}
                   value={state.voice}
-                  placeholder="Cloned voice id"
+                  placeholder={tr("Cloned voice id")}
                   onChange={(event) => {
                     set({ ...state, voice: event.currentTarget.value })
                   }}

@@ -3639,7 +3639,11 @@ async function api(
   const authHeaders = inventory || workspaceKind ? { "cache-control": "no-store" } : undefined
   if (!user)
     return json(
-      { error: "unauthorized", reason: sessionAuthError(req, db) },
+      {
+        error: "unauthorized",
+        reason: sessionAuthError(req, db),
+        ...(url.pathname === "/api/me" && { language: instanceLanguage(db) }),
+      },
       401,
       authHeaders,
     )
@@ -7151,6 +7155,8 @@ async function api(
       )
     }
     db.setSetting("language", body.language)
+    for (const account of db.listUsers())
+      if (!account.disabled) hub.emit(account.id, { type: "language.changed" })
     // Fan out: every enabled plugin's config file gains the new language.
     // Sync failures stay pending (the queue flushes at desktop-up) and are
     // reported instead of failing the save.

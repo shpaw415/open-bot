@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
@@ -88,6 +89,7 @@ function PowerNote({
   onWake?: () => void
   light: boolean
 }) {
+  const { tr } = useDashboardText()
   if (power === "awake") return null
   return (
     <>
@@ -98,14 +100,14 @@ function PowerNote({
         role="status"
       >
         {power === "asleep"
-          ? "Desktop asleep"
+          ? tr("Desktop asleep")
           : power === "expired"
-            ? "Preview expired"
-            : "Waking the desktop…"}
+            ? tr("Preview expired")
+            : tr("Waking the desktop…")}
       </Typography>
       {power === "asleep" || power === "expired" ? (
         <Button size="small" variant="text" onClick={onWake}>
-          {power === "expired" ? "Reload" : "Wake"}
+          {power === "expired" ? tr("Reload") : tr("Wake")}
         </Button>
       ) : null}
     </>
@@ -130,12 +132,13 @@ export function PreviewEmbed({
   src: string
   onOpen: () => void
 }) {
+  const { tr } = useDashboardText()
   return (
     <div className="ob-preview">
       <PreviewFrame src={src} title="preview" />
       <div className="ob-preview-open">
         <Button size="small" variant="contained" onClick={onOpen}>
-          Open
+          {tr("Open")}
         </Button>
       </div>
     </div>
@@ -161,6 +164,7 @@ export function PreviewPane({
   power?: PreviewPower
   onWake?: () => void
 }) {
+  const { tr } = useDashboardText()
   return (
     <>
       <div className="ob-preview-split" onPointerDown={onDrag} />
@@ -172,14 +176,14 @@ export function PreviewPane({
           className="ob-preview-bar"
         >
           <Typography variant="caption" sx={{ flex: 1 }}>
-            Preview
+            {tr("Preview")}
           </Typography>
           <PowerNote power={power} onWake={onWake} light={false} />
           <Button size="small" variant="text" onClick={onFullscreen}>
-            Full screen
+            {tr("Full screen")}
           </Button>
           <Button size="small" variant="text" onClick={onClose}>
-            Close
+            {tr("Close")}
           </Button>
         </Stack>
         <PreviewFrame src={src} title="preview" />
@@ -199,15 +203,16 @@ export function PreviewOverlay({
   power?: PreviewPower
   onWake?: () => void
 }) {
+  const { tr } = useDashboardText()
   return (
     <div className="ob-preview-overlay">
       <Stack direction="row" spacing={1} alignItems="center">
         <Typography variant="caption" sx={{ flex: 1, color: "#fff" }}>
-          Preview
+          {tr("Preview")}
         </Typography>
         <PowerNote power={power} onWake={onWake} light />
         <Button size="small" variant="contained" onClick={onClose}>
-          Close
+          {tr("Close")}
         </Button>
       </Stack>
       <PreviewFrame src={src} title="preview" />

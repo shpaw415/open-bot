@@ -1,3 +1,4 @@
+import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
 import { type RefObject, useLayoutEffect, useRef, useState } from "react"
 import { connectLive, type LiveState } from "./live-assist"
@@ -21,6 +22,7 @@ export function LiveAssist({
   onPoint?: (x: number, y: number) => void
   previewPoint?: (x?: number, y?: number) => void
 }) {
+  const { tr } = useDashboardText()
   const session = useRef<ReturnType<typeof connectLive> | null>(null)
   const [state, set] = useState<LiveState>({ phase: "ended", message: "" })
   const [voice, setVoice] = useState(false)
@@ -79,7 +81,7 @@ export function LiveAssist({
       <div style={{ ...row, justifyContent: "space-between" }}>
         <strong>
           {ended
-            ? "OpenAI Realtime"
+            ? tr("OpenAI Realtime")
             : fr
               ? "● Partage en direct"
               : "● Sharing desktop"}
@@ -91,7 +93,7 @@ export function LiveAssist({
             close()
           }}
         >
-          {ended ? (fr ? "Fermer" : "Close") : "Stop · Esc"}
+          {ended ? (fr ? "Fermer" : "Close") : tr("Stop · Esc")}
         </Button>
       </div>
       <output style={{ maxHeight: 110, overflow: "auto", flexShrink: 0 }}>

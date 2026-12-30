@@ -1023,7 +1023,7 @@ export default function Desktop({
           aria-label={t("Apps", "Applications")}
           onClick={showApps}
         >
-          <span aria-hidden="true">▦</span> Apps
+          <span aria-hidden="true">▦</span> {t("Apps", "Applications")}
         </button>
         <button
           type="button"

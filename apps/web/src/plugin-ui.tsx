@@ -1,3 +1,4 @@
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import type { AppearanceState, PluginAppearance } from "../../../packages/plugin-kit/src/appearance"
 import Box from "@shpaw415/mui-lite/Box"
 import Paper from "@shpaw415/mui-lite/Paper"
@@ -450,6 +451,7 @@ export function useInstalledPlugins(opts?: {
   /** Account id the data belongs to; switching it invalidates and reloads. */
   identity?: string | null
 }): PluginsStore {
+  const liveText = useDashboardTextRef()
   const active = opts?.active ?? true
   const identity = opts?.identity ?? null
   const [state, dispatch] = useReducer(pluginsReducer, undefined, () => ({
@@ -490,13 +492,13 @@ export function useInstalledPlugins(opts?: {
       dispatch({
         type: "failure",
         error:
-          caught instanceof Error ? caught.message : "failed to load plugins",
+          caught instanceof Error ? caught.message : liveText.current.tr("failed to load plugins"),
         identity: forIdentity,
         seq,
       })
       throw caught
     }
-  }, [])
+  }, [liveText])
 
   // Ordinary consumers display failures from the store. History restoration
   // needs an affirmative response for the current account and request.
@@ -678,6 +680,7 @@ export function PluginCardView({
   card: PluginCardSpec
   data: Record<string, unknown>
 }) {
+  const { tr } = useDashboardText()
   const kind = card.kind
   if (kind === "markdown") {
     return (
@@ -713,7 +716,7 @@ export function PluginCardView({
     if (rows.length === 0) {
       return (
         <Typography variant="body2" color="textSecondary">
-          {resolveSpecField(card.emptyText, data) || "No data yet"}
+          {resolveSpecField(card.emptyText, data) || tr("No data yet")}
         </Typography>
       )
     }
@@ -763,7 +766,7 @@ export function PluginCardView({
     if (items.length === 0) {
       return (
         <Typography variant="body2" color="textSecondary">
-          {resolveSpecField(card.emptyText, data) || "No data yet"}
+          {resolveSpecField(card.emptyText, data) || tr("No data yet")}
         </Typography>
       )
     }

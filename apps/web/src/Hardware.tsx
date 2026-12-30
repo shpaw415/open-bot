@@ -1,3 +1,4 @@
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import IconButton from "@shpaw415/mui-lite/IconButton"
@@ -32,11 +33,12 @@ type HardwareStats = {
 
 const POLL_MS = 10_000
 
-function formatBytes(value: number) {
-  if (value >= 1024 * 1024 * 1024)
-    return `${(value / (1024 * 1024 * 1024)).toFixed(1)} GB`
-  if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`
-  return `${Math.max(0, Math.round(value / 1024))} KB`
+function formatBytes(value: number, fr: boolean) {
+  const scale = value >= 1024 ** 3 ? 3 : value >= 1024 ** 2 ? 2 : 1
+  const units = fr ? ["Ko", "Mo", "Go"] : ["KB", "MB", "GB"]
+  const amount = Math.max(0, value / 1024 ** scale)
+  const digits = scale === 1 ? 0 : 1
+  return amount.toLocaleString(fr ? "fr-CA" : "en-CA", { minimumFractionDigits: digits, maximumFractionDigits: digits }) + " " + units[scale - 1]
 }
 
 function formatClock(at: number) {
@@ -97,7 +99,7 @@ function Meter({
   )
 }
 
-function historyOption(history: DesktopSample[], theme: ChartColors) {
+function historyOption(history: DesktopSample[], theme: ChartColors, fr: boolean) {
   const labels = history.map((sample) => formatClock(sample.at))
   const axis = {
     axisLabel: { color: theme.text },
@@ -124,7 +126,7 @@ function historyOption(history: DesktopSample[], theme: ChartColors) {
     xAxis: { type: "category", data: labels, ...axis },
     yAxis: { type: "value", max: 100, ...axis },
     series: [
-      series("Disk %", (sample) => {
+      series(fr ? "Disque %" : "Disk %", (sample) => {
         const max = sample.diskTotal || 1
         return Math.min(100, (sample.diskUsed / max) * 100)
       }),
@@ -141,6 +143,8 @@ function historyOption(history: DesktopSample[], theme: ChartColors) {
 }
 
 export function Hardware() {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const [stats, setStats] = useState<HardwareStats | null>(null)
   const [error, setError] = useState("")
   const themeRef = useRef<HTMLDivElement>(null)
@@ -148,6 +152,7 @@ export function Hardware() {
     text: "#1c1b1f",
   })
   const theme = useChartColors(defaultTheme)
+  const fr = tr.base === "fr"
 
   const refreshing = useRef(false)
   const load = useCallback((passive = false) => {
@@ -159,12 +164,12 @@ export function Hardware() {
         setError("")
       })
       .catch((caught) =>
-        setError(caught instanceof Error ? caught.message : "load failed"),
+        setError(caught instanceof Error ? caught.message : liveText.current.tr("load failed")),
       )
       .finally(() => {
         refreshing.current = false
       })
-  }, [])
+  }, [liveText])
 
   useEffect(() => {
     load()
@@ -198,34 +203,31 @@ export function Hardware() {
         <Stack direction="row" spacing={1} alignItems="center">
           <MemoryIcon />
           <Typography variant="subtitle1" sx={{ flex: 1 }}>
-            Hardware
+            {tr("Hardware")}
           </Typography>
-          <IconButton size="small" onClick={() => load()} aria-label="refresh">
+          <IconButton size="small" onClick={() => load()} aria-label={tr("refresh")}>
             <RefreshIcon />
           </IconButton>
         </Stack>
       </div>
       <Typography variant="caption" color="textSecondary">
-        Disk, memory, and processor usage for this desktop container. Disk is
-        what this desktop wrote: its writable layer plus the /home/agent and
-        /usr/local volumes — not the whole host drive. Sampled every 30 seconds;
-        history resets when the control plane restarts.
-        {updated > 0 ? ` Last sample ${formatClock(updated)}.` : ""}
+        {tr("Disk, memory, and processor usage for this desktop container. Disk is what this desktop wrote: its writable layer plus the /home/agent and /usr/local volumes — not the whole host drive. Sampled every 30 seconds; history resets when the control plane restarts.")}
+        {updated > 0 ? tr(" Last sample {0}.", formatClock(updated)) : ""}
       </Typography>
       {error ? (
         <Alert severity="error">
-          {stats ? "Showing previous readings. " : ""}
+          {stats ? tr("Showing previous readings. ") : ""}
           {error}
         </Alert>
       ) : null}
       {stats && sample && (stats.cached || stats.phase !== "running") && (
         <Alert severity="info">
           {stats.phase === "sleeping"
-            ? "Desktop asleep."
+            ? tr("Desktop asleep.")
             : stats.phase === "starting"
-              ? "Desktop starting."
-              : "Live sample unavailable."}{" "}
-          Showing the last recorded values.
+              ? tr("Desktop starting.")
+              : tr("Live sample unavailable.")}{" "}
+          {tr("Showing the last recorded values.")}
         </Alert>
       )}
       {error && !stats ? null : stats === null ? (
@@ -235,10 +237,10 @@ export function Hardware() {
       ) : sample === null ? (
         <Typography variant="body2" color="textSecondary" sx={{ p: 2 }}>
           {stats.phase === "starting"
-            ? "The desktop is starting — numbers appear in a few seconds."
+            ? tr("The desktop is starting — numbers appear in a few seconds.")
             : stats.phase === "sleeping"
-              ? "The desktop is asleep. No hardware numbers yet."
-              : "The desktop is running. No sample available yet — retrying automatically."}
+              ? tr("The desktop is asleep. No hardware numbers yet.")
+              : tr("The desktop is running. No sample available yet — retrying automatically.")}
         </Typography>
       ) : (
         <>
@@ -248,34 +250,34 @@ export function Hardware() {
             sx={{ flexWrap: "wrap", rowGap: 1 }}
           >
             <Meter
-              label="Disk"
+              label={tr("Disk")}
               percent={diskPercent}
               caption={
                 diskMax > 0
-                  ? `${formatBytes(sample.diskUsed)} used · ${formatBytes(diskMax)} ${stats.diskMaxBytes ? "configured reference" : "host filesystem size"} (not an enforced quota)`
-                  : `${formatBytes(sample.diskUsed)} used by this desktop`
+                  ? tr("{0} used · {1} {2} (not an enforced quota)", formatBytes(sample.diskUsed, fr), formatBytes(diskMax, fr), stats.diskMaxBytes ? (fr ? "référence configurée" : "configured reference") : (fr ? "taille du système de fichiers hôte" : "host filesystem size"))
+                  : tr("{0} used by this desktop", formatBytes(sample.diskUsed, fr))
               }
             />
             <Meter
               label="RAM"
               percent={memPercent}
-              caption={`${formatBytes(sample.memUsed)} of ${formatBytes(sample.memMax)}`}
+              caption={tr("{0} of {1}", formatBytes(sample.memUsed, fr), formatBytes(sample.memMax, fr))}
             />
             <Meter
-              label="Processor"
+              label={tr("Processor")}
               percent={cpuPercent}
-              caption={`${(sample.cpuPercent / 100).toFixed(2)} cores of ${cpus}`}
+              caption={tr("{0} cores of {1}", (sample.cpuPercent / 100).toFixed(2), cpus)}
             />
           </Stack>
           <Paper variant="outlined" sx={{ p: 1.5 }}>
-            <Typography variant="subtitle2">Last 30 minutes</Typography>
+            <Typography variant="subtitle2">{tr("Last 30 minutes")}</Typography>
             {stats.history.length < 2 ? (
               <Typography variant="caption" color="textSecondary">
-                Collecting history — the chart fills in as samples arrive.
+                {tr("Collecting history — the chart fills in as samples arrive.")}
               </Typography>
             ) : (
               <ChartView
-                option={historyOption(stats.history, theme)}
+                option={historyOption(stats.history, theme, fr)}
                 height={240}
               />
             )}

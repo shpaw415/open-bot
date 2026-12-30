@@ -1,12 +1,12 @@
 import { catalogCopy, parsePluginSection } from "./plugin-catalog"
 import type { PluginTab } from "./plugin-tabs"
 import {
-  CONFIG_GROUPS,
-  CONFIG_TAB_LABELS,
+  configLabels,
   type ConfigTab,
   isConfigTab,
 } from "./routes"
-import { NAV } from "./texts"
+import { createTexts } from "./texts"
+import { translator } from "./translate"
 import type { Box } from "./tour-targets"
 
 export type TourTrailSegment = {
@@ -15,7 +15,7 @@ export type TourTrailSegment = {
   /** Optional user-language gloss when the shell control is rendered in another language. */
   gloss?: string
   /** Optional BCP-47 language tag for `ui` when it differs from the user's tour language. */
-  uiLang?: "fr" | "en"
+  uiLang?: string
   /** True for non-clickable section headings (omitted on compact mobile trails). */
   groupHeading?: boolean
 }
@@ -56,56 +56,10 @@ export type NavLandmarks = {
   scrollTarget?: HTMLElement
 }
 
-const EN_NAV: Record<keyof typeof NAV, string> = {
-  home: "Home",
-  chat: "Conversations",
-  apps: "Apps",
-  automations: "Automations",
-  projects: "Projects",
-  media: "Media",
-  settings: "Settings",
-  help: "Help",
-  admin: "Admin",
-}
+// Narration follows the guide. Trails identify the controls on screen,
+// including any navigation labels from the selected language pack.
+const builtins = { fr: createTexts(translator("fr")), en: createTexts(translator("en")) }
 
-const EN_CONFIG_GROUPS: Record<string, string> = {
-  account: "Account & preferences",
-  assistant: "Assistant",
-  connexions: "Services & connections",
-  capabilities: "Capabilities",
-  plugins: "Plugins",
-  avance: "Environment & security",
-}
-
-const EN_CONFIG_TABS: Record<ConfigTab, string> = {
-  providers: "AI services",
-  keys: "API keys",
-  chat: "Model & reasoning",
-  memory: "Memory",
-  nav: "Browser assistant",
-  media: "Media generation",
-  voice: "Voice",
-  language: "Plugin language",
-  personas: "Custom assistants",
-  packs: "Team packs",
-  "team-projects": "Team projects",
-  skills: "Skills",
-  appearance: "Appearance",
-  plugins: "Plugins",
-  mcp: "Advanced connections",
-  workers: "Workers",
-  endpoints: "Public access & webhooks",
-  backup: "Backup",
-  hardware: "Resource usage",
-  processes: "Processes",
-  reports: "Reports",
-  security: "Agent protection",
-  sandbox: "Sandbox",
-  account: "Sign-in & security",
-  notifications: "Notifications",
-}
-
-/** Admin.tsx hardcodes English tab labels regardless of account language. */
 const ADMIN_TAB_LABELS: Record<string, { ui: string; fr: string; en: string }> =
   {
     people: { ui: "People", fr: "Utilisateurs", en: "People" },
@@ -135,7 +89,7 @@ const RESERVED_SEGMENTS = new Set([
 function segment(
   ui: string,
   userLabel?: string,
-  options?: { uiLang?: "fr" | "en"; groupHeading?: boolean },
+  options?: { uiLang?: string; groupHeading?: boolean },
 ): TourTrailSegment {
   const same =
     !userLabel || userLabel.trim().toLowerCase() === ui.trim().toLowerCase()
@@ -242,15 +196,19 @@ export function resolveTourLocation(
     mobile?: boolean
     /** Actual language rendered by localized views like Plugins.tsx (`me.language === "fr"`). */
     uiFr?: boolean
+    dashboard?: ReturnType<typeof createTexts>
   },
 ): TourPageLocation {
   const { path, search } = normalizePath(rawPage)
   const params = new URLSearchParams(search)
   const pageKey = tourPageKey(rawPage)
-  const uiFr = options?.uiFr ?? fr
+  const uiFr = options?.dashboard?.tr.base ? options.dashboard.tr.fr : options?.uiFr ?? fr
+  const uiLang = uiFr ? "fr" : "en"
+  const { NAV, tr } = options?.dashboard?.tr.base ? options.dashboard : builtins[uiLang]
+  const spoken = builtins[fr ? "fr" : "en"]
+  const navWord = (key: keyof typeof NAV) => spoken.NAV[key]
   const navSeg = (key: keyof typeof NAV) =>
-    segment(NAV[key], fr ? NAV[key] : EN_NAV[key], { uiLang: "fr" })
-  const navWord = (key: keyof typeof NAV) => (fr ? NAV[key] : EN_NAV[key])
+    segment(NAV[key], navWord(key), { uiLang: NAV[key] === builtins[uiLang].NAV[key] ? uiLang : tr.locale })
 
   if (pageKey === "/") {
     return {
@@ -285,9 +243,9 @@ export function resolveTourLocation(
   if (pageKey === "/automations") {
     const isNew = params.get("job") === "new"
     const modalSeg = segment(
-      "Nouvelle automatisation",
+      uiFr ? "Nouvelle automatisation" : "New automation",
       fr ? "Nouvelle automatisation" : "New automation",
-      { uiLang: "fr" },
+      { uiLang },
     )
     return {
       pageKey,
@@ -325,18 +283,18 @@ export function resolveTourLocation(
     const trail = options?.mobile
       ? [
           navSeg("chat"),
-          segment("Environnement", fr ? "Environnement" : "Environment", {
-            uiLang: "fr",
+          segment(uiFr ? "Environnement" : "Environment", fr ? "Environnement" : "Environment", {
+            uiLang,
           }),
-          segment("Ouvrir le bureau", fr ? "Ouvrir le bureau" : "Open desktop", {
-            uiLang: "fr",
+          segment(uiFr ? "Ouvrir le bureau" : "Open desktop", fr ? "Ouvrir le bureau" : "Open desktop", {
+            uiLang,
           }),
         ]
       : [navSeg("chat"), segment(fr ? "icône Bureau" : "Desktop icon")]
     return {
       pageKey,
       pageLabel: label,
-      uiPageLabel: fr ? "Bureau" : "Desktop",
+      uiPageLabel: tr.label("nav.desktop"),
       trail,
     }
   }
@@ -357,14 +315,14 @@ export function resolveTourLocation(
     const tabMeta = ADMIN_TAB_LABELS[tab]
     const explicitTab = Boolean(rawTab && rawTab in ADMIN_TAB_LABELS)
     const tabSeg = explicitTab
-      ? segment(tabMeta.ui, fr ? tabMeta.fr : tabMeta.en, { uiLang: "en" })
+      ? segment(tabMeta[uiLang], fr ? tabMeta.fr : tabMeta.en, { uiLang })
       : undefined
     const rootWord = navWord("admin")
     const tabWord = explicitTab ? (fr ? tabMeta.fr : tabMeta.en) : ""
     return {
       pageKey,
       pageLabel: tabWord ? `${rootWord} · ${tabWord}` : rootWord,
-      uiPageLabel: explicitTab ? tabMeta.ui : NAV.admin,
+      uiPageLabel: explicitTab ? tabMeta[uiLang] : NAV.admin,
       trail: tabSeg ? [navSeg("admin"), tabSeg] : [navSeg("admin")],
       primaryNav: "admin",
       tabNav: `admin:${tab}`,
@@ -385,22 +343,22 @@ export function resolveTourLocation(
       }
     }
     if (isConfigTab(segmentKey) && segmentKey !== "cron") {
+      const { CONFIG_TAB_LABELS, CONFIG_GROUPS } = configLabels(tr)
+      const narration = configLabels(spoken.tr)
       const group = CONFIG_GROUPS.find((g) => g.tabs.includes(segmentKey))
       const uiTab = CONFIG_TAB_LABELS[segmentKey]
-      const userTab = fr ? uiTab : (EN_CONFIG_TABS[segmentKey] ?? uiTab)
+      const userTab = narration.CONFIG_TAB_LABELS[segmentKey]
       const trail: TourTrailSegment[] = [navSeg("settings")]
       if (group) {
         const uiGroup = group.label
-        const userGroup = fr
-          ? uiGroup
-          : (EN_CONFIG_GROUPS[group.key] ?? uiGroup)
+        const userGroup = narration.CONFIG_GROUPS.find(g => g.key === group.key)?.label ?? uiGroup
         if (uiGroup.toLowerCase() !== uiTab.toLowerCase()) {
           trail.push(
-            segment(uiGroup, userGroup, { uiLang: "fr", groupHeading: true }),
+            segment(uiGroup, userGroup, { uiLang, groupHeading: true }),
           )
         }
       }
-      trail.push(segment(uiTab, userTab, { uiLang: "fr" }))
+      trail.push(segment(uiTab, userTab, { uiLang }))
       let tabNav: string | undefined
       let pageLabel = userTab
       let uiPageLabel = uiTab

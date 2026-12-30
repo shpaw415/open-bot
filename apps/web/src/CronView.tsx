@@ -1,3 +1,5 @@
+import { sourceText } from "./translate"
+import { useDashboardText, useDashboardTextRef } from "./dashboard-language"
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -180,21 +182,25 @@ export function intervalFromSeconds(
 }
 
 /** "Tous les 2 jours" / "Toutes les heures" — real French, no "les 1". */
-export function intervalLabel(seconds: number): string {
+export function intervalLabel(seconds: number, tr = sourceText): string {
   const interval = intervalFromSeconds(seconds)
-  if (!interval || interval.unit === "seconds") return `Toutes les ${seconds} secondes`
+  if (!tr.fr) {
+    if (!interval) return `Every ${seconds} seconds`
+    return interval.value === "1" ? "Every " + interval.unit.slice(0, -1) : `Every ${interval.value} ${interval.unit}`
+  }
+  if (!interval || interval.unit === "seconds") return tr("Toutes les {0} secondes", seconds)
   const n = Number(interval.value)
   if (interval.unit === "days")
-    return n > 1 ? `Tous les ${n} jours` : "Tous les jours"
+    return n > 1 ? tr("Tous les {0} jours", n) : tr("Tous les jours")
   const unit = interval.unit === "hours" ? "heures" : "minutes"
-  return n > 1 ? `Toutes les ${n} ${unit}` : `Toutes les ${unit}`
+  return n > 1 ? tr("Toutes les {0} {1}", n, unit) : tr("Toutes les {0}", unit)
 }
 
-function cronRunLabel(kind: CronJobInfo["runKind"]): string {
+function cronRunLabel(kind: CronJobInfo["runKind"], tr = sourceText): string {
   if (kind === "script") return "script"
-  if (kind === "both") return "script puis instruction"
-  if (kind === "auto") return "script, agent si sollicité"
-  return "instruction"
+  if (kind === "both") return tr("script puis instruction")
+  if (kind === "auto") return tr("script, agent si sollicité")
+  return tr.fr ? "instruction" : "prompt"
 }
 
 function cronModelValue(job: {
@@ -204,8 +210,8 @@ function cronModelValue(job: {
   return job.providerId && job.modelId ? `${job.providerId}/${job.modelId}` : ""
 }
 
-function cronModelLabel(job: CronJobInfo, models: Model[]): string {
-  if (!job.providerId || !job.modelId) return "modèle par défaut"
+function cronModelLabel(job: CronJobInfo, models: Model[], tr = sourceText): string {
+  if (!job.providerId || !job.modelId) return tr("modèle par défaut")
   const match = models.find(
     (item) =>
       item.providerID === job.providerId && item.modelID === job.modelId,
@@ -241,6 +247,7 @@ function GuardActiveIssues({
   pluginId: string
   onOpenThread?: (id: string) => void
 }) {
+  const { tr } = useDashboardText()
   const [issues, setIssues] = useState<GuardActiveIssue[] | null>(null)
   const [loadError, setLoadError] = useState("")
   const [reloadSeq, setReloadSeq] = useState(0)
@@ -270,7 +277,7 @@ function GuardActiveIssues({
           setLoadError(
             e instanceof Error && e.message
               ? e.message
-              : "Impossible de charger les signalements en cours.",
+              : tr("Impossible de charger les signalements en cours."),
           )
         }
       })
@@ -296,7 +303,7 @@ function GuardActiveIssues({
       )
       setIssues((prev) => (prev ?? []).filter((item) => item.id !== issueId))
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Action impossible")
+      setError(e instanceof Error ? e.message : tr("Action impossible"))
     } finally {
       setBusyId(null)
     }
@@ -306,7 +313,7 @@ function GuardActiveIssues({
     return (
       <div className="ob-guard-active" data-ob-ui-protected="true">
         <Typography variant="caption" color="textSecondary">
-          Chargement des signalements en cours…
+          {tr("Chargement des signalements en cours…")}
         </Typography>
       </div>
     )
@@ -323,7 +330,7 @@ function GuardActiveIssues({
             variant="text"
             onClick={() => setReloadSeq((n) => n + 1)}
           >
-            Réessayer
+            {tr("Réessayer")}
           </Button>
         </div>
       </div>
@@ -334,7 +341,7 @@ function GuardActiveIssues({
   return (
     <div className="ob-guard-active" data-ob-ui-protected="true">
       <Typography variant="caption" color="textSecondary">
-        Signalements en cours ({issues.length})
+        {tr("Signalements en cours (")}{issues.length})
       </Typography>
       {error ? (
         <Typography variant="caption" color="error">
@@ -345,7 +352,7 @@ function GuardActiveIssues({
         <div key={item.id} className="ob-guard-active-row">
           <Typography variant="body2">
             <strong>{item.title}</strong> · {item.kind} · {item.hits}×
-            {item.threadDeleted ? " · fil supprimé" : ""}
+            {item.threadDeleted ? tr(" · fil supprimé") : ""}
           </Typography>
           <div className="ob-guard-active-actions">
             {item.threadId && onOpenThread ? (
@@ -355,7 +362,7 @@ function GuardActiveIssues({
                 disabled={anyBusy}
                 onClick={() => onOpenThread(item.threadId!)}
               >
-                Ouvrir le fil
+                {tr("Ouvrir le fil")}
               </Button>
             ) : null}
             <Button
@@ -367,7 +374,7 @@ function GuardActiveIssues({
                 void act(item.id, "reopen")
               }}
             >
-              Rouvrir
+              {tr("Rouvrir")}
             </Button>
             <Button
               size="small"
@@ -378,7 +385,7 @@ function GuardActiveIssues({
                 void act(item.id, "resolve")
               }}
             >
-              Marquer résolu
+              {tr("Marquer résolu")}
             </Button>
             <Button
               size="small"
@@ -390,7 +397,7 @@ function GuardActiveIssues({
                 void act(item.id, "wontfix")
               }}
             >
-              Ne pas corriger
+              {tr("Ne pas corriger")}
             </Button>
           </div>
         </div>
@@ -453,30 +460,30 @@ export function filterCronJobs(
  * Human schedule summary. The engine runs cron in UTC and intervals as
  * durations — the label says exactly that, with the zone named for dates.
  */
-function jobScheduleSummary(job: CronJobInfo): string {
+function jobScheduleSummary(job: CronJobInfo, tr = sourceText): string {
   const preset = job.kind === "cron" && parsePreset(job.cronExpr ?? "")
-  if (!preset) return cronScheduleLabel(job)
-  const days = ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"]
+  if (!preset) return cronScheduleLabel(job, tr)
+  const days = !tr.fr ? ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] : ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"]
   const frequency = {
-    daily: "Tous les jours",
-    weekdays: "Du lundi au vendredi",
-    weekly: `Chaque ${days[preset.weekday]}`,
-    monthly: `Le ${preset.monthDay} du mois`,
+    daily: tr("Tous les jours"),
+    weekdays: tr("Du lundi au vendredi"),
+    weekly: `${tr.fr ? "Chaque" : "Every"} ${days[preset.weekday]}`,
+    monthly: tr("Le {0} du mois", preset.monthDay),
   }[preset.kind]
-  return `${frequency} à ${preset.time} UTC`
+  return `${frequency} ${tr.fr ? "à" : "at"} ${preset.time} UTC`
 }
 
-export function cronScheduleLabel(job: CronJobInfo): string {
+export function cronScheduleLabel(job: CronJobInfo, tr = sourceText): string {
   if (job.kind === "cron")
-    return `Expression cron (UTC) : ${job.cronExpr ?? ""}`
-  if (job.kind === "every") return intervalLabel(job.everySeconds ?? 0)
-  return `Une seule fois, le ${formatFrWhen(job.atMs)}`
+    return tr("Expression cron (UTC) : {0}", job.cronExpr ?? "")
+  if (job.kind === "every") return intervalLabel(job.everySeconds ?? 0, tr)
+  return tr("Une seule fois, le {0}", formatFrWhen(job.atMs, tr))
 }
 
 /** Full, accessible date for the summary line. */
-function formatFrFull(ts: number | null): string {
+function formatFrFull(ts: number | null, tr = sourceText): string {
   if (!ts) return "—"
-  return formatFrWhen(ts)
+  return formatFrWhen(ts, tr)
 }
 
 export function CronView({
@@ -487,6 +494,8 @@ export function CronView({
   /** Opens the job's delivery thread (where its results are published). */
   onOpenThread?: (sessionId: string) => void
 }) {
+  const liveText = useDashboardTextRef()
+  const { tr } = useDashboardText()
   const mobile = useMobile()
   const { subscribe } = useEventStream(true)
   const [jobs, setJobs] = useState<CronJobInfo[]>([])
@@ -537,12 +546,12 @@ export function CronView({
       rows.sort((a, b) => (b.lastRunAt ?? 0) - (a.lastRunAt ?? 0))
     if (order === "name")
       rows.sort((a, b) =>
-        cronDisplayName(a).localeCompare(cronDisplayName(b), "fr", {
+        cronDisplayName(a).localeCompare(cronDisplayName(b), tr.locale, {
           numeric: true,
         }),
       )
     return rows
-  }, [groups, status, order])
+  }, [tr, groups, status, order])
   const searchingJobs =
     deferredJobQuery.trim() !== "" || status !== "all" || category !== "all"
   const historyRows = useMemo(
@@ -683,8 +692,8 @@ export function CronView({
       // "no automations".
       setLoadError(
         caught instanceof Error
-          ? describeCronError(caught.message).message
-          : "chargement impossible",
+          ? describeCronError(caught.message, liveText.current.tr.fr ? "fr" : "en").message
+          : liveText.current.tr("chargement impossible"),
       )
     }).finally(() => {
       if (request !== jobsRequest.current) return
@@ -693,23 +702,23 @@ export function CronView({
       done.resolve()
     })
     return done.promise
-  }, [])
+  }, [liveText])
 
   const loadNotices = useCallback(async () => {
     const request = ++noticesRequest.current
     try {
       const body = await api<unknown>("/api/cron/notices", { cache: "no-store" })
       if (request !== noticesRequest.current) return
-      if (!Array.isArray(body)) throw new Error("unexpected response shape")
+      if (!Array.isArray(body)) throw new Error(liveText.current.tr("unexpected response shape"))
       setNotices(body.filter((item) => item?.summary?.trim()))
       setNoticesError("")
     } catch (caught) {
       if (request !== noticesRequest.current) return
       setNoticesError(
-        caught instanceof Error ? caught.message : "chargement impossible",
+        caught instanceof Error ? caught.message : liveText.current.tr("chargement impossible"),
       )
     }
-  }, [])
+  }, [liveText])
 
   const scheduleJobs = useDebounced(() => void loadJobs(), 300)
   const scheduleNotices = useDebounced(() => void loadNotices(), 300)
@@ -900,19 +909,19 @@ export function CronView({
   /** Honest one-line summary of what will be saved. */
   const scheduleSummary = useMemo(() => {
     if (kind === "once") {
-      if (!at) return "Choisissez une date et une heure."
+      if (!at) return tr("Choisissez une date et une heure.")
       const ts = localInputToMs(at)
-      if (ts == null) return "Date invalide."
-      if (ts <= Date.now()) return "La date choisie est dans le passé."
-      return `Une seule exécution, le ${formatFrFull(ts)} (${localZone}).`
+      if (ts == null) return tr("Date invalide.")
+      if (ts <= Date.now()) return tr("La date choisie est dans le passé.")
+      return tr("Une seule exécution, le {0} ({1}).", formatFrFull(ts, tr), localZone)
     }
     if (kind === "interval") {
-      if (!everySeconds) return "Intervalle invalide — saisissez un nombre entier pour une durée de 1 minute à 1 an."
-      return `${intervalLabel(everySeconds)} — l’intervalle est une durée; il ne suit pas une heure fixe locale.`
+      if (!everySeconds) return tr("Intervalle invalide — saisissez un nombre entier pour une durée de 1 minute à 1 an.")
+      return tr("{0} — l’intervalle est une durée; il ne suit pas une heure fixe locale.", intervalLabel(everySeconds, tr))
     }
     if (cronError(expr)) return ""
-    return `Horaire en UTC · Fuseau local : ${localZone}.`
-  }, [kind, at, everySeconds, expr])
+    return tr("Horaire en UTC · Fuseau local : {0}.", localZone)
+  }, [tr, kind, at, everySeconds, expr])
 
   /**
    * True when every schedule field still holds exactly what the form opened
@@ -948,11 +957,11 @@ export function CronView({
     else if (kind === "once") {
       const ts = localInputToMs(at)
       if (!at || ts == null || atMsToLocalInput(ts) !== at) {
-        setFormError("Choisissez une date et une heure valides.")
+        setFormError(tr("Choisissez une date et une heure valides."))
         return
       }
       if (ts <= Date.now()) {
-        setFormError("La date choisie est dans le passé.")
+        setFormError(tr("La date choisie est dans le passé."))
         return
       }
       schedule = { kind: "at", atMs: ts }
@@ -992,7 +1001,7 @@ export function CronView({
         window.dispatchEvent(new CustomEvent('ob-tour-job-created',{detail:scheduleTarget.current?.closest('[role=dialog]')}))
       }
       setFeedback(
-        `« ${name.trim()} » : automatisation ${editId ? "mise à jour" : "créée"}.`,
+        tr.fr ? `« ${name.trim()} » : automatisation ${editId ? "mise à jour" : "créée"}.` : `“${name.trim()}”: automation ${editId ? "updated" : "created"}.`,
       )
       setPristine(null)
       closeForm()
@@ -1002,10 +1011,10 @@ export function CronView({
       if (editId) endJob(editId)
       setFormError(
         caught instanceof Error
-          ? describeCronError(caught.message).message
+          ? describeCronError(caught.message, tr.fr ? "fr" : "en").message
           : editId
-            ? "échec de la modification"
-            : "échec de la création",
+            ? tr("échec de la modification")
+            : tr("échec de la création"),
       )
     } finally {
       setSaving(false)
@@ -1022,12 +1031,12 @@ export function CronView({
         body: JSON.stringify({ enabled: !job.enabled }),
       })
       setFeedback(
-        `« ${cronDisplayName(job)} » : ${job.enabled ? "mise en pause" : "réactivation"} enregistrée.`,
+        tr("« {0} » : {1} enregistrée.", cronDisplayName(job), job.enabled ? (tr.fr ? "mise en pause" : "pause") : (tr.fr ? "réactivation" : "resume")),
       )
       await loadJobs()
     } catch (caught) {
       setError(
-        `« ${cronDisplayName(job)} » : ${caught instanceof Error ? describeCronError(caught.message).message : "échec"}`,
+        `« ${cronDisplayName(job)} » : ${caught instanceof Error ? describeCronError(caught.message, tr.fr ? "fr" : "en").message : tr("échec")}`,
       )
     } finally {
       endJob(job.id)
@@ -1042,13 +1051,13 @@ export function CronView({
       const response = await api<{ ok: boolean }>(`/api/cron/${job.id}/run`, {
         method: "POST",
       })
-      if (!response?.ok) throw new Error("Réponse inattendue du serveur.")
-      setFeedback(`« ${cronDisplayName(job)} » : demande d’exécution acceptée.`)
+      if (!response?.ok) throw new Error(tr("Réponse inattendue du serveur."))
+      setFeedback(tr("« {0} » : demande d’exécution acceptée.", cronDisplayName(job)))
     } catch (caught) {
       const detail =
         caught instanceof Error
-          ? describeCronError(caught.message).message
-          : "Exécution non confirmée. Vérifiez les résultats avant de relancer."
+          ? describeCronError(caught.message, tr.fr ? "fr" : "en").message
+          : tr("Exécution non confirmée. Vérifiez les résultats avant de relancer.")
       setError(`« ${cronDisplayName(job)} » : ${detail}`)
     } finally {
       await Promise.all([loadJobs(), loadNotices()])
@@ -1064,13 +1073,13 @@ export function CronView({
     try {
       await api(`/api/cron/${target.id}`, { method: "DELETE" })
       setDeleteTarget(null)
-      setFeedback(`« ${cronDisplayName(target)} » supprimée.`)
+      setFeedback(tr("« {0} » supprimée.", cronDisplayName(target)))
       await Promise.all([loadJobs(), loadNotices()])
     } catch (caught) {
       setDeleteError(
         caught instanceof Error
-          ? describeCronError(caught.message).message
-          : "échec",
+          ? describeCronError(caught.message, tr.fr ? "fr" : "en").message
+          : tr("échec"),
       )
     } finally {
       endJob(target.id)
@@ -1100,7 +1109,7 @@ export function CronView({
             {cronDisplayName(job)}
           </Typography>
           <span className="automation-state" data-active={job.enabled}>
-            {job.enabled ? "Active" : "En pause"}
+            {job.enabled ? "Active" : tr("En pause")}
           </span>
           {busy ? (
             <CircularProgress size={1.2} />
@@ -1110,8 +1119,8 @@ export function CronView({
               checked={job.enabled}
               aria-label={
                 job.enabled
-                  ? `Mettre en pause ${job.name}`
-                  : `Réactiver ${job.name}`
+                  ? tr("Mettre en pause {0}", job.name)
+                  : tr("Réactiver {0}", job.name)
               }
               onChange={() => void toggleJob(job)}
             />
@@ -1128,18 +1137,18 @@ export function CronView({
           ) : null}
           {unread.has(job.id) ? (
             <Chip size="small" color="primary">
-              nouveau résultat
+              {tr("nouveau résultat")}
             </Chip>
           ) : null}
           <Chip size="small" variant="outlined">
-            <span title={cronScheduleLabel(job)}>{jobScheduleSummary(job)}</span>
+            <span title={cronScheduleLabel(job, tr)}>{jobScheduleSummary(job, tr)}</span>
           </Chip>
           <Chip size="small" variant="outlined">
             {mode === "supervised"
-              ? "Apprise · Avec approbation"
+              ? tr("Apprise · Avec approbation")
               : mode === "autonomous"
-                ? "Apprise · Autonome"
-                : cronRunLabel(job.runKind)}
+                ? tr("Apprise · Autonome")
+                : cronRunLabel(job.runKind, tr)}
           </Chip>
         </Stack>
         <Typography
@@ -1163,11 +1172,11 @@ export function CronView({
           sx={{ mt: 1, display: "block" }}
         >
           {job.enabled && job.nextRunAt
-            ? `Prochaine exécution : ${formatFrWhen(job.nextRunAt)}`
-            : "Aucune exécution planifiée"}
+            ? tr("Prochaine exécution : {0}", formatFrWhen(job.nextRunAt, tr))
+            : tr("Aucune exécution planifiée")}
           {job.runKind !== "script" &&
-            ` · ${cronModelLabel(job, models)} · ${personaName(job.personaId ?? undefined)}`}
-          {` · ${job.runCount} exécution${job.runCount === 1 ? "" : "s"}`}
+            ` · ${cronModelLabel(job, models, tr)} · ${personaName(job.personaId ?? undefined)}`}
+          {tr(" · {0} exécution{1}", job.runCount, job.runCount === 1 ? "" : "s")}
         </Typography>
         <Stack
           direction="row"
@@ -1187,10 +1196,10 @@ export function CronView({
             }
           >
             {job.lastError
-              ? "échec"
+              ? tr("échec")
               : job.lastRunAt
-                ? `exécutée ${formatFrAgo(job.lastRunAt)}`
-                : "jamais exécutée"}
+                ? tr("exécutée {0}", formatFrAgo(job.lastRunAt, undefined, tr))
+                : tr("jamais exécutée")}
           </Chip>
           <Box sx={{ flex: 1 }} />
           <Button
@@ -1200,9 +1209,9 @@ export function CronView({
             disabled={busy}
             onClick={() => openForm(job)}
           >
-            Modifier
+            {tr("Modifier")}
           </Button>
-          <Tip title="Exécute une fois maintenant; l’horaire habituel reste inchangé.">
+          <Tip title={tr("Exécute une fois maintenant; l’horaire habituel reste inchangé.")}>
             <Button
               size="small"
               variant="text"
@@ -1210,7 +1219,7 @@ export function CronView({
               disabled={busy}
               onClick={() => void runJob(job)}
             >
-              {busyJobs.get(job.id) === "run" ? "Exécution…" : "Exécuter maintenant"}
+              {busyJobs.get(job.id) === "run" ? tr("Exécution…") : tr("Exécuter maintenant")}
             </Button>
           </Tip>
           {notices.some((notice) => notice.jobId === job.id) ? (
@@ -1221,7 +1230,7 @@ export function CronView({
               disabled={busy}
               onClick={() => openJobResult(job)}
             >
-              Résultat
+              {tr("Résultat")}
             </Button>
           ) : null}
           {job.sessionId && onOpenThread ? (
@@ -1231,12 +1240,12 @@ export function CronView({
               disabled={busy}
               onClick={() => openJobThread(job)}
             >
-              Ouvrir le fil
+              {tr("Ouvrir le fil")}
             </Button>
           ) : null}
           <IconButton
             size="small"
-            aria-label={`Supprimer ${job.name}`}
+            aria-label={tr("Supprimer {0}", job.name)}
             disabled={busy}
             onClick={() => {
               setDeleteError("")
@@ -1247,7 +1256,7 @@ export function CronView({
           </IconButton>
         </Stack>
         {job.lastError ? (() => {
-          const summary = describeCronError(job.lastError)
+          const summary = describeCronError(job.lastError, tr.fr ? "fr" : "en")
           return (
             <div className="automation-error">
               <Typography
@@ -1266,7 +1275,7 @@ export function CronView({
                       height={14}
                       aria-hidden="true"
                     />
-                    <span>Détails techniques</span>
+                    <span>{tr("Détails techniques")}</span>
                   </summary>
                   <code>{summary.technical}</code>
                 </details>
@@ -1297,10 +1306,10 @@ export function CronView({
         {loadError ? (
           <Alert severity="error">
             <Typography variant="body2">
-              Impossible de charger les automatisations : {loadError}
+              {tr("Impossible de charger les automatisations : ")}{loadError}
             </Typography>
             <Button size="small" onClick={() => void loadJobs()}>
-              Réessayer
+              {tr("Réessayer")}
             </Button>
           </Alert>
         ) : null}
@@ -1311,14 +1320,14 @@ export function CronView({
             setStatus("all")
             setCategory("taught")
             setHideMatches(false)
-            setFeedback("Automatisation apprise et planifiée.")
+            setFeedback(tr("Automatisation apprise et planifiée."))
             void loadJobs()
           }}
         >
           {({ trigger, panel }) => (
             <div className="automation-header">
               <div className="automation-tools" {...tourTarget('job.list')}>
-                <span>Heure locale : {localZone} · Expressions cron en UTC</span>
+                <span>{tr("Heure locale : ")}{localZone}{tr(" · Expressions cron en UTC")}</span>
                 <div className="automation-actions">
                   <Button
                     size="small"
@@ -1327,13 +1336,13 @@ export function CronView({
                     {...tourTarget('job.new')}
                     onClick={() => openForm()}
                   >
-                    Nouvelle automatisation
+                    {tr("Nouvelle automatisation")}
                   </Button>
                   {trigger}
-                  <Tip title="Recharger les automatisations">
+                  <Tip title={tr("Recharger les automatisations")}>
                     <IconButton
                       size="small"
-                      aria-label="Recharger les automatisations"
+                      aria-label={tr("Recharger les automatisations")}
                       disabled={loading}
                       onClick={() => {
                         void loadJobs()
@@ -1351,7 +1360,7 @@ export function CronView({
         </TeachLauncher>
         {jobs.length > 0 ? (
           <>
-            <fieldset className="automation-overview" aria-label="Filtrer par état">
+            <fieldset className="automation-overview" aria-label={tr("Filtrer par état")}>
               {statusKeys.map((key) => (
                 <button
                   type="button"
@@ -1364,7 +1373,7 @@ export function CronView({
                     setHideMatches(false)
                   }}
                 >
-                  {statuses[key]} <b>{groups[key].length}</b>
+                  {tr.fr ? statuses[key] : ({ all: "All", active: "Active", paused: "Paused", failed: "Failed", unread: "Unread results" })[key]} <b>{groups[key].length}</b>
                 </button>
               ))}
             </fieldset>
@@ -1385,8 +1394,8 @@ export function CronView({
                       if (event.key === "Escape") setJobQuery("")
                     }}
                     {...tourTarget('job.search')}
-                    placeholder="Filtrer les automatisations"
-                    aria-label="Filtrer les automatisations"
+                    placeholder={tr("Filtrer les automatisations")}
+                    aria-label={tr("Filtrer les automatisations")}
                     type="search"
                     autoComplete="off"
                   />
@@ -1394,7 +1403,7 @@ export function CronView({
                     <button
                       type="button"
                       className="ob-filter-clear"
-                      aria-label="Effacer le filtre d’automatisations"
+                      aria-label={tr("Effacer le filtre d’automatisations")}
                       onClick={() => setJobQuery("")}
                     >
                       <CloseIcon width={13} height={13} />
@@ -1404,12 +1413,12 @@ export function CronView({
               </Box>
               <output className="automation-count">
                 {shownJobs.length} / {jobs.length}
-                <span className="ob-sr-status"> automatisations affichées</span>
+                <span className="ob-sr-status">{tr(" automatisations affichées")}</span>
               </output>
             </Stack>
             <div className="automation-tools">
               <select
-                aria-label="Catégorie d’automatisation"
+                aria-label={tr("Catégorie d’automatisation")}
                 value={category}
                 onChange={(event) => {
                   const value = event.currentTarget.value
@@ -1424,27 +1433,27 @@ export function CronView({
                 }}
               >
                 <option value="all">
-                  Toutes les catégories · {categories.all.length}
+                  {tr("Toutes les catégories · ")}{categories.all.length}
                 </option>
                 <option value="regular">
-                  Hors gardes · {categories.regular.length}
+                  {tr("Hors gardes · ")}{categories.regular.length}
                 </option>
                 <option value="taught">
-                  Automatisations apprises · {categories.taught.length}
+                  {tr("Automatisations apprises · ")}{categories.taught.length}
                 </option>
                 <option value="guards">
-                  Garde des plugins · {categories.guards.length}
+                  {tr("Garde des plugins · ")}{categories.guards.length}
                 </option>
               </select>
               <select
-                aria-label="Trier les automatisations"
+                aria-label={tr("Trier les automatisations")}
                 value={order}
                 onChange={(event) => setOrder(event.currentTarget.value)}
               >
-                <option value="default">Ordre par défaut</option>
-                <option value="next">Prochaine exécution</option>
-                <option value="last">Dernière exécution</option>
-                <option value="name">Nom A–Z</option>
+                <option value="default">{tr("Ordre par défaut")}</option>
+                <option value="next">{tr("Prochaine exécution")}</option>
+                <option value="last">{tr("Dernière exécution")}</option>
+                <option value="name">{tr("Nom A–Z")}</option>
               </select>
             </div>
           </>
@@ -1452,14 +1461,14 @@ export function CronView({
         <Box className="ob-cron-list">
           {questions.pending.length > 0 && (
             <Button variant="outlined" onClick={() => questions.open()}>
-              {questionListLabel(questions.pending, "En attente de votre réponse")}{" "}
+              {questionListLabel(questions.pending, tr("En attente de votre réponse"), tr)}{" "}
               ({questions.pending.length})
             </Button>
           )}
           {historyRows.length ? (
             <details className="ob-cron-history">
               <summary>
-                Exécutions récentes · {historyRows.length} résultat{historyRows.length > 1 ? "s" : ""}
+                {tr("Exécutions récentes · ")}{historyRows.length}{tr(" résultat")}{historyRows.length > 1 ? "s" : ""}
               </summary>
               {historyRows.map((notice) => (
                 <button
@@ -1469,11 +1478,11 @@ export function CronView({
                   onClick={() => openNotice(notice)}
                 >
                   <span>
-                    {notice.viewedAt == null && <b>Non lu · </b>}
+                    {notice.viewedAt == null && <b>{tr("Non lu · ")}</b>}
                     {notice.jobName}
                     <small className="automation-preview">{notice.summary.slice(0, 160)}</small>
                   </span>
-                  <small>{formatFrFull(notice.createdAt)}</small>
+                  <small>{formatFrFull(notice.createdAt, tr)}</small>
                 </button>
               ))}
             </details>
@@ -1481,7 +1490,7 @@ export function CronView({
           {loading && !jobs.length ? (
             <>
               <output className="ob-sr-status">
-                Chargement des automatisations
+                {tr("Chargement des automatisations")}
               </output>
               {[1, 2, 3].map((i) => (
                 <div key={i} className="ob-skeleton automation-placeholder" />
@@ -1495,10 +1504,9 @@ export function CronView({
               spacing={1}
             >
               <ScheduleIcon width={40} height={40} style={{ opacity: 0.5 }} />
-              <Typography variant="subtitle1">Aucune automatisation</Typography>
+              <Typography variant="subtitle1">{tr("Aucune automatisation")}</Typography>
               <Typography variant="body2" color="textSecondary">
-                Créez-en une avec le bouton ci-dessus, ou demandez à l’assistant
-                de programmer une tâche récurrente.
+                {tr("Créez-en une avec le bouton ci-dessus, ou demandez à l’assistant de programmer une tâche récurrente.")}
               </Typography>
             </Stack>
           ) : jobs.length > 0 && searchingJobs && shownJobs.length === 0 ? (
@@ -1507,7 +1515,7 @@ export function CronView({
               color="textSecondary"
               sx={{ p: 1.5, textAlign: "center" }}
             >
-              Aucune automatisation ne correspond à ces filtres.{" "}
+              {tr("Aucune automatisation ne correspond à ces filtres.")}{" "}
               <Button
                 onClick={() => {
                   setJobQuery("")
@@ -1515,7 +1523,7 @@ export function CronView({
                   setCategory("all")
                 }}
               >
-                Effacer les filtres
+                {tr("Effacer les filtres")}
               </Button>
             </Typography>
           ) : (
@@ -1526,7 +1534,7 @@ export function CronView({
               ) : guardJobs.length > 0 ? (
                 <Box
                   role="region"
-                  aria-label="Garde des plugins"
+                  aria-label={tr("Garde des plugins")}
                   id={guardsRegionId}
                 >
                   <Stack
@@ -1567,7 +1575,7 @@ export function CronView({
                           whiteSpace: "nowrap",
                         }}
                       >
-                        Garde des plugins
+                        {tr("Garde des plugins")}
                       </Typography>
                       <Chip
                         size="small"
@@ -1586,12 +1594,12 @@ export function CronView({
                       </Chip>
                       {guardsHaveResult ? (
                         <Chip size="small" color="primary">
-                          nouveau résultat
+                          {tr("nouveau résultat")}
                         </Chip>
                       ) : null}
                       {guardsHaveError ? (
                         <Chip size="small" variant="outlined" color="error">
-                          échec
+                          {tr("échec")}
                         </Chip>
                       ) : null}
                     </Button>
@@ -1608,7 +1616,7 @@ export function CronView({
         </Box>
         {noticesError ? (
           <Typography variant="caption" color="textSecondary">
-            Résultats indisponibles : {noticesError}
+            {tr("Résultats indisponibles : ")}{noticesError}
           </Typography>
         ) : null}
       </Stack>
@@ -1622,12 +1630,12 @@ export function CronView({
           aria-labelledby={addTitleId}
         >
           <DialogTitle id={addTitleId}>
-            {editId ? "Modifier l’automatisation" : "Nouvelle automatisation"}
+            {editId ? tr("Modifier l’automatisation") : tr("Nouvelle automatisation")}
           </DialogTitle>
           <DialogContent>
             <Stack spacing={1.5} sx={{ mt: 1, minWidth: mobile ? 260 : 380 }}>
               <TextField
-                label="Nom"
+                label={tr("Nom")}
                 disabled={saving}
                 value={name}
                 autoFocus
@@ -1637,13 +1645,13 @@ export function CronView({
               {lessonPrefix && (
                 <Typography variant="body2">
                   {lessonPrefix.includes("supervised")
-                    ? "Approbation requise à chaque exécution"
-                    : "Exécution autonome"}
+                    ? tr("Approbation requise à chaque exécution")
+                    : tr("Exécution autonome")}
                 </Typography>
               )}
               {runKind !== "script" ? (
                 <TextField
-                  label="Que doit faire Open-bot?"
+                  label={tr("Que doit faire Open-bot?")}
                   disabled={saving}
                   {...tourTarget('job.message')}
                   value={message}
@@ -1655,7 +1663,7 @@ export function CronView({
               <div ref={scheduleTarget} {...tourTarget('job.when')}>
                 {mobile ? (
                   <label>
-                    Quand?
+                    {tr("Quand?")}
                     <select
                       name="schedule-kind"
                       disabled={saving}
@@ -1663,22 +1671,22 @@ export function CronView({
                       value={kind}
                       onChange={(event) => setKind(event.currentTarget.value as ScheduleKind)}
                     >
-                      <option value="interval">À intervalle régulier</option>
-                      <option value="once">Une seule fois</option>
-                      <option value="cron">Calendrier récurrent (UTC)</option>
+                      <option value="interval">{tr("À intervalle régulier")}</option>
+                      <option value="once">{tr("Une seule fois")}</option>
+                      <option value="cron">{tr("Calendrier récurrent (UTC)")}</option>
                     </select>
                   </label>
                 ) : (
                   <Select
                     name="schedule-kind"
                     disabled={saving}
-                    label="Quand?"
+                    label={tr("Quand?")}
                     value={kind}
                     onSelect={(value) => setKind(value as ScheduleKind)}
                   >
-                    <option value="interval">À intervalle régulier</option>
-                    <option value="once">Une seule fois</option>
-                    <option value="cron">Calendrier récurrent (UTC)</option>
+                    <option value="interval">{tr("À intervalle régulier")}</option>
+                    <option value="once">{tr("Une seule fois")}</option>
+                    <option value="cron">{tr("Calendrier récurrent (UTC)")}</option>
                   </Select>
                 )}
               </div>
@@ -1686,7 +1694,7 @@ export function CronView({
                 <Stack direction="row" spacing={1}>
                   <TextField
                     {...tourTarget('job.interval')}
-                    label="Toutes les"
+                    label={tr("Toutes les")}
                     disabled={saving}
                     aria-invalid={everySeconds == null}
                     value={everyValue}
@@ -1699,28 +1707,26 @@ export function CronView({
                   <Select
                     name="every-unit"
                     disabled={saving}
-                    label="Unité"
+                    label={tr("Unité")}
                     value={everyUnit}
                     onSelect={(value) => setEveryUnit(value as IntervalUnit)}
                     sx={{ flex: 1 }}
                   >
-                    <option value="seconds">secondes</option>
+                    <option value="seconds">{tr("secondes")}</option>
                     <option value="minutes">minutes</option>
-                    <option value="hours">heures</option>
-                    <option value="days">jours</option>
+                    <option value="hours">{tr("heures")}</option>
+                    <option value="days">{tr("jours")}</option>
                   </Select>
                 </Stack>
               ) : kind === "once" ? (
                 <TextField
                   {...tourTarget('job.once')}
-                  label="Date et heure"
+                  label={tr("Date et heure")}
                   disabled={saving}
                   value={at}
                   type="datetime-local"
                   onChange={(event) => setAt(event.currentTarget.value)}
-                  helpText={`Fuseau de votre environnement : ${
-                    Intl.DateTimeFormat().resolvedOptions().timeZone ?? "local"
-                  }`}
+                  helpText={tr("Fuseau de votre environnement : {0}", localZone ?? "local")}
                 />
               ) : (
                 <div {...tourTarget('job.cron')} data-weekly-example={expr.trim().replace(/\s+/g,' ')==='0 9 * * 1'}>
@@ -1728,7 +1734,7 @@ export function CronView({
                     value={expr}
                     onChange={setExpr}
                     disabled={saving}
-                    language="fr"
+                    language={tr.fr ? "fr" : "en"}
                   />
                 </div>
               )}
@@ -1737,7 +1743,7 @@ export function CronView({
                 kind === "once" &&
                 scheduleUnchanged() &&
                 (localInputToMs(at) ?? Infinity) <= Date.now()
-                  ? "Date passée conservée. Choisissez une nouvelle date pour reprogrammer cette tâche."
+                  ? tr("Date passée conservée. Choisissez une nouvelle date pour reprogrammer cette tâche.")
                   : scheduleSummary}
               </Typography>
               <Button
@@ -1751,24 +1757,24 @@ export function CronView({
                 aria-expanded={advancedOpen}
               >
                 {advancedOpen
-                  ? "Masquer les options avancées"
-                  : "Options avancées"}
+                  ? tr("Masquer les options avancées")
+                  : tr("Options avancées")}
               </Button>
               {advancedOpen ? (
                 <Stack spacing={1.5}>
                   <Select
                     name="run"
                     disabled={saving}
-                    label="Exécution"
+                    label={tr("Exécution")}
                     value={runKind}
                     onSelect={(value) =>
                       setRunKind(value as "prompt" | "script" | "both" | "auto")
                     }
                   >
-                    <option value="prompt">Instruction (assistant)</option>
+                    <option value="prompt">{tr("Instruction (assistant)")}</option>
                     <option value="script">Script</option>
-                    <option value="both">Script puis instruction</option>
-                    <option value="auto">Script, agent si sollicité</option>
+                    <option value="both">{tr("Script puis instruction")}</option>
+                    <option value="auto">{tr("Script, agent si sollicité")}</option>
                   </Select>
                   {runKind !== "prompt" ? (
                     <Box sx={{ minWidth: 0 }}>
@@ -1794,31 +1800,29 @@ export function CronView({
                   ) : null}
                   {runKind === "auto" ? (
                     <Typography variant="caption" color="textSecondary">
-                      Le script s’exécute d’abord; l’agent ne se réveille que si
-                      une ligne de sa sortie commence par [cron-agent]. Les
-                      exécutions silencieuses ne publient rien.
+                      {tr("Le script s’exécute d’abord; l’agent ne se réveille que si une ligne de sa sortie commence par [cron-agent]. Les exécutions silencieuses ne publient rien.")}
                     </Typography>
                   ) : null}
                   {runKind !== "script" ? (
                     <ModelSelect
                       name="cron-model"
-                      label="Modèle"
+                      label={tr("Modèle")}
                       models={models}
                       value={model}
                       disabled={saving || (models.length === 0 && !model)}
                       userId={me.id}
-                      leading={{ id: "", title: "Modèle par défaut" }}
+                      leading={{ id: "", title: tr("Modèle par défaut") }}
                       onSelect={setModel}
                     />
                   ) : null}
                   {runKind !== "script" && !saving ? (
-                    <CatalogRecovery {...modelCatalog} subject="des modèles" />
+                    <CatalogRecovery {...modelCatalog} subject={tr("des modèles")} />
                   ) : null}
                   {runKind !== "script" ? (
                     <Select
                       name="cron-persona"
                       disabled={saving}
-                      label="Assistant personnalisé"
+                      label={tr("Assistant personnalisé")}
                       value={persona}
                       onSelect={setPersona}
                     >
@@ -1852,12 +1856,12 @@ export function CronView({
                   ) : null}
                   <Typography variant="caption" color="textSecondary">
                     {runKind === "script"
-                      ? "S’exécute sur le bureau dans /home/agent/workspace. La sortie est publiée dans le fil de cette automatisation."
+                      ? tr("S’exécute sur le bureau dans /home/agent/workspace. La sortie est publiée dans le fil de cette automatisation.")
                       : runKind === "both"
-                        ? "Le script s’exécute d’abord; sa sortie est ajoutée à l’instruction, et le résultat de l’agent est publié dans le fil."
-                        : "Le modèle et l’assistant personnalisé exécutent une session temporaire; le résultat est publié dans le fil."}
+                        ? tr("Le script s’exécute d’abord; sa sortie est ajoutée à l’instruction, et le résultat de l’agent est publié dans le fil.")
+                        : tr("Le modèle et l’assistant personnalisé exécutent une session temporaire; le résultat est publié dans le fil.")}
                     {runKind !== "script" && modelCatalog.data?.length === 0
-                      ? " Aucun modèle connecté."
+                      ? tr(" Aucun modèle connecté.")
                       : ""}
                   </Typography>
                 </Stack>
@@ -1871,7 +1875,7 @@ export function CronView({
           </DialogContent>
           <DialogActions>
             <Button variant="text" disabled={saving} onClick={() => requestCloseForm()}>
-              Annuler
+              {tr("Annuler")}
             </Button>
             <Button
               variant="contained"
@@ -1879,7 +1883,7 @@ export function CronView({
               onClick={() => void saveJob()}
               {...(!editId && tourTarget('job.create'))}
             >
-              {saving ? "…" : editId ? "Enregistrer" : "Créer"}
+              {saving ? "…" : editId ? tr("Enregistrer") : tr("Créer")}
             </Button>
           </DialogActions>
         </AccessibleDialog>
@@ -1893,13 +1897,12 @@ export function CronView({
           aria-labelledby={deleteTitleId}
         >
           <DialogTitle id={deleteTitleId}>
-            Supprimer cette automatisation?
+            {tr("Supprimer cette automatisation?")}
           </DialogTitle>
           <DialogContent>
             <Typography variant="body2">
-              Supprimer définitivement « {deleteTarget.name} » (
-              {jobScheduleSummary(deleteTarget)}) et ses résultats ? Pour
-              conserver cette automatisation, mettez-la en pause.
+              {tr("Supprimer définitivement « ")}{deleteTarget.name} » (
+              {jobScheduleSummary(deleteTarget, tr)}{tr(") et ses résultats ? Pour conserver cette automatisation, mettez-la en pause.")}
             </Typography>
             {deleteError && <Alert severity="error">{deleteError}</Alert>}
           </DialogContent>
@@ -1909,7 +1912,7 @@ export function CronView({
               disabled={deleting}
               onClick={() => setDeleteTarget(null)}
             >
-              Annuler
+              {tr("Annuler")}
             </Button>
             <Button
               color="error"
@@ -1918,7 +1921,7 @@ export function CronView({
               startIcon={<DeleteIcon />}
               onClick={() => void removeJob()}
             >
-              Supprimer
+              {tr("Supprimer")}
             </Button>
           </DialogActions>
         </AccessibleDialog>
