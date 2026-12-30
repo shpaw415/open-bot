@@ -55,18 +55,16 @@ const discovered = {
 }
 const merged = mergeCliProviderConfig(config, discovered)
 if (process.env.OPEN_BOT_LLM_URL && process.env.OPEN_BOT_LLM_TOKEN) {
+  // A CLI login refresh must preserve the synchronized managed catalog.
+  // Boot waits for the control plane to confirm Auto before offering it.
+  const models = { ...(merged.provider["open-bot-ai"] as { models?: Record<string, unknown> } | undefined)?.models }
+  if (boot) delete models["obai-auto"]
   Object.assign(merged.provider, {
     "open-bot-ai": {
       name: "Open-bot AI",
       npm: "@ai-sdk/openai-compatible",
       options: { baseURL: "{env:OPEN_BOT_LLM_URL}", apiKey: "{env:OPEN_BOT_LLM_TOKEN}" },
-      // Keep the last live catalog through a reboot. The control plane syncs
-      // plan changes after startup and filters unavailable choices on reads.
-      models: (merged.provider["open-bot-ai"] as { models?: object } | undefined)?.models ?? {
-        "obai-auto": { name: "Auto", tool_call: true, attachment: true,
-          modalities: { input: ["text", "image"], output: ["text"] },
-          limit: { context: 128000, output: 16384 } },
-      },
+      models,
     },
   })
 }

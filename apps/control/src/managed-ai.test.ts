@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import type { Db } from "@open-bot/db"
-import { managedSettings, managedKey, managedModels } from "./managed-ai"
+import { managedSettings, managedKey, managedModels, managedProfiles, managedCatalog, managedProviderConfig } from "./managed-ai"
 
 test("claim uses JSON and keeps the issued credential private through a catalog outage", async () => {
   const settings = new Map<string, string>()
@@ -104,7 +104,7 @@ test("dashboard reads and switches the Open-bot AI chat provider with the stored
       { id: "openai", plus: true, available: false, models: ["gpt-5"] },
     ])
 
-    expect((await send("PUT", { team: false, action: "provider", provider: "anthropic" })).status).toBe(400)
+    expect((await send("PUT", { team: false, action: "provider", provider: "unknown" })).status).toBe(400)
     const denied = await send("PUT", { team: false, action: "provider", provider: "openai" })
     expect(denied.status).toBe(403)
     expect(await denied.json()).toEqual({ error: "plus_required" })
@@ -135,4 +135,45 @@ test("team members cannot switch the shared provider", async () => {
     method: "PUT", body: JSON.stringify({ team: true, action: "provider", provider: "all" }),
   }), db, { id: "member", role: "user" })
   expect(response.status).toBe(403)
+})
+
+test("desktop uses verified profiles, omits unsupported models and honors Auto availability", async () => {
+  const db = { getSetting: (k: string) => k === "managed_ai:member" ? "test" : "" } as unknown as Db
+  const original = globalThis.fetch
+  const model = { id: "custom-acme.fast", model: "custom-acme.fast", tools: false, vision: false,
+    streaming: true, context: 8192, output: 512 }
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init)
+      expect(req.headers.get("x-open-bot-chat-profiles")).toBe("1")
+      if (req.url.endsWith("/provider")) return Response.json({ provider: "custom-acme",
+        providers: [{ id: "custom-acme", plus: true, available: true, models: [model.id] }] })
+      return Response.json({ plan: "plus", credits: 5, chat: [], autoAvailable: false,
+        chatProfiles: [model, { ...model, id: "custom-acme.text", streaming: false },
+          { ...model, id: "custom-acme.broken", context: -1 }] })
+    }) as typeof fetch
+    const { ids, profiles } = await managedProfiles(db, "member")
+    expect(ids).toEqual(["obai-custom-acme.fast"])
+    expect(managedCatalog(ids, profiles).models[ids[0]!]).toMatchObject({
+      tool_call: false, attachment: false, limit: { context: 8192, output: 512 },
+    })
+    expect(managedCatalog(ids).models).toEqual({})
+    const status = await managedSettings(new Request("https://test/api/managed-ai"), db, { id: "member", role: "admin" })
+    expect(await status.json()).toMatchObject({ provider: "custom-acme", autoAvailable: false })
+  } finally { globalThis.fetch = original }
+})
+
+test("catalog outages preserve desktop defaults, explicit empty snapshots remove unavailable models", async () => {
+  const db = { getSetting: (k: string) => k === "managed_ai:member" ? "test" : "" } as unknown as Db
+  const original = globalThis.fetch
+  try {
+    globalThis.fetch = (async (_input: RequestInfo | URL) => new Response(null, { status: 503 })) as typeof fetch
+    expect(await managedProviderConfig(db, "member")).toEqual({})
+    await expect(managedModels(db, "member")).rejects.toThrow()
+    const empty = { credits: 5, chat: [], autoAvailable: false }
+    globalThis.fetch = (async (_input: RequestInfo | URL) => Response.json({ ...empty, chatProfiles: null })) as typeof fetch
+    expect(await managedProviderConfig(db, "member")).toEqual({})
+    globalThis.fetch = (async (_input: RequestInfo | URL) => Response.json({ ...empty, chatProfiles: [] })) as typeof fetch
+    expect(await managedProviderConfig(db, "member")).toMatchObject({ "open-bot-ai": { models: {} } })
+  } finally { globalThis.fetch = original }
 })
