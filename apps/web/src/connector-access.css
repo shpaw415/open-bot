@@ -1,0 +1,291 @@
+.ob-access.MUI_Paper_Root {
+  container: access / inline-size;
+  margin-block: 16px;
+  padding: clamp(14px, 2cqi, 22px);
+  border: 1px solid var(--ob-border);
+  border-radius: 12px;
+  background: var(--ob-surface);
+  color: var(--ob-text);
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.ob-access :where(h2, h3, p, fieldset, legend, ul, dl, dd) {
+  margin: 0;
+  padding: 0;
+}
+
+.ob-access h2 {
+  font-size: 1.0625rem;
+  letter-spacing: -0.015em;
+}
+
+.ob-access :is(h3, legend) {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.ob-access p {
+  color: var(--ob-text-2);
+}
+
+.ob-access > header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+}
+
+.ob-access > :where(header) button {
+  grid-area: 1 / 3 / 3;
+  gap: 8px;
+}
+
+.ob-access-icon {
+  grid-row: 1 / 3;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  color: var(--ob-accent);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.ob-access button {
+  min-height: 38px;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.ob-access button:disabled {
+  color: var(--ob-muted);
+}
+
+.ob-access :is(button, select, input):focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 2px;
+}
+
+.ob-access:has(fieldset) > header {
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--ob-border);
+}
+
+.ob-access fieldset {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+  border: 0;
+}
+
+.ob-access legend {
+  padding-block: 18px 12px;
+}
+
+.ob-access-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr) minmax(7.5rem, 0.5fr);
+  gap: 14px;
+}
+
+.ob-access-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.ob-access-field span {
+  min-width: 0;
+  position: relative;
+}
+
+.ob-access-field select {
+  appearance: none;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 38px 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--ob-muted) 45%, var(--ob-border));
+  border-radius: 8px;
+  background: var(--ob-elevated);
+  color: var(--ob-text);
+  font: inherit;
+  font-weight: 400;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.ob-access-field select:hover:enabled {
+  border-color: var(--ob-accent);
+}
+
+.ob-access-field select:disabled {
+  cursor: default;
+  color: var(--ob-muted);
+}
+
+.ob-access-field svg {
+  position: absolute;
+  top: calc(50% - 10px);
+  right: 10px;
+  color: var(--ob-text-2);
+  pointer-events: none;
+}
+
+.ob-access-actions,
+.ob-access-grants li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ob-access-actions p,
+.ob-access-receipt output {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ob-access-actions svg,
+.ob-access-grants button {
+  flex-shrink: 0;
+}
+
+.ob-access-actions p,
+.ob-access-grants p {
+  font-size: 0.8125rem;
+}
+
+.ob-access-target,
+.ob-access-consent,
+.ob-access-receipt {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--ob-elevated);
+}
+
+.ob-access-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--ob-warning) 48%, transparent);
+  background: color-mix(in srgb, var(--ob-warning) 9%, transparent);
+}
+
+.ob-access-consent input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--ob-accent-btn);
+}
+
+.ob-access .ob-access-notice {
+  color: var(--ob-warning);
+}
+
+.ob-access [role="alert"] {
+  margin-top: 16px;
+  color: var(--ob-danger);
+}
+
+.ob-access-receipt {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 16px;
+  scroll-margin-block: 16px;
+  background: color-mix(in srgb, var(--ob-success) 8%, transparent);
+}
+
+.ob-access-receipt output {
+  color: var(--ob-success);
+  font-weight: 600;
+}
+
+.ob-access-receipt code {
+  user-select: all;
+  color: var(--ob-text);
+}
+
+.ob-access-receipt dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
+}
+
+.ob-access-grants {
+  margin-top: 18px;
+  border-top: 1px solid var(--ob-border);
+  padding-top: 16px;
+}
+
+.ob-access-grants li {
+  padding-top: 12px;
+}
+
+.ob-access-grants li + li {
+  margin-top: 12px;
+  border-top: 1px solid var(--ob-border);
+}
+
+@media (pointer: coarse) {
+  .ob-access-field select {
+    font-size: 1rem;
+  }
+}
+
+@container access (width < 40rem) {
+  .ob-access-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container access (width < 30rem) {
+  .ob-access > header {
+    gap: 8px;
+  }
+
+  .ob-access-icon {
+    grid-row: 1;
+    width: 36px;
+    height: 36px;
+  }
+
+  .ob-access > header p {
+    grid-column: 1 / -1;
+  }
+
+  .ob-access > header button {
+    grid-area: 3 / 1 / auto / -1;
+  }
+
+  .ob-access:has(fieldset) > header button {
+    grid-area: 1 / 3;
+    min-width: 44px;
+    padding: 0;
+  }
+
+  .ob-access:has(fieldset) > header button > span {
+    display: none;
+  }
+
+  .ob-access-actions,
+  .ob-access-grants li {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ob-access-receipt dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ob-access button {
+    min-height: 44px;
+  }
+}
