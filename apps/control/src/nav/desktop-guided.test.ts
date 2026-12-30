@@ -70,7 +70,10 @@ async function exercise(host: string, run: (f: Fixture) => Promise<void>) {
             new URLSearchParams(await req.text()),
           )
           posts.push(fields)
-          if (pathname === "/login/" && fields.pass !== password)
+          if (
+            pathname === "/login/" &&
+            (fields.pass ?? fields.secret) !== password
+          )
             return html(
               `<div id="login_error" role="alert">The password you entered is incorrect.</div>${facebook}`,
             )
@@ -100,6 +103,7 @@ async function exercise(host: string, run: (f: Fixture) => Promise<void>) {
           })
         }
         switch (pathname) {
+          case "/login":
           case "/login/":
             return html(facebook)
           case "/ap/signin":
@@ -147,6 +151,86 @@ async function exercise(host: string, run: (f: Fixture) => Promise<void>) {
     other.stop(true)
   }
 }
+
+headed(
+  "Facebook reports a direct login link even when the destination has the original controls",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab, posts }) => {
+      await evaluate(
+        tab,
+        `document.body.innerHTML = '<a href="/login">Log in</a>';void 0`,
+      )
+      expect(await guide.run({ action: "inspect" })).toEqual({
+        phase: "checking",
+      })
+      await Bun.sleep(350)
+      expect(await guide.run({ action: "inspect" })).toEqual({
+        phase: "checking",
+        loginChange: "location",
+      })
+      await waitForPage(tab, "location.pathname === '/login'")
+      expect((await inspect(guide, "credentials")).loginChange).toBeUndefined()
+      expect(posts).toEqual([])
+    })
+  },
+  10000,
+)
+
+headed(
+  "Facebook blocks an unverified submission path with the original controls on every action",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab, posts }) => {
+      const old = await editor(guide, "credentials")
+      await evaluate(tab, `document.forms[0].action="/auth/sign-in";void 0`)
+      expect(
+        await guide.run({
+          action: "input",
+          generation: old.generation,
+          event: { type: "paste", text: owner },
+        }),
+      ).toMatchObject({ phase: "unsupported" })
+      expect(
+        await guide.run({ action: "editor", stage: "credentials" }),
+      ).toMatchObject({ phase: "unsupported" })
+      expect(await guide.run({ action: "inspect" })).toEqual({
+        phase: "checking",
+      })
+      expect(await inspect(guide, "unsupported")).toMatchObject({
+        reason: "changed",
+        loginChange: "unmapped",
+      })
+      expect(
+        await evaluate(tab, "document.querySelector('#email').value"),
+      ).toBe("")
+      expect(posts).toEqual([])
+    })
+  },
+  10000,
+)
+
+headed(
+  "Facebook recovers a replacement form at a new first-party path and preserves account review",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab, posts }) => {
+      await evaluate(
+        tab,
+        `history.replaceState(null, "", "/fr-ca/accounts/sign-in");
+        document.querySelector("#email").name = "member";
+        document.querySelector("#pass").name = "secret";
+        document.querySelector("button").name = "connect";void 0`,
+      )
+      expect(await inspect(guide, "credentials")).toMatchObject({
+        loginChange: "location",
+      })
+      const view = await fillFacebook(guide, password)
+      expect(posts).toHaveLength(0)
+      await commit(guide, view)
+      expect((await inspect(guide, "account")).generation).toBeTruthy()
+      expect(posts).toEqual([{ member: owner, secret: password, connect: "" }])
+    })
+  },
+  15000,
+)
 
 headed(
   "Facebook requires complete fields and a fresh commit for each rejection",

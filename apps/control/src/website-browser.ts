@@ -7,6 +7,8 @@ import { publicAddress } from "./secret-requests"
 import { docker } from "./shell"
 
 export type WebsiteView = {
+  // Bounded evidence from the built-in guide, consumed only by control.
+  loginChange?: "form" | "location" | "unmapped"
   correctionStage?: "username" | "credentials" | "password" | "code"
   error?: string
   reason?:

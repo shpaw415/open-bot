@@ -2,6 +2,7 @@ import type { AgentQuestion, Db } from "@open-bot/db"
 import { assertLocal, profileEpoch } from "./chrome-binding"
 import { claimGoogleProfile, settleGoogleProfile } from "./chrome-profiles"
 import { HttpError } from "./http-error"
+import { reportLoginChange } from "./improvements"
 import { DesktopSteps, startDesktopGuide } from "./desktop-guide"
 import { opencodeExec } from "./docker"
 import type { EventHub } from "./events"
@@ -691,6 +692,19 @@ async function ownerAction(
           browser,
           () => flow.state === "guiding" && current(flow),
           !!site.fields?.ai,
+          flow.management
+            ? undefined
+            : (change) => {
+                // A slow marketplace or a missing token must never hold a login.
+                void reportLoginChange(db, q.userId, site.origin, change)
+                  .then((result) => {
+                    if (result && "warning" in result)
+                      console.warn("Built-in login report could not be routed")
+                  })
+                  .catch(() =>
+                    console.warn("Built-in login report unavailable"),
+                  )
+              },
         )
         return guide("open")
       } catch {

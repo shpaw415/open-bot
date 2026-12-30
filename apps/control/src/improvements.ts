@@ -9,6 +9,7 @@ import type {
 } from "@open-bot/db"
 import { GITHUB_REPO_PATTERN, PLUGIN_ID_PATTERN } from "@open-bot/plugin-kit"
 import { githubToken, openBotRepo } from "./env"
+import { desktopSite } from "./nav/desktop-login-sites"
 import { createIssue, postMarketplaceIssue, resolvePluginRepo } from "./plugins"
 
 export const NEW_ROW_LIMIT = 100
@@ -346,6 +347,77 @@ const defaultIssueDeps: ImprovementIssueDeps = {
   postMarketplaceIssue,
   createIssue,
   resolvePluginRepo,
+}
+
+// Automated login reports use the instance's marketplace identity. A website
+// connection never opts the owner into publishing under their personal key.
+const loginIssueDeps: ImprovementIssueDeps = {
+  ...defaultIssueDeps,
+  postMarketplaceIssue: (db, payload) => postMarketplaceIssue(db, payload),
+}
+const routingLogins = new Set<string>()
+
+export async function reportLoginChange(
+  db: Db,
+  owner: string,
+  origin: string,
+  change: unknown,
+  deps = loginIssueDeps,
+) {
+  const site = desktopSite(origin)
+  const user = db.userById(owner)
+  if (
+    !site ||
+    site.origin !== origin ||
+    !user ||
+    user.disabled ||
+    user.mustChangePassword ||
+    (change !== "form" && change !== "location" && change !== "unmapped")
+  )
+    return
+  // Only the catalog name and a closed category can enter this report. The
+  // original page, path, session, form attributes and user data stay private.
+  const reason =
+    change === "location"
+      ? "sign-in page moved"
+      : change === "form"
+        ? "sign-in controls changed"
+        : "unrecognized sign-in destination"
+  const observation =
+    change === "unmapped"
+      ? "The guide found a sign-in form with an unverified submission path and stopped before entry."
+      : change === "location"
+        ? "The catalog sign-in page was missing, linked to a new first-party login path or showed the sign-in form at a different path."
+        : "The built-in guide required a temporary mapping of the site's native sign-in controls."
+  const input: ImprovementInput = {
+    kind: "bug",
+    surface: "nav",
+    plugin: null,
+    sessionId: null,
+    title: `Built-in login for ${site.id} — ${reason}`,
+    detail: `${observation} Reproduce by requesting ${site.id} in a signed-out browser and opening the connection modal. Check the first-party entry, field roles and submit destination. Update the built-in guide and its Chrome fixtures for the next release.`,
+  }
+  const filed = fileImprovement(db, user, input)
+  if ("error" in filed) return { warning: filed.error }
+  const row = db.improvementById(filed.id)
+  if (!row || storedIssue(row) || routingLogins.has(filed.id)) return
+  routingLogins.add(filed.id)
+  try {
+    // A pre-existing local report may have a longer, user-authored detail.
+    // Route only the fixed text above, even when retrying an unrouted row.
+    return await routeImprovementIssue(
+      db,
+      user,
+      filed.id,
+      {
+        ...input,
+        fingerprint: row.fingerprint,
+      },
+      deps,
+    )
+  } finally {
+    routingLogins.delete(filed.id)
+  }
 }
 
 export function improvementIssueBody(input: ImprovementInput, id: string) {

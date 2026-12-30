@@ -1,6 +1,14 @@
 # Chrome login cancellation and recovery
 
-**Proposed follow-up to the Facebook form fix.** This plan covers all [built-in Chrome logins](desktop-platform-login.md#agent-command). The agent cancellation command and automatic cancellation notice described below are pending implementation.
+This plan covers [built-in Chrome logins](desktop-platform-login.md#agent-command). Automatic recovery of changed forms and issue reporting are implemented. The agent cancellation command and automatic cancellation notice remain proposed.
+
+## Implemented recovery for changed pages
+
+The agent delegates [form and location recovery](desktop-platform-login.md#when-a-sign-in-page-changes) with the original request. This lets the guide act while the thread is waiting. It builds temporary steps from verified native controls in the tracked tab and uses the existing owner editor, attempt counter and account review. A missing entry may lead to one check of the approved public home page and one observed sign-in link. A new credential destination still requires a release review.
+
+The controller files a fixed product report for a confirmed change without holding the login open for the issue tracker. A closed or cancelled guide cannot trigger new recovery work. A report already filed can finish independently. The [Chrome fixtures](../apps/control/src/nav/login-recovery.chromium.test.ts) exercise changed fields, redirects, links, missing pages and unsafe forms. The [report tests](../apps/control/src/improvements.test.ts) use simulated external destinations.
+
+## Proposed cancellation behavior
 
 When the owner chooses **Cancel**, the requesting agent should learn that the owner cancelled and stop waiting. If the agent needs to abandon its own pending request, it should be able to cancel it without asking the owner to click anything. **Close**, Escape and minimizing should still let the owner resume. Cancelling cannot undo a submission or sign the account out of shared Chrome.
 

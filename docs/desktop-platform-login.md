@@ -110,6 +110,14 @@ Each route uses a fixed HTTPS destination and return address. The US is the defa
 
 [Other compatible sites](website-login-pilot.md) default to the protected browser, with up to two guided attempts before manual completion inside the private viewer. Explicitly setting `OPEN_BOT_PRIVATE_LOGIN=0` selects the legacy wizard for those other sites. The separate configured one-time report is unchanged.
 
+## When a sign-in page changes
+
+The agent's normal login request includes automatic recovery. You can stay in the same connection window. If a site renames its controls, the [guide](../apps/control/src/nav/login-recovery.ts) can rebuild a combined form or separate username and password steps from the site's visible native fields. It verifies the form twice and rechecks the controls before accepting input or submitting. Only you enter information, submit a step and confirm the account.
+
+The guide can recognize a new login path on the same approved site or follow one clearly labeled sign-in link. If the original page returns HTTP 404 or 410, it can check the service's configured home page once when that page is the root of the same origin. The guide never guesses a URL or allows a new password recipient. A changed host, an ambiguous form or an unverified submission destination can still stop sign-in. Google, Outlook, Steam and passwordless AI connections retain their dedicated checks. Recovery never spends an attempt, repeats a submission or opens the full desktop.
+
+Open-Bot [reports confirmed changes](../apps/control/src/improvements.ts) for a future release, even if the temporary step works. Reports may become public GitHub issues. They identify the built-in service and the category of change using a fixed description. They exclude page addresses, screenshots, account information, conversation details and field values. Matching reports share an issue. If publishing is unavailable, a filed report stays in the local product queue. The login continues independently.
+
 ## What access means
 
 - The regular desktop is shared with its apps and agents. A screen hold pauses normal Open-Bot browser and recording tools. Desktop processes with access to the display, debugging port or profile may still observe it. Other Chrome profiles for this desktop account can inherit session data through the existing profile sync. Use a trusted desktop.
@@ -136,6 +144,7 @@ Run the [private viewer checks](website-login-pilot.md#verification) and the fol
 bun run gen:agents --check
 bun --no-env-file test images/opencode/seed-agents.test.ts
 bun --no-env-file test apps/control/src/agent-questions.test.ts
+bun --no-env-file test apps/control/src/improvements.test.ts
 bun --no-env-file test apps/control/src/screens.test.ts
 TEST_DESKTOP_LOGIN=1 xvfb-run -a bun --no-env-file test apps/control/src/nav/desktop-login.test.ts
 TEST_DESKTOP_LOGIN=1 xvfb-run -a bun --no-env-file test apps/control/src/nav/desktop-guided.test.ts
