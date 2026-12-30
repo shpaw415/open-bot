@@ -1,0 +1,179 @@
+.ob-provider-card.MUI_Paper_Root {
+  container: provider-card / inline-size;
+  padding: clamp(14px, 2cqi, 22px);
+  border: 1px solid var(--ob-border);
+  border-radius: 12px;
+  background: var(--ob-surface);
+  color: var(--ob-text);
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.ob-provider-card :where(h2, h3, p, fieldset, legend, ul, dl, dd) {
+  margin: 0;
+  padding: 0;
+}
+
+.ob-provider-card h2 {
+  font-size: 1.0625rem;
+  letter-spacing: -0.015em;
+}
+
+.ob-provider-card p {
+  color: var(--ob-text-2);
+}
+
+.ob-provider-card > header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+}
+
+.ob-provider-card > header p {
+  grid-column: 2;
+}
+
+.ob-provider-aside {
+  display: grid;
+  grid-area: 1 / 3 / 3;
+}
+
+.ob-provider-icon {
+  grid-row: 1 / 3;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  color: var(--ob-accent);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.ob-provider-card button {
+  min-height: 38px;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.ob-provider-aside button {
+  gap: 8px;
+}
+
+.ob-provider-card button:disabled {
+  color: var(--ob-muted);
+}
+
+.ob-provider-card :is(button, select, input):focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 2px;
+}
+
+.ob-provider-card > header[data-divided="true"] {
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--ob-border);
+}
+
+.ob-provider-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.ob-provider-field span {
+  min-width: 0;
+  position: relative;
+}
+
+.ob-provider-field :is(select, input) {
+  appearance: none;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--ob-muted) 45%, var(--ob-border));
+  border-radius: 8px;
+  background: var(--ob-elevated);
+  color: var(--ob-text);
+  font: inherit;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.ob-provider-field select {
+  padding-right: 38px;
+  cursor: pointer;
+}
+
+.ob-provider-field :is(select, input):hover:enabled {
+  border-color: var(--ob-accent);
+}
+
+.ob-provider-field :is(select, input):disabled {
+  cursor: default;
+  color: var(--ob-muted);
+}
+
+.ob-provider-field svg {
+  position: absolute;
+  top: calc(50% - 10px);
+  right: 10px;
+  color: var(--ob-text-2);
+  pointer-events: none;
+}
+
+.ob-provider-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ob-provider-actions p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+}
+
+.ob-provider-actions svg {
+  flex-shrink: 0;
+}
+
+@media (pointer: coarse) {
+  .ob-provider-field :is(select, input) {
+    font-size: 1rem;
+  }
+}
+
+@container provider-card (width < 30rem) {
+  .ob-provider-card > header {
+    gap: 8px;
+  }
+
+  .ob-provider-icon {
+    grid-row: 1;
+    width: 36px;
+    height: 36px;
+  }
+
+  .ob-provider-card > header p {
+    grid-column: 1 / -1;
+  }
+
+  .ob-provider-aside {
+    grid-area: 3 / 1 / auto / -1;
+  }
+
+  .ob-provider-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ob-provider-card button {
+    min-height: 44px;
+  }
+}
