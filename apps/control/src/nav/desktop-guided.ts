@@ -4,11 +4,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import type { WebsiteView } from "../website-browser"
-import {
-  type CdpSocket,
-  listPageTargets,
-  openSocket,
-} from "./cdp"
+import { type CdpSocket, listPageTargets, openSocket } from "./cdp"
 import {
   type DesktopSite,
   desktopSite,
@@ -17,9 +13,8 @@ import {
   matchesLoginRefusal,
   reviewStamp,
 } from "./desktop-login-sites"
-
-import { loginPort } from "./login-epoch"
 import { loginElements } from "./login-elements"
+import { loginPort } from "./login-epoch"
 import type { LoginFields } from "./login-profile"
 
 type Clip = {
@@ -34,6 +29,7 @@ type Snapshot = WebsiteView & {
   stamp?: string
   visibleRefusal?: boolean
 }
+type SubmitControl = HTMLButtonElement | HTMLInputElement
 type Correction = {
   target: string
   reason: NonNullable<WebsiteView["reason"]>
@@ -79,11 +75,11 @@ async function provider(
   const world = globalThis as typeof globalThis & {
     nodes?: WeakMap<HTMLElement, { id: string; binding: string }>
     codeGuard?: {
-      activate: (button: HTMLButtonElement) => boolean
+      activate: (button: SubmitControl) => boolean
       release: () => void
     }
     submission?: {
-      submit: HTMLButtonElement
+      submit: SubmitControl
       label: string
       notice?: HTMLElement
     }
@@ -675,7 +671,7 @@ async function provider(
       : el.innerText
   const buttons = Array.from(
     document.querySelectorAll<HTMLElement>(button),
-  ).filter((el) => {
+  ).filter((el): el is SubmitControl => {
     if (!el.matches("button, input[type=submit]")) return false
     if (labels) {
       const label = el instanceof HTMLInputElement ? el.value : buttonText(el)
@@ -693,15 +689,99 @@ async function provider(
       !facebook &&
       !google &&
       el.matches("input.a-button-input[type=submit]") &&
-      el.getClientRects().length &&
+      el.getClientRects().length > 0 &&
       getComputedStyle(el).visibility === "visible" &&
-      wrapper &&
+      !!wrapper &&
       visible(wrapper) &&
       !!wrapper.querySelector(".a-button-text")
     )
   })
-  const submit = buttons[0] as HTMLButtonElement
   const form = fields[0].form
+  // Facebook's new form pairs a visible scripted action with a hidden
+  // native submit. Check the native owner and destination as usual, but
+  // only ever activate the visible action the site supplies.
+  let facebookAction: HTMLElement | undefined
+  if (facebook && phase === "credentials" && form) {
+    const loginLabel = /^(?:log in|se connecter)$/i
+    const actions = Array.from(
+      form.querySelectorAll<HTMLDivElement>("div[role=button]"),
+    ).filter(
+      (el) =>
+        loginLabel.test(el.innerText.trim()) ||
+        loginLabel.test(el.getAttribute("aria-label")?.trim() ?? ""),
+    )
+    if (actions.length) {
+      const blocked =
+        "[hidden],[inert],[aria-hidden=true i],[aria-disabled=true i],:disabled"
+      if (
+        buttons.length ||
+        actions.length !== 1 ||
+        !/^\/login\/?$/.test(path) ||
+        form.id !== "login_form" ||
+        form.action !== url ||
+        form.method !== "post" ||
+        fields.some(
+          (el) =>
+            el.closest("form") !== form ||
+            el.hasAttribute("form") ||
+            el.closest(blocked),
+        )
+      )
+        return changed
+      const action = actions[0]
+      const box = action.getBoundingClientRect()
+      const overrides =
+        "[form],[formaction],[formmethod],[formtarget],[formenctype],[formnovalidate]"
+      if (
+        action.getAttribute("tabindex") !== "0" ||
+        action.closest("form") !== form ||
+        action.innerText.trim().toLowerCase() !==
+          action.getAttribute("aria-label")?.trim().toLowerCase() ||
+        !visible(action) ||
+        box.width <= 1 ||
+        box.height <= 1 ||
+        box.right <= 0 ||
+        box.left >= innerWidth ||
+        box.bottom + scrollY <= 0 ||
+        getComputedStyle(action).pointerEvents === "none" ||
+        action.closest(blocked) ||
+        action.matches(
+          `${overrides},[disabled],[aria-labelledby],[aria-haspopup],[popovertarget],[commandfor]`,
+        ) ||
+        action.parentElement?.closest(
+          "a,button,label,[role=button],[role=link]",
+        ) ||
+        action.querySelector(
+          "a,button,input,select,textarea,[role=button],[role=link]",
+        )
+      )
+        return changed
+      const other = Array.from(form.elements).filter(
+        (el) =>
+          el !== user[0] &&
+          el !== pass[0] &&
+          !el.matches("input[type=hidden]:not([name=email],[name=pass])"),
+      )
+      const native = other[0]
+      if (
+        other.length !== 1 ||
+        !(native instanceof HTMLInputElement) ||
+        native.type !== "submit" ||
+        native.name ||
+        native.closest("form") !== form ||
+        !native.closest("[hidden]") ||
+        visible(native) ||
+        native.matches(`${overrides},:disabled,[aria-disabled=true i]`) ||
+        // Image submitters are excluded from form.elements.
+        form.querySelector("input[type=image]") ||
+        document.querySelector("input[type=image][form=login_form]")
+      )
+        return changed
+      facebookAction = action
+      buttons.push(native)
+    }
+  }
+  const submit = buttons[0]
   const sameSiteAction = (value: string) => {
     const target = new URL(value, url)
     if (target.origin !== location.origin || target.username || target.password)
@@ -782,7 +862,9 @@ async function provider(
               profile ? buttonText(submit) : undefined,
               submit.form === form,
             ])
-          : JSON.stringify([el.getAttribute("name"), el.getAttribute("type")])
+          : el === facebookAction
+            ? JSON.stringify([el.innerText, el.getAttribute("aria-label")])
+            : JSON.stringify([el.getAttribute("name"), el.getAttribute("type")])
     let node = ids.get(el)
     if (node?.binding !== binding) {
       node = { id: crypto.randomUUID(), binding }
@@ -790,9 +872,10 @@ async function provider(
     }
     return node.id
   }
-  const target = [...fields, submit, ...(form ? [form] : [])]
-    .map(identity)
-    .join("/")
+  const controls: HTMLElement[] = [...fields, submit]
+  if (form) controls.push(form)
+  if (facebookAction) controls.push(facebookAction)
+  const target = controls.map(identity).join("/")
   const stamp = () =>
     target + "/" + fields.findIndex((el) => el === document.activeElement)
   if (
@@ -986,7 +1069,8 @@ async function provider(
       } else if (command.codeNotified) {
         if (!world.codeGuard?.activate(submit)) return changed
       } else {
-        submit.click()
+        const action = facebookAction ?? submit
+        action.click()
       }
       delete world.edits
     } finally {
