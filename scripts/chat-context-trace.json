@@ -1,0 +1,11 @@
+[
+  {"type":"message.updated","properties":{"info":{"id":"msg_step","role":"assistant","providerID":"native","modelID":"tiny","finish":"tool-calls","tokens":{"total":10000}}}},
+  {"type":"message.updated","properties":{"info":{"id":"msg_request","role":"user"}}},
+  {"type":"message.part.updated","properties":{"part":{"id":"prt_compact","messageID":"msg_request","type":"compaction","auto":true}}},
+  {"type":"message.updated","properties":{"info":{"id":"msg_summary","role":"assistant","parentID":"msg_request","summary":true}}},
+  {"type":"message.updated","properties":{"info":{"id":"msg_summary","role":"assistant","parentID":"msg_request","summary":true,"finish":"stop"}}},
+  {"type":"message.updated","properties":{"info":{"id":"msg_continue","role":"user"}}},
+  {"type":"message.part.updated","properties":{"part":{"id":"prt_continue","messageID":"msg_continue","type":"text","synthetic":true,"metadata":{"compaction_continue":true}}}},
+  {"type":"message.updated","properties":{"info":{"id":"msg_resumed","role":"assistant","providerID":"native","modelID":"tiny","finish":"stop","tokens":{"total":1500}}}},
+  {"type":"session.idle","properties":{}}
+]

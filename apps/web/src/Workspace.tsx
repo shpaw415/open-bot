@@ -135,6 +135,8 @@ import {
   visibleText,
 } from "./chat-view"
 import { Chip } from "./chip"
+import { chatContext, type ChatContext } from "./chat-context"
+import { ContextMeter, ContextStatus } from "./ContextMeter"
 import { ComposerPickers } from "./composer-controls"
 import { SubscriptionUsagePill } from "./SubscriptionUsage"
 import {
@@ -2114,6 +2116,8 @@ function scrollRowIntoView(list: HTMLElement | null, index: number) {
 // Owns the composer draft and mention/slash popup state so every keystroke
 // re-renders only this subtree, not the whole workspace.
 function Composer({
+  context,
+  sandboxWaiting,
   dashboardChat,
   dashboardComposer,
   quickAction,
@@ -2190,6 +2194,8 @@ function Composer({
   stopBusy: boolean
   stopGuarded: boolean
   canStop: boolean
+  context: ChatContext
+  sandboxWaiting: boolean
   fr: boolean
   mobile: boolean
   /** Narrow chat column (phone, or chat docked beside the IDE): the
@@ -3096,7 +3102,9 @@ function Composer({
     rememberDraft(current ? `${current}\n${text}` : text)
     messageInputRef.current?.focus()
   })
+  const meter = <ContextMeter value={context} fr={fr} />
   const sendDisabled =
+    sandboxWaiting ||
     recording || transcribing ||
     !running || sending || stopping || (!draft.trim() && joined.length === 0)
   const { showSend, showStop, stopDisabled } = composerPrimaryActions({
@@ -3174,6 +3182,13 @@ function Composer({
           .join(" ")}
         sx={{ p: slim ? 0.5 : mobile ? 0.75 : 1 }}
       >
+        <ContextStatus state={context.state} fr={fr} />
+        {sandboxWaiting && (draft.trim() || joined.length > 0) && (
+          <Typography variant="caption" color="textSecondary">
+            {fr ? "Vous pourrez envoyer ce brouillon quand le bac à sable sera libre."
+              : "You can send this draft when the sandbox is idle."}
+          </Typography>
+        )}
         {appendReview && (
           <AccessibleDialog open uiProtected aria-label={fr ? "Brouillon modifié" : "Draft changed"}
             onClose={() => appendReview.answer(false)}>
@@ -3277,7 +3292,7 @@ function Composer({
         ) : null}
         <Box
           className={
-            inlineOrb || (slim && canStop) ? "ob-composer-fieldrow" : undefined
+            inlineOrb || slim ? "ob-composer-fieldrow" : undefined
           }
         >
           {inlineOrb ? (
@@ -3505,6 +3520,7 @@ function Composer({
               </Paper>
             ) : null}
           </Box>
+          {slim && meter}
           {slim && showStop ? (
             <IconButton
               size="small"
@@ -3660,6 +3676,7 @@ function Composer({
                     onManage={onManageProviders}
                     fr={fr}
                   />
+                  {!slim && meter}
                   <ComposerPickers
                     mobile={mobile}
                     models={models}
@@ -3738,6 +3755,7 @@ function Composer({
                   onManage={onManageProviders}
                   fr={fr}
                 />
+                {!slim && meter}
                 <ComposerPickers
                   mobile={mobile}
                   models={models}
@@ -5302,6 +5320,21 @@ export function Workspace({
   }, [pendingSentAt, activeThreadBusy])
   const canStop = Boolean(
     sessionId && running && !stopping && (activeThreadBusy || pendingTurn),
+  )
+  const sandboxWaiting =
+    openSessionIsSandbox && (canStop || messagesLoading || messagesError || stopping)
+  const sandboxThread = sandboxBySession.get(sessionId)
+  const selectedContextModel =
+    sandboxThread || modelForRef.current !== sessionId ? "" : model
+  const context = useMemo(
+    () => chatContext(
+      messages,
+      sandboxThread ? sandboxThread.contextModels ?? [] : models,
+      selectedContextModel,
+      activeThreadBusy,
+      !sessionId || (running && !messagesLoading && !messagesError && (!activeThreadBusy || live)),
+    ),
+    [sessionId, messages, sandboxThread, models, selectedContextModel, activeThreadBusy, running, messagesLoading, messagesError, live],
   )
   const canTeach =
     !!sessionId &&
@@ -7605,8 +7638,13 @@ export function Workspace({
       if (sendingDraftId && !draftConsumed) {
         draftClient.resumePush(sendingDraftId)
       }
-      if (guard.current())
-        setError(caught instanceof Error ? caught.message : "send failed")
+      if (guard.current()) {
+        if (caught instanceof ApiHttpError && caught.body.code === "sandbox_busy") {
+          void loadThreads()
+          setError(fr ? "Bac à sable occupé ou indisponible. Réessayez quand il sera libre."
+            : "Sandbox busy or unavailable. Try again when idle.")
+        } else setError(caught instanceof Error ? caught.message : "send failed")
+      }
       return false
     } finally {
       if (sendingDraftId && !draftConsumed) {
@@ -7623,12 +7661,12 @@ export function Workspace({
     files: JoinedFile[],
     fromApp = false,
   ): Promise<"sent" | "queued" | false> {
-    if (sending || sendingRef.current) return false
+    if (sending || sendingRef.current || sandboxWaiting) return false
     armStopGuard()
     // A running turn or any non-empty persisted queue routes through
     // /api/thread-queue so user messages never jump ahead of a pending
     // council wake or race with flushThreadQueue.
-    if (sessionId && (canStop || queueItems.length > 0)) {
+    if (sessionId && !openSessionIsSandbox && (canStop || queueItems.length > 0)) {
       const targetId = sessionId
       const guard = messageReview.guard()
       setError("")
@@ -10289,6 +10327,8 @@ export function Workspace({
                     stopBusy={stopBusy}
                     stopGuarded={stopGuarded}
                     canStop={canStop}
+                    context={context}
+                    sandboxWaiting={sandboxWaiting}
                     fr={fr}
                     mobile={chatMobile}
                     compact={chatMobile || chatDocked}

@@ -34,6 +34,7 @@ const prompts: Record<string, unknown>[] = []
 const nudges: Record<string, unknown>[] = []
 // Sessions the daemon reports busy with a tool that hung an hour ago.
 let stuckSessions: string[] = []
+let unavailable = false
 const stuckStart = Date.now() - 3_600_000
 // Transcripts with message ids and times, for the split route; a session
 // without one answers the stuck fixture.
@@ -59,6 +60,7 @@ const upstream = Bun.serve({
         parentID: null,
         title: path.endsWith("/ses_hidden") ? "worker:test" : "New session",
       })
+    if (unavailable && path === "/session/status") return new Response(null, { status: 503 })
     if (req.method === "GET" && path === "/session/status")
       return Response.json(
         Object.fromEntries(stuckSessions.map((id) => [id, { type: "busy" }])),
@@ -98,13 +100,21 @@ const upstream = Bun.serve({
         () => Response.json({ ok: true }),
       )
     }
+    if (path === "/config")
+      return Response.json({ compaction: { reserved: 2000 }, secret: "private-config" })
     if (path === "/provider")
       return Response.json({
         connected: withOpenAi ? ["prov", "openai"] : ["prov"],
         all: [
           {
             id: "prov",
-            models: { m: { name: "M", variants: { low: {}, high: {} } } },
+            models: {
+              m: {
+                name: "M",
+                limit: { context: 20000, input: 18000, output: 3000 },
+                variants: { low: {}, high: {} },
+              },
+            },
           },
           {
             id: "openai",
@@ -917,4 +927,79 @@ describe("team project memory on a new dashboard thread", () => {
       saveTeamConfig(db, { mode: "personal" })
     }
   })
+})
+
+test("passive catalog only projects budgets for connected models", async () => {
+  const cookie = await login()
+  withOpenAi = false
+  const response = await call("/api/models?passive=1", { cookie })
+  const body = await response.json()
+  expect(response.status).toBe(200)
+  expect(body.models).toHaveLength(1)
+  expect(body.models[0].budget).toEqual({
+    context: 20000,
+    usable: 16000,
+    auto: true,
+    estimated: false,
+  })
+  expect(JSON.stringify(body)).not.toContain("private-config")
+})
+
+test("dashboard sandbox prompt waits for its daemon, never queues on the desktop", async () => {
+  const cookie = await login()
+  const id = "ses_box"
+  db.createSandboxThread({
+    id,
+    userId: user.id,
+    sessionId: id,
+    state: "running",
+    profile: "{}",
+    profileId: null,
+    tokenHash: id,
+    container: id,
+    network: id,
+    createdAt: 1,
+    lastActiveAt: 1,
+    expiresAt: Date.now() + 60000,
+  })
+  const sandbox = await import("./sandbox")
+  const resolve = spyOn(sandbox, "sandboxDaemon").mockResolvedValue({
+    row: db.sandboxBySession(id)!,
+    base: upstream.url.origin,
+    password: "pw",
+    headers: {},
+  })
+  const post = {
+    cookie,
+    method: "POST",
+    body: { parts: [{ type: "text", text: "hello" }] },
+  }
+  const path = "/api/opencode/session/" + id + "/prompt_async"
+  try {
+    stuckSessions = [id]
+    expect((await call(path, post)).status).toBe(409)
+    stuckSessions = []
+    unavailable = true
+    expect((await call(path, post)).status).toBe(409)
+    unavailable = false
+    expect(
+      (
+        await call("/api/thread-queue/" + id, {
+          ...post,
+          body: { text: "hello" },
+        })
+      ).status,
+    ).toBe(409)
+    expect(db.threadQueue(user.id, id)).toHaveLength(0)
+    expect(nudges).toHaveLength(0)
+    expect((await call(path, post)).status).toBe(200)
+    expect(nudges).toHaveLength(1)
+    expect(nudges[0]?.model).toEqual({
+      providerID: "open-bot-sandbox",
+      modelID: "chat",
+    })
+  } finally {
+    unavailable = false
+    resolve.mockRestore()
+  }
 })

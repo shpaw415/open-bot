@@ -1,3 +1,4 @@
+import { compactionState } from "../../../packages/message-sync/compaction"
 import type { Db, ThreadQueueItem, User } from "@open-bot/db"
 import { waitingForAnswer } from "./agent-questions"
 import {
@@ -450,13 +451,17 @@ export async function flushThreadQueue(
               )
             : null
         const end = busy === false ? lastTurnEnd(tail) : null
+        // lastTurnEnd skips summary messages. Never let a failed or interrupted
+        // compaction inherit the preceding successful step's permission to drain.
+        const compact = Array.isArray(tail) ? compactionState(tail) : "unknown"
+        const hold = compact !== undefined && compact !== "pending"
         // Only a synchronous deletion advances this loop. Never load file
         // payloads for a sleeping desktop, a busy turn or an errored hold.
         while (true) {
           const head = db.threadQueueHeadId(userId, sessionId)
           if (!head || (opts.sendNowId && head !== opts.sendNowId)) return false
           const force = opts.force || pendingForceIds.get(key) === head
-          if (!interrupt && !queueFlushAllowed({ busy, end, force }))
+          if (!interrupt && ((hold && !force) || !queueFlushAllowed({ busy, end, force })))
             return false
           if (!desktopCurrent() || held()) return false
           const current = db.threadQueueItem(userId, head)
@@ -751,6 +756,8 @@ export async function handleThreadQueue(
 
   if (sessionMatch && req.method === "POST") {
     const sessionId = decodeURIComponent(sessionMatch[1] ?? "")
+    if (db.sandboxBySession?.(sessionId)?.userId === user.id)
+      return json({ code: "sandbox_queue", error: "Sandbox conversations do not support queued messages." }, 409)
     const parsed = parseQueueSubmission(await req.json().catch(() => null))
     if ("error" in parsed) return json({ error: parsed.error }, 400)
     const before = admissionResponse(db, user.id, sessionId, parsed)

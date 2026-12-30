@@ -519,6 +519,56 @@ describe("Send Now", () => {
     return { db, hub, wake, send, phase, daemon, now }
   }
 
+  test("a restart drain holds incomplete and failed summaries until a successful resumption", async () => {
+    const { db, hub, send, phase, daemon } = fixture()
+    phase.mockResolvedValue("running")
+    const flush = () => flushThreadQueue(db, hub, "wake", "s")
+    const step = { info: { role: "assistant", finish: "tool-calls" } }
+    const request = {
+      info: { role: "user", id: "request" },
+      parts: [{ type: "compaction", auto: true }],
+    }
+    const summary = { role: "assistant", parentID: "request", summary: true }
+    daemon.busy = true
+    expect(await flush()).toBe(false)
+    daemon.busy = false
+    for (const tail of [
+      null,
+      [step, request, { info: { ...summary, finish: "stop" } }],
+      [
+        step,
+        request,
+        { info: { ...summary, finish: "stop" } },
+        { info: { role: "user" }, parts: [{ type: "text", synthetic: true }] },
+      ],
+      [step, request],
+      [step, request, { info: summary }],
+      [step, request, { info: { ...summary, error: { name: "APIError" } } }],
+      [
+        step,
+        request,
+        { info: { ...summary, error: { name: "MessageAbortedError" } } },
+      ],
+    ]) {
+      daemon.history = tail
+      expect(await flush()).toBe(false)
+      expect(db.threadQueue("wake", "s")).toHaveLength(2)
+    }
+    expect(send).not.toHaveBeenCalled()
+    daemon.history = [
+      step,
+      request,
+      { info: { ...summary, finish: "stop" } },
+      { info: { role: "assistant", finish: "stop" } },
+    ]
+    daemon.busy = true
+    expect(await flush()).toBe(false)
+    daemon.busy = false
+    expect(await flush()).toBe(true)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(db.threadQueue("wake", "s")).toHaveLength(1)
+  })
+
   test("draining a busy session never loads a queued attachment", async () => {
     const { db, hub, daemon, phase } = fixture()
     phase.mockResolvedValue("running")
