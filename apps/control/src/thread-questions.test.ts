@@ -4762,6 +4762,65 @@ test("desktop login counts a delayed refusal once after a timeout without replay
   }
 })
 
+for (const phase of ["checking", "device", "changed", "unknown"] as const) {
+  test(`desktop login gives a single read-only final check for ${phase}`, async () => {
+    const waiting = phase === "checking" || phase === "device"
+    const view: WebsiteView = waiting
+      ? { phase }
+      : { phase: "unsupported", reason: phase }
+    const w = await desktopLoginWorld(
+      "https://www.facebook.com",
+      { phase: "credentials" },
+      { phase: "checking" },
+      view,
+      ...(waiting ? [view] : []),
+      view,
+    )
+    try {
+      const { owner, editor, denyDesktop } = await w.request()
+      const fields = await owner("open")
+      await owner("commit", await editor(fields.revision))
+      // Begin device approval early enough to test its 120s wait while
+      // keeping the fixture's one-minute dashboard session valid.
+      if (phase === "device") setSystemTime(Date.now() - 121000)
+      let stopped = await owner("status")
+      if (waiting) {
+        expect(stopped.state).toBe("checking")
+        setSystemTime(Date.now() + (phase === "device" ? 121000 : 51000))
+        stopped = await owner("status")
+      }
+      expect(stopped).toMatchObject({
+        state: "unsupported",
+        reason: waiting ? "timeout" : phase,
+        attemptsUsed: 0,
+      })
+      const final = await owner("refresh", { revision: stopped.revision })
+      expect(final).toMatchObject({
+        state: "unsupported",
+        reason: "unconfirmed",
+        attemptsUsed: 0,
+      })
+      expect(w.guide.run.mock.calls.at(-1)?.[0]).toMatchObject({
+        action: "inspect",
+        finalCheck: true,
+      })
+      const calls = w.guide.run.mock.calls.length
+      for (const revision of [stopped.revision, final.revision])
+        expect(await owner("refresh", { revision })).toEqual(final)
+      expect(await owner("status")).toEqual(final)
+      expect(w.guide.run.mock.calls).toHaveLength(calls)
+      expect(
+        w.guide.run.mock.calls.filter(([c]) => c.action === "commit"),
+      ).toHaveLength(1)
+      await denyDesktop()
+      await owner("cancel")
+    } finally {
+      setSystemTime()
+      await w.close()
+    }
+  })
+}
+
 for (const repeated of [true, false]) {
   test(
     "desktop login keeps VNC blocked on " +

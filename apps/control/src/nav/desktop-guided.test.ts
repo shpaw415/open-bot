@@ -177,6 +177,25 @@ headed(
 )
 
 headed(
+  "a final status check never follows a previously observed login link",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab }) => {
+      await evaluate(
+        tab,
+        `document.body.innerHTML = '<a href="/login">Log in</a>';void 0`,
+      )
+      const before = await evaluate(tab, "location.href")
+      expect((await guide.run({ action: "inspect" })).phase).toBe("checking")
+      await Bun.sleep(350)
+      const result = await guide.run({ action: "inspect", finalCheck: true })
+      expect(result.loginChange).toBeUndefined()
+      expect(await evaluate(tab, "location.href")).toBe(before)
+    })
+  },
+  10000,
+)
+
+headed(
   "Facebook blocks an unverified submission path with the original controls on every action",
   async () => {
     await exercise("facebook.com", async ({ guide, tab, posts }) => {
@@ -351,6 +370,170 @@ async function changeFacebookLogin(tab: CdpSocket, change: string) {
   })()`,
   )
 }
+
+for (const [control, disable, restore] of [
+  [
+    "password",
+    "form.elements.pass.disabled = true",
+    "form.elements.pass.disabled = false",
+  ],
+  [
+    "action",
+    "action.ariaDisabled = 'true'",
+    "action.removeAttribute('aria-disabled')",
+  ],
+]) {
+  headed(
+    `Facebook waits for a temporarily disabled ${control} after one submit`,
+    async () => {
+      await exercise("facebook.com", async ({ guide, tab, posts }) => {
+        await facebookLogin(tab, true)
+        await submitFacebook(guide)
+        await changeFacebookLogin(tab, disable)
+        expect(await guide.run({ action: "inspect" })).toMatchObject({
+          phase: "checking",
+        })
+        expect(
+          (await guide.run({ action: "editor", stage: "credentials" }))
+            .generation,
+        ).toBeUndefined()
+        await changeFacebookLogin(
+          tab,
+          `${restore}
+        form.insertAdjacentHTML("beforebegin", '<p id="login_error">Mot de passe incorrect</p>')`,
+        )
+        expect(await guide.run({ action: "inspect" })).toMatchObject({
+          phase: "rejected",
+          reason: "password",
+          correctionStage: "credentials",
+        })
+        const correction = await openEditor(guide, "credentials")
+        expect(correction.controls?.[1]).toMatchObject({ focused: true })
+        expect(
+          await evaluate(tab, "[window.actions, window.hiddenClicks]"),
+        ).toEqual([1, 0])
+        expect(posts).toHaveLength(0)
+      })
+    },
+    30000,
+  )
+}
+
+for (const [change, reason] of [
+  ["action.replaceWith(action.cloneNode(true))", "changed"],
+  ["form.elements.pass.replaceWith(form.elements.pass.cloneNode())", "changed"],
+  ["form.action = '/register/'", "changed"],
+  ["form.ariaDisabled = 'true'", "changed"],
+  [
+    `form.insertAdjacentHTML("beforebegin", '<div style="position:fixed;inset:0;z-index:2"></div>')`,
+    "changed",
+  ],
+  [
+    `form.insertAdjacentHTML("beforebegin", '<p id="login_error">Your account is locked.</p>')`,
+    "locked",
+  ],
+]) {
+  headed(
+    `Facebook busy controls never hide ${change}`,
+    async () => {
+      await exercise("facebook.com", async ({ guide, tab }) => {
+        await facebookLogin(tab)
+        await submitFacebook(guide)
+        await changeFacebookLogin(
+          tab,
+          `form.elements.pass.disabled = true
+        action.ariaDisabled = 'true'
+        ${change}`,
+        )
+        expect(await guide.run({ action: "inspect" })).toMatchObject({
+          phase: "unsupported",
+          reason,
+        })
+        expect(await evaluate(tab, "window.actions")).toBe(1)
+      })
+    },
+    30000,
+  )
+}
+
+headed(
+  "Amazon waits for a temporarily disabled identifier before advancing",
+  async () => {
+    await exercise("amazon.com", async ({ guide, tab }) => {
+      await evaluate(tab, "document.forms[0].onsubmit = () => false")
+      const field = await editor(guide, "username")
+      await commit(
+        guide,
+        await input(guide, field, { type: "paste", text: owner }),
+      )
+      await evaluate(tab, "document.getElementById('ap_email').disabled = true")
+      expect(await guide.run({ action: "inspect" })).toMatchObject({
+        phase: "checking",
+      })
+      // The new step's submit can be disabled until the owner fills it in.
+      await evaluate(
+        tab,
+        `document.body.innerHTML = ${JSON.stringify(amazonPassword.replace('type="submit"', 'disabled type="submit"'))}`,
+      )
+      expect(await guide.run({ action: "inspect" })).toMatchObject({
+        phase: "password",
+      })
+    })
+  },
+  30000,
+)
+
+headed(
+  "Wide built-in fields retain resolution and their full text line in a fixed frame",
+  async () => {
+    await exercise("facebook.com", async ({ guide, tab }) => {
+      await facebookLogin(tab)
+      for (const width of [490, 525, 820]) {
+        await changeFacebookLogin(
+          tab,
+          `for (const el of form.querySelectorAll('input:not([type=submit])')) {
+            el.style.cssText = "display:block;box-sizing:border-box;width:${width}px;height:60px;border:0;font:16px/22px sans-serif;padding:6px"
+          }
+          form.elements.email.style.paddingTop = "24px"`,
+        )
+        const view = await editor(guide, "credentials")
+        const [name, pass] = view.controls as {
+          width: number
+          height: number
+          y: number
+        }[]
+        expect(name.width).toBeGreaterThan(430)
+        const scale = name.width / width
+        expect(name.height / scale).toBeGreaterThanOrEqual(28)
+        expect(name.height / scale).toBeLessThanOrEqual(42)
+        expect(pass.height / scale).toBeCloseTo(60)
+        expect(name.y + name.height).toBeCloseTo(pass.y)
+      }
+      // Don't guess a text boundary, or turn an overlapping pair into two
+      // apparently safe crops by cutting away the overlap.
+      await changeFacebookLogin(
+        tab,
+        `form.elements.email.style.lineHeight = "normal"`,
+      )
+      const normal = await editor(guide, "credentials")
+      const [first, second] = normal.controls as { height: number }[]
+      expect(first.height).toEqual(second.height)
+      await changeFacebookLogin(
+        tab,
+        `
+        form.elements.pass.style.paddingTop = "24px"
+        form.elements.pass.style.marginTop = "-10px"`,
+      )
+      const overlapping = await editor(guide, "credentials")
+      const [top, bottom] = overlapping.controls as {
+        y: number
+        height: number
+      }[]
+      expect(top.y + top.height).toBeGreaterThan(bottom.y)
+    })
+  },
+  30000,
+)
 
 for (const french of [false, true]) {
   headed(

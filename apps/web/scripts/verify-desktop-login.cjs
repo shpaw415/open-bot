@@ -75,6 +75,7 @@ async function check(dir, browser, desktop, phone, flow) {
   const discarded = []
   const inputs = []
   const doubleClick = Promise.withResolvers()
+  const cancelResponse = Promise.withResolvers()
   page.on("pageerror", (error) => errors.push(error.name))
   await page.routeWebSocket("**/*", (socket) => {
     if (socket.url() === "wss://viewer.test/api/questions/website-viewer") {
@@ -175,7 +176,15 @@ async function check(dir, browser, desktop, phone, flow) {
       )
         errors.push("unexpected owner request")
       if (action === "open")
-        step = guided(combined ? "credentials" : "username")
+        step =
+          flow === "uncertain"
+            ? {
+                state: "unsupported",
+                reason: "changed",
+                revision: "check",
+                attemptsUsed: 0,
+              }
+            : guided(combined ? "credentials" : "username")
       if (action === "sendCode") {
         if (!ai || step.state !== "aiCode")
           errors.push("unexpected code request")
@@ -275,8 +284,16 @@ async function check(dir, browser, desktop, phone, flow) {
       if (action === "status" && step.state === "checking")
         step = steam ? review() : guided("code")
       if (action === "refresh") {
-        if (step.state !== "review") errors.push("unexpected refresh")
-        step = { ...step, revision: "account-refresh" }
+        if (step.reason === "changed")
+          step = { ...step, reason: "unconfirmed", revision: "final" }
+        else {
+          if (step.state !== "review") errors.push("unexpected refresh")
+          step = { ...step, revision: "account-refresh" }
+        }
+      }
+      if (action === "cancel") {
+        if (flow === "cancel") await cancelResponse.promise
+        step = { state: "cancelled" }
       }
       if (action === "review") {
         if (step.state !== "desktop") errors.push("unexpected review")
@@ -320,6 +337,7 @@ async function check(dir, browser, desktop, phone, flow) {
       chatgpt: ["?chatgpt", "ChatGPT"],
       steam: ["?steam", "Steam Store"],
       combined: ["?facebook", "Facebook"],
+      uncertain: ["?facebook", "Facebook"],
     }[flow] ?? ["", phone ? "Google" : "Amazon Canada"]
     await page.goto(`${base}/${phone ? "fr" : "en"}${query}`)
     let card = page.locator("article").first()
@@ -359,7 +377,10 @@ async function check(dir, browser, desktop, phone, flow) {
       assert.ok(
         await dialog.evaluate((el) => {
           const rect = el.getBoundingClientRect()
+          const footer = el.querySelector(".ob-connect-end")
           return (
+            (!footer ||
+              rect.bottom - footer.getBoundingClientRect().bottom <= 20) &&
             el.scrollWidth <= el.clientWidth + 1 &&
             rect.left >= -1 &&
             rect.right <= window.innerWidth + 1 &&
@@ -370,10 +391,26 @@ async function check(dir, browser, desktop, phone, flow) {
         "The connection dialog must fit within the viewport",
       )
     }
+    if (flow === "uncertain") {
+      const check = button(dialog, "Check status", "Vérifier l’état")
+      await check.waitFor()
+      await checkDialog()
+      assert.equal(await dialog.getByRole("alert").count(), 0)
+      assert.equal(await dialog.locator("canvas, iframe, input").count(), 0)
+      await activate(check)
+      await dialog.getByRole("alert").waitFor()
+      assert.equal(await check.count(), 0)
+      await checkDialog()
+      await choose("Cancel", "Annuler")
+      await page.getByText("Done").waitFor()
+      assert.deepEqual(actions, ["status", "open", "refresh", "cancel"])
+      assert.deepEqual(errors, [])
+      assert.equal(sockets, 0)
+      return
+    }
     const field = (stage) =>
       dialog.locator(`button[data-active-field=${stage}]`)
     const commit = dialog.locator("[data-private-action=commit]")
-    const more = dialog.locator("[data-private-action=options]")
     const warning = dialog.getByText(
       phone ? /dernière modification/ : /last change may be missing/,
     )
@@ -472,13 +509,17 @@ async function check(dir, browser, desktop, phone, flow) {
         button(dialog, "Paste", "Coller"),
         button(dialog, "Zoom", "Agrandir"),
       ]
-      for (const tool of tools) assert.equal(await tool.isVisible(), false)
-      if (!inputs.length) {
-        await activate(more)
-        for (const tool of tools) assert.ok(await tool.isVisible())
-        if (flow === "fallback") await delayedPaste(target)
-        await activate(more)
-        if (flow === "fallback") return
+      for (const tool of tools) {
+        assert.ok(await tool.isVisible())
+        assert.ok((await tool.boundingBox()).height >= 44)
+      }
+      assert.ok(
+        (await commit.boundingBox()).width >=
+          (await target.boundingBox()).width - 1,
+      )
+      if (!inputs.length && flow === "fallback") {
+        await delayedPaste(target)
+        return
       }
       if (!switching) await activate(target)
       if (phone) {
@@ -503,9 +544,15 @@ async function check(dir, browser, desktop, phone, flow) {
     const submit = async (stage) => {
       assert.ok(await commit.isEnabled())
       const original = await field(stage).elementHandle()
-      if (!phone && !actions.includes("commit"))
-        await commit.dblclick().finally(doubleClick.resolve)
-      else await activate(commit)
+      if (!phone && !actions.includes("commit")) {
+        try {
+          await commit.dblclick()
+          await commit.getByText(/Checking your .* sign-in/).waitFor()
+          assert.ok(await commit.isDisabled())
+        } finally {
+          doubleClick.resolve()
+        }
+      } else await activate(commit)
       await original.waitForElementState("hidden")
     }
     const enter = async (stage, key = "a") => {
@@ -514,6 +561,52 @@ async function check(dir, browser, desktop, phone, flow) {
     }
     await field("username").waitFor()
     expectActions("status", "open", "attach")
+    if (flow === "cancel") {
+      await choose("Cancel", "Annuler")
+      await dialog
+        .getByText(
+          phone ? "Annulation de la demande…" : "Cancelling sign-in request…",
+        )
+        .waitFor()
+      assert.doesNotMatch(
+        await dialog.innerText(),
+        /Checking your|Vérification de la connexion/,
+      )
+      assert.equal(await dialog.locator("canvas, iframe, input").count(), 0)
+      assert.deepEqual(inputs, [])
+      cancelResponse.resolve()
+      await page.getByText("Done").waitFor()
+      expectActions("cancel")
+      assert.deepEqual(errors, [])
+      return
+    }
+    if (phone && flow === "combined") {
+      // Exercise a short window with large text, the touch keyboard and
+      // magnified fields. Scrolling must stay inside the connection dialog.
+      const size = page.viewportSize()
+      await page.setViewportSize({ width: 320, height: 440 })
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = "200%"
+      })
+      await choose("Keyboard", "Clavier")
+      await choose("Zoom", "Agrandir")
+      await checkDialog()
+      for (const action of [commit, button(dialog, "Cancel", "Annuler")]) {
+        await action.scrollIntoViewIfNeeded()
+        assert.ok(
+          await action.evaluate((el) => {
+            const r = el.getBoundingClientRect()
+            return r.top >= 0 && r.bottom <= innerHeight && r.height >= 44
+          }),
+        )
+      }
+      await choose("Fit", "Ajuster")
+      await choose("Keyboard", "Clavier")
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = ""
+      })
+      await page.setViewportSize(size)
+    }
     if (flow === "recovery") {
       await edit("username", "x")
       await warning.waitFor()
@@ -539,18 +632,16 @@ async function check(dir, browser, desktop, phone, flow) {
           },
         })
       }, !phone)
-      await activate(more)
       await choose("Paste", "Coller")
       await dialog
         .getByText(phone ? /Impossible de coller/ : /Couldn’t paste/)
         .waitFor()
-      await activate(more)
       await stillBlocked()
       assert.deepEqual(inputs, ["username"])
       assert.deepEqual(discarded, ["username"])
       // Move from Chat to the second rendering of the same request. Only
       // the check obligation follows the owner, never a queued input.
-      await choose("Close", "Fermer")
+      await choose("Minimize", "Réduire")
       card = page.locator("article").last()
       await card.evaluate((node) => {
         node.parentElement.hidden = false
@@ -575,7 +666,7 @@ async function check(dir, browser, desktop, phone, flow) {
       await field("password").waitFor()
       expectActions("commit", "attach")
       await checkDialog()
-      if (phone) await choose("Close", "Fermer")
+      if (phone) await choose("Minimize", "Réduire")
       else {
         await page.keyboard.press("Escape")
         await button(card, "Resume sign-in", "Reprendre la connexion")
@@ -603,7 +694,6 @@ async function check(dir, browser, desktop, phone, flow) {
           return pending
         }))
       if (abandonedPaste) {
-        await activate(more)
         await choose("Paste", "Coller")
         assert.ok(await commit.isDisabled())
       }
@@ -698,7 +788,9 @@ async function check(dir, browser, desktop, phone, flow) {
           .locator("h3")
           .evaluate((el) => el === document.activeElement),
       )
-      await dialog.getByText(phone ? "Étape 2 sur 2" : "Step 2 of 2").waitFor()
+      await dialog
+        .getByText(phone ? "Vérification du compte" : "Account review")
+        .waitFor()
       assert.equal(
         await button(dialog, "Back to site", "Retour au site").count(),
         0,
@@ -758,7 +850,9 @@ async function check(dir, browser, desktop, phone, flow) {
     assert.equal(await retry.count(), 0)
     assert.equal(await page.locator("iframe, canvas").count(), 0)
     assert.equal(sockets, 0)
-    await dialog.getByText(phone ? "Étape 1 sur 2" : "Step 1 of 2").waitFor()
+    await dialog
+      .getByText(phone ? "Site complet" : "Full site", { exact: true })
+      .waitFor()
     await activate(fallback)
     const inspect = button(dialog, "Review account", "Vérifier le compte")
     await dialog.locator("iframe:not([inert])").waitFor()
@@ -856,6 +950,7 @@ async function check(dir, browser, desktop, phone, flow) {
     })
     throw error
   } finally {
+    cancelResponse.resolve()
     statusGate?.release.resolve()
     viewer?.close()
     await page.close()
@@ -914,6 +1009,8 @@ createRoot(document.querySelector("#root")).render(<App/>)
     browser = await chromium.launch({ executablePath })
     for (const phone of [false, true]) {
       for (const flow of [
+        "cancel",
+        "uncertain",
         "recovery",
         "combined",
         "steam",

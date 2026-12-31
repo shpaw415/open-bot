@@ -11,6 +11,7 @@ if (registeredHere) GlobalRegistrator.register({ url: "http://localhost/" })
 import { afterAll, expect, test } from "bun:test"
 import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
+import { desktopServices } from "../../control/src/nav/desktop-login-sites"
 import {
   useQuestions,
   QuestionsDialog,
@@ -2541,7 +2542,9 @@ test("closing a French sign-in hides the account and resuming checks it again wi
       )
       expect(button(dialog, "Utiliser ce compte")).toBeTruthy()
       await act(async () =>
-        trustedClick(must(dialog.querySelector('button[aria-label="Fermer"]'))),
+        trustedClick(
+          must(dialog.querySelector('button[aria-label="Réduire"]')),
+        ),
       )
       expectConnectionHidden()
       expect(calls).toEqual([{ action: "status" }, { action: "open" }])
@@ -2560,7 +2563,7 @@ test("closing a French sign-in hides the account and resuming checks it again wi
       )
       await act(async () =>
         trustedClick(
-          must(resumed.querySelector('button[aria-label="Fermer"]')),
+          must(resumed.querySelector('button[aria-label="Réduire"]')),
         ),
       )
       expectConnectionHidden()
@@ -2578,19 +2581,80 @@ test("closing a French sign-in hides the account and resuming checks it again wi
   )
 })
 
+for (const lang of ["en", "fr"] as const) {
+  test(`every built-in keeps its address and offers one clear status check in ${lang}`, async () => {
+    expect(desktopServices.length).toBeGreaterThanOrEqual(38)
+    const en = lang === "en"
+    for (const { name, origin, fields, login } of desktopServices) {
+      const origins = fields?.ai
+        ? [...new Set(login?.map((rule) => rule.origin))].filter(
+            (url) => url !== origin,
+          )
+        : []
+      const uncertain = {
+        state: "unsupported",
+        reason: "changed",
+        revision: "before",
+        attemptsUsed: 0,
+        ...(fields?.ai && { aiLogin: { origins } }),
+      }
+      const final = { ...uncertain, revision: "after", reason: "unconfirmed" }
+      await desktopWebsite(
+        [uncertain, uncertain, final, { state: "cancelled" }],
+        async (card, calls) => {
+          const dialog = await resumeConnection(card, lang)
+          const address = dialog.querySelector(
+            ".ob-connect-address",
+          )?.textContent
+          for (const url of [origin, ...origins]) expect(address).toContain(url)
+          expect(dialog.textContent).not.toMatch(/Étape 1 sur 2|Step 1 of 2/)
+          expect(
+            dialog.querySelector('[role="status"]')?.textContent,
+          ).toContain(en ? "without resending" : "sans renvoyer")
+          expect(dialog.querySelector('[role="alert"]')).toBeNull()
+          expect(
+            dialog
+              .querySelector(".ob-connect-close")
+              ?.getAttribute("aria-label"),
+          ).toBe(en ? "Minimize" : "Réduire")
+          const check = en ? "Check status" : "Vérifier l’état"
+          await act(async () => trustedClick(button(dialog, check)))
+          expect(connectionDialog()).toBe(dialog)
+          expect(dialog.textContent).not.toContain(check)
+          expect(dialog.textContent).toContain(
+            en ? "ask for a new sign-in" : "demandez une nouvelle connexion",
+          )
+          expect(dialog.querySelector("input, canvas, iframe")).toBeNull()
+          await act(async () =>
+            trustedClick(button(dialog, en ? "Cancel" : "Annuler")),
+          )
+          expect(calls).toEqual([
+            { action: "status" },
+            { action: "status" },
+            { action: "refresh", revision: "before" },
+            { action: "cancel" },
+          ])
+        },
+        { lang, site: { desktop: name, origin } },
+      )
+    }
+  }, 30000)
+}
+
 test("unsupported and uncertain outcomes can check status or cancel without another attempt or desktop fallback", async () => {
   const failures = {
     challenge: "This didn’t use a try",
-    changed: "page changed",
+    changed: "The sign-in form on Amazon Canada changed",
     correction_changed: "The site replaced the sign-in form",
-    unknown: "couldn’t tell",
+    unknown: "We can’t confirm your Amazon Canada sign-in yet",
     destination: "unexpected site",
     locked: "locked this account",
     limited: "Too many attempts",
     denied: "approval was denied",
     recovery: "account recovery",
     unavailable: "Sign-in fields are unavailable",
-    timeout: "sign-in check timed out",
+    timeout: "timed out waiting for Amazon Canada",
+    unconfirmed: "ask for a new sign-in",
   }
   for (const [reason, message] of Object.entries(failures)) {
     const refreshable = ["changed", "unknown", "timeout"].includes(reason)
@@ -2617,8 +2681,8 @@ test("unsupported and uncertain outcomes can check status or cancel without anot
           /one try left|Try again|Continue on Amazon Canada/,
         )
         if (refreshable)
-          await act(async () => trustedClick(button(dialog, "Check again")))
-        else expect(dialog.textContent).not.toContain("Check again")
+          await act(async () => trustedClick(button(dialog, "Check status")))
+        else expect(dialog.textContent).not.toContain("Check status")
         await act(async () => trustedClick(button(dialog, "Cancel")))
         expect(calls).toEqual([
           { action: "status" },
@@ -2677,7 +2741,9 @@ test("only two rejections and a separate owner click expand the same dialog to o
       expect(frame.closest("[data-ob-ui-protected=true]")).toBeTruthy()
       expect(button(dialog, "Review account").disabled).toBe(true)
       await act(async () =>
-        trustedClick(must(dialog.querySelector('button[aria-label="Close"]'))),
+        trustedClick(
+          must(dialog.querySelector('button[aria-label="Minimize"]')),
+        ),
       )
       const resumed = await resumeConnection(center)
       expect(document.querySelector("iframe")).toBeNull()
