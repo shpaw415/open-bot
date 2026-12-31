@@ -70,7 +70,7 @@ test("leaves an existing thread profile alone", async () => {
   )
 })
 
-test("profile sync excludes an ongoing sign-in from new threads and the shared profile", async () => {
+test.each(["hold", "login"])("profile sync skips screens with an active .%s marker", async (suffix) => {
   const root = mkdtempSync(join(tmpdir(), "chrome-sync-"))
   try {
     const canonical = join(
@@ -82,7 +82,7 @@ test("profile sync excludes an ongoing sign-in from new threads and the shared p
     const thread = join(profile(root, "thread-a"), "Default/Network/Cookies")
     writeFileSync(thread, "pending")
     mkdirSync(join(root, ".open-bot/vnc"), { recursive: true })
-    const marker = join(root, ".open-bot/vnc/thread-a.login")
+    const marker = join(root, `.open-bot/vnc/thread-a.${suffix}`)
     writeFileSync(marker, "")
     expect((await run(root, ["push", "thread-a"])).code).toBe(0)
     expect((await run(root, ["pull", "thread-b"])).code).toBe(0)

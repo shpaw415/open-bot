@@ -1,5 +1,4 @@
-// Offline browser UX checks. Intercept every request, including the account
-// preview, so there are no login credentials or live Google sessions.
+// Offline desktop and touch checks. Only the profile endpoint is available.
 const assert = require("node:assert/strict")
 const { execFileSync } = require("node:child_process")
 const fs = require("node:fs")
@@ -21,11 +20,6 @@ async function check(dir, browser, fr) {
   const errors = []
   const writes = []
   let conflict = false
-  const opens = []
-  const image = await page.evaluate(
-    () =>
-      document.createElement("canvas").toDataURL("image/jpeg").split(",")[1],
-  )
   const data = {
     enabled: true,
     sessionId: root,
@@ -78,14 +72,10 @@ async function check(dir, browser, fr) {
           data.profiles.push({
             id: "work",
             label: body.label,
-            state: "pending",
-            revision: 1,
+            state: "ready",
+            revision: 2,
           })
-          data.login = {
-            id: body.operationId,
-            profileId: "work",
-            expiresAt: Date.now() + 900000,
-          }
+          data.path = `desktop/view/websockify?token=${root}&epoch=${crypto.randomUUID()}`
           data.selected = "work"
         } else if (body.action === "switch") {
           data.selected = body.id
@@ -104,34 +94,6 @@ async function check(dir, browser, fr) {
         errors.push("wrong thread")
       return route.fulfill({ json: data })
     }
-    const question = key === "/api/questions/q1/website"
-    if (
-      question ||
-      (data.login && key === `${endpoint}/${data.login.id}/website`)
-    ) {
-      const body = req.postDataJSON()
-      if (body.action === "status")
-        return route.fulfill({ json: { state: "ready" } })
-      if (body.action === "open") {
-        opens.push({ question, body })
-        return route.fulfill({
-          json: { state: "review", image, revision: "review", attemptsUsed: 0 },
-        })
-      }
-      if (body.action === "finish") {
-        if (!question) {
-          data.profiles[2].state = "ready"
-          data.profiles[2].revision++
-          data.path =
-            "desktop/view/websockify?token=" +
-            root +
-            "&epoch=" +
-            crypto.randomUUID()
-          delete data.login
-        }
-        return route.fulfill({ json: { state: "completed" } })
-      }
-    }
     errors.push(key)
     return route.abort()
   })
@@ -145,17 +107,13 @@ async function check(dir, browser, fr) {
   await page
     .getByRole("link", { name: t("Open chat", "Ouvrir la conversation") })
     .waitFor()
-  const add = t("Add Google profile", "Ajouter un profil Google")
+  const add = t("Add Chrome profile", "Ajouter un profil Chrome")
   await button(`+ ${add}`).click()
   const input = page.getByLabel(t("Profile name", "Nom du profil"))
   await input.fill("Personal")
   assert(await button(add).isDisabled())
   await input.fill("Work")
   await button(add).click()
-  const connect = t("Connect to Google", "Se connecter à Google")
-  await button(connect).click()
-  const use = t("Use this account", "Utiliser ce compte")
-  await button(use).click()
   await trigger.filter({ hasText: "Work" }).waitFor()
   await trigger.click()
   await button(t("Use Personal", "Utiliser Personal")).click()
@@ -175,7 +133,7 @@ async function check(dir, browser, fr) {
   )
   assert.equal(writes[1].skipConfirmation, undefined)
   assert.equal(writes[2].skipConfirmation, true)
-  assert.deepEqual(opens, [{ question: false, body: { action: "open" } }])
+  assert.equal(await page.locator("input[type=password]").count(), 0)
   assert(await trigger.evaluate((el) => document.activeElement === el))
   conflict = true
   await trigger.click()
@@ -206,27 +164,12 @@ async function check(dir, browser, fr) {
   await trigger.filter({ hasText: "Personal" }).waitFor()
   assert.equal(writes.at(-2).action, "release")
   assert.equal(writes.at(-1).action, "switch")
-  await page.goto(base + (fr ? "/?fr&question" : "/?question"))
-  await page
-    .getByLabel(t("Chrome profile", "Profil Chrome"))
-    .selectOption("work")
-  await button(connect).click()
-  await button(use).click()
-  await page.getByText("Done").waitFor()
-  assert.deepEqual(opens[1], {
-    question: true,
-    body: {
-      action: "open",
-      profileId: "work",
-      profileGeneration: 5,
-      profileRevision: 2,
-    },
-  })
+  assert(writes.every((request) => ["create", "switch", "release"].includes(request.action)))
   assert.deepEqual(errors, [])
   await page.close()
   console.log(
     t("Desktop", "Touch"),
-    "profile setup, switching and Google question passed",
+    "VNC profile setup, switching and recovery passed",
   )
 }
 
@@ -239,19 +182,13 @@ async function main() {
       entry,
       `
 import { createRoot } from "react-dom/client"
-import { useState } from "react"
 import "../../src/app.css"
 import { ChromeProfilePicker } from "../../src/ChromeProfilePicker"
 import { ScreenStage } from "../../src/ScreenView"
 import { MobileScreenStage } from "../../src/mobile-vnc/MobileScreenStage"
-import { DesktopWebsiteLogin } from "../../src/DesktopWebsiteLogin"
 const args = new URLSearchParams(location.search)
 const fr = args.has("fr")
-const item = { id: "q1", threadId: "ses_test", label: "Test", expiresAt:Date.now()+900000, spec:{signIn:{chrome:true,desktop:"Google",origin:"https://accounts.google.com"}} }
 function Test(){
-  const [done, setDone] = useState(false)
-  if(done) return <p>Done</p>
-  if (args.has("question")) return <DesktopWebsiteLogin item={item} answered={()=>setDone(true)} en={!fr} />
   const Stage = fr ? MobileScreenStage : ScreenStage
   const picker = <ChromeProfilePicker fr={fr} root="ses_test" title="Test" held={false} onReturn={async()=>{}} onBinding={()=>{}} />
   return <div style={{height:"96dvh",position:"relative"}}>

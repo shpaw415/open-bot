@@ -274,7 +274,7 @@ COPY apps/control/src/cli-bridge /opt/open-bot/cli-bridge
 COPY images/opencode/cli-status.sh /opt/open-bot/cli-status.sh
 COPY images/opencode/seed-muse.sh /opt/open-bot/seed-muse.sh
 COPY images/opencode/agy.sh /usr/local/bin/agy
-COPY images/opencode/close-screen-browser.ts images/opencode/chrome-profile.py images/opencode/chrome-profile.sh images/opencode/screen-guard.sh /opt/open-bot/
+COPY images/opencode/close-screen-browser.ts images/opencode/chrome-profile.py images/opencode/chrome-profile.sh images/opencode/screen-guard.sh images/opencode/screen-ticket.sh /opt/open-bot/
 RUN chmod 755 /opt/open-bot/chrome-profile.sh
 COPY images/opencode/screen-up.sh /opt/open-bot/screen-up.sh
 COPY images/opencode/screen-down.sh /opt/open-bot/screen-down.sh

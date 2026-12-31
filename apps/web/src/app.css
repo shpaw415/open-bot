@@ -3866,6 +3866,26 @@ html[data-theme="light"] .ob-council-receipt-label {
   overflow-x: auto;
 }
 
+.ob-question-toast {
+  position: fixed;
+  z-index: 1600;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(92vw, 450px);
+  pointer-events: none;
+}
+
+.ob-question-toast:not(:empty) {
+  padding: 14px 18px;
+  border: 1px solid var(--ob-border);
+  border-radius: 12px;
+  background: var(--ob-elevated);
+  color: var(--ob-text);
+  box-shadow: 0 6px 24px #0003;
+}
+
 .ob-question {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

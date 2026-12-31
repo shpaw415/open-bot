@@ -22,13 +22,12 @@ The setup wizard (`bun run setup`) writes these settings and preserves a manuall
 | `OPEN_BOT_GITHUB_REPO` | `shpaw415/open-bot` | Repo that receives open-bot product-report issues (`ob-improve`) |
 | `OPEN_BOT_PAGES_ORIGIN` | — | Optional HTTPS origin serving plugin app-tab frames |
 | `OPEN_BOT_HOSTING` | `0` | Enable the separate [standalone site listener](/docs/standalone-sites#operator-setup) |
-| `OPEN_BOT_HOSTING_DOMAIN` | unset | Bare hosting domain, separate from dashboard, sign-in and plugin origins |
+| `OPEN_BOT_HOSTING_DOMAIN` | unset | Bare hosting domain, separate from dashboard, reserved and plugin origins |
 | `OPEN_BOT_WORKERS` | `0` | Request a startup readiness check |
 | `OPEN_BOT_WORKER_IMAGE` | unset | Set the full local `sha256:` image ID manually for the [supervisor](/docs/worker-runtime#supervisor-readiness) |
 | `OPEN_BOT_DURABLE_OBJECTS` | `0` | Request durable rooms, requires Workers |
 | `OPEN_BOT_WEBSOCKETS` | `0` | Request live rooms, requires Workers and Durable Objects |
 | `OPEN_BOT_PLUGIN_RUNTIMES` | — | JSON map of plugin desktop CLI/ACP runtimes |
-| `OPEN_BOT_SIGN_IN_SITES` | — | JSON array of reviewed sign-in form adapters |
 | `COOKIE_SECURE` | `0` (local HTTP) / `1` (HTTPS) | Marks session cookies `Secure` |
 | `DATA_DIR` | `/data` | sqlite + media vault volume |
 | `OPEN_BOT_AI_CONFIG` | `/app/config/ai.ts` | AI config bind mount (read-only) |

@@ -37,10 +37,10 @@ afterAll(() => {
   rmSync(join(tmpdir(), "ob-devtools-test"), { recursive: true, force: true })
 })
 
-test("sign-in detaches the recorder and skips cached CDP messages on resume", async () => {
+for (const suffix of ["hold", "login"]) test(`${suffix} detaches the recorder and skips cached CDP messages on resume`, async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-login-recorder-"))
   const root = join(home, ".open-bot")
-  const marker = join(root, "vnc/thread.login")
+  const marker = join(root, `vnc/thread.${suffix}`)
   const dir = join(root, "devtools/thread")
   const file = join(dir, "events.jsonl")
   mkdirSync(join(root, "vnc"), { recursive: true })

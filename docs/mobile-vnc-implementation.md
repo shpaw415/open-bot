@@ -8,7 +8,7 @@ On a phone, **Open screen** starts in Inspect. **Take control** starts Pointer m
 
 To turn touch controls off, release control and choose **More → Classic viewer**. To turn them back on, select **Touch controls** on the chat handoff card or Desktop toolbar. The [viewer preference](../apps/web/src/mobile-vnc/choice.ts) is local to the browser and applies to future attention requests too.
 
-With no saved choice, the dashboard selects touch controls when the primary pointer is coarse and the viewport is at most 899 CSS pixels wide or at most 600 CSS pixels high. Rotation and keyboard resizing preserve the current viewer. Mouse-only devices stay on Classic. Touch-capable computers with a primary mouse can select touch controls manually. Optional Desktop Mode at `/desk`, private sign-in, the provider login window and standalone noVNC keep their existing viewers.
+With no saved choice, the dashboard selects touch controls when the primary pointer is coarse and the viewport is at most 899 CSS pixels wide or at most 600 CSS pixels high. Rotation and keyboard resizing preserve the current viewer. Mouse-only devices stay on Classic. Touch-capable computers with a primary mouse can select touch controls manually. Optional Desktop Mode at `/desk`, the provider login window and standalone noVNC keep their existing viewers.
 
 ## Control and input
 

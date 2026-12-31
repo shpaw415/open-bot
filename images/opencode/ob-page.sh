@@ -27,7 +27,7 @@ esac
 file=/home/agent/.open-bot/vnc/$session
 portfile=/home/agent/.open-bot/cdp/$session
 if [ -f "${file}.login" ]; then
-  echo "Sign-in is in progress. Wait for Open-Bot to resume the task." >&2
+  echo "Screen reserved. Wait for the user to return control." >&2
   exit 1
 fi
 if [ -f "${file}.hold" ]; then

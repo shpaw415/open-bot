@@ -1,4 +1,3 @@
-import { cancelDesktopLogin } from "./desktop-login"
 import { pauseRestoredProfiles } from "./chrome-binding"
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
@@ -218,10 +217,6 @@ export async function restoreDesktopVolumes(
       options.passphrase ?? loadBackupConfig(db).encryptionPassphrase ?? null
     const wasRunning = (await desktopPhase(userId)) === "running"
     cancelPendingSwitchesForUser(userId)
-    for (const b of db.chrome.bindings(userId)) {
-      if (!(await cancelDesktopLogin(db, userId, b.sessionId)))
-        throw Error("Finish Chrome sign-in before restore")
-    }
     // Hold the desktop lifecycle lock across stop + extraction + plugin-db swap
     // so no concurrent startDesktop can boot containers mid-extraction.
     const restored = await serializePlugins(userId, () =>

@@ -84,16 +84,8 @@ export function applicationTarget(value: unknown) {
     provider: "application" as const,
   }
 }
-type StorageSlot =
-  | Pick<Slot, "provider" | "target">
-  | { provider: "website"; target: string }
-
-function websiteSlot(origin: string) {
-  return { provider: "website" as const, target: "website/" + origin }
-}
+type StorageSlot = Pick<Slot, "provider" | "target">
 function filename(slot: StorageSlot) {
-  if (slot.provider === "website")
-    return "web." + Buffer.from(slot.target.slice(8)).toString("base64url")
   return slot.provider === "application"
     ? `app.${Buffer.from(storageId(slot.target)).toString("base64url")}`
     : slot.provider
@@ -197,56 +189,6 @@ export class ProtectedVault {
         cipher.final(),
       ]).toString(),
     )
-  }
-  // Isolated namespace: website passwords cannot be claimed as API keys,
-  // linked to automation or enumerated via the desktop bearer.
-  website(
-    owner: string,
-    origin: string,
-  ): { username: string; password: string; revision: string } | null {
-    const entry = this.read(owner, websiteSlot(origin))
-    if (!entry) return null
-    const { username, password } = JSON.parse(entry.token)
-    return { username, password, revision: entry.revision }
-  }
-  // Check revocation without opening the encrypted record in the manual viewer.
-  websiteStamp(owner: string, origin: string) {
-    const file = join(this.dir(owner), filename(websiteSlot(origin)))
-    return existsSync(file)
-      ? createHash("sha256").update(readFileSync(file)).digest("hex")
-      : null
-  }
-  websites(owner: string) {
-    const dir = this.dir(owner)
-    if (!existsSync(dir)) return []
-    return readdirSync(dir)
-      .filter((f) => /^web\.[\w-]+$/.test(f))
-      .map((f) => {
-        const origin = Buffer.from(f.slice(4), "base64url").toString()
-        return {
-          origin,
-          revision: this.read(owner, websiteSlot(origin))?.revision,
-        }
-      })
-  }
-  updateWebsite(
-    owner: string,
-    origin: string,
-    expected: string | null,
-    credentials: { username: string; password: string } | null,
-  ) {
-    const slot = websiteSlot(origin)
-    if ((this.read(owner, slot)?.revision ?? null) !== expected) return false
-    if (!credentials) {
-      rmSync(join(this.dir(owner), filename(slot)), { force: true })
-      return true
-    }
-    this.write(owner, slot, {
-      token: JSON.stringify(credentials),
-      linked: false,
-      revision: crypto.randomUUID(),
-    })
-    return true
   }
   application(owner: string, target: unknown) {
     const app = applicationTarget(target)
@@ -359,7 +301,7 @@ export class ProtectedVault {
     return true
   }
   // Isolated multi-account OAuth namespace: 4-element AAD + disjoint `oauth.*`
-  // filenames keep OAuth bundles unreachable from slots, apps, and websites.
+  // filenames keep OAuth bundles unreachable from slots and apps.
   readOauthAccount(
     scope: OauthAccountScope,
     userId: string,

@@ -547,8 +547,6 @@ function printReview(answers: DeployAnswers) {
   if (answers.pagesOrigin) rows.push(["pages origin", answers.pagesOrigin])
   if (answers.pluginRuntimes)
     rows.push(["plugin runtimes", "set (desktop runtime registry)"])
-  if (answers.signInSites)
-    rows.push(["sign-in sites", "set (reviewed sign-in adapters)"])
 
   console.log("  summary")
   for (const [label, value] of rows)
@@ -760,7 +758,6 @@ async function collectServices(
 
   let pagesOrigin = answered.pagesOrigin ?? saved.pagesOrigin ?? ""
   let pluginRuntimes = answered.pluginRuntimes ?? saved.pluginRuntimes ?? ""
-  let signInSites = answered.signInSites ?? saved.signInSites ?? ""
   let lazyScreens = answered.lazyScreens ?? saved.lazyScreens ?? false
   let blood = answered.blood ?? saved.blood ?? false
   let desktopMode = answered.desktopMode ?? saved.desktopMode ?? false
@@ -775,10 +772,9 @@ async function collectServices(
     desktopMode ||
     workers ||
     pagesOrigin !== "" ||
-    pluginRuntimes !== "" ||
-    signInSites !== ""
+    pluginRuntimes !== ""
   const configureAdvanced = await confirm(
-    "  Configure advanced options (Desktop Mode, Workers, Hosting, Pages origin, plugin runtimes, sign-in adapters)?",
+    "  Configure advanced options (Desktop Mode, Workers, Hosting, Pages origin, plugin runtimes)?",
     hasAdvanced,
   )
   if (configureAdvanced) {
@@ -817,8 +813,6 @@ async function collectServices(
       '  Desktop runtimes: JSON like {"name":{"protocol":"cli","argv":["/opt/tool"]}}.',
     )
     pluginRuntimes = await ask("Plugin runtimes (Enter skips)", pluginRuntimes)
-    console.log("  Sign-in sites: JSON array of reviewed HTML form adapters.")
-    signInSites = await ask("Sign-in sites (Enter skips)", signInSites)
   } else {
     lazyScreens = false
     blood = false
@@ -829,7 +823,6 @@ async function collectServices(
     webSockets = false
     pagesOrigin = ""
     pluginRuntimes = ""
-    signInSites = ""
   }
 
   const secureDefault = publicUrl.startsWith("https://")
@@ -850,7 +843,7 @@ async function collectServices(
     githubRepo,
     pagesOrigin,
     pluginRuntimes,
-    signInSites,
+    signInSites: saved.signInSites ?? "",
     desktopMode,
     lazyScreens,
     blood,

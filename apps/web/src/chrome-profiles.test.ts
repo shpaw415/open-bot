@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import {
   type ChromeProfiles,
   labelAllowed,
-  profileChoice,
   suggestedLabel,
   viewerPathMatches,
 } from "./chrome-profiles"
@@ -35,14 +34,10 @@ const profiles: ChromeProfiles = {
   ],
 }
 
-test("only the exact screen or login wire may carry a single trailing epoch", () => {
+test("only a thread screen may carry a single trailing epoch", () => {
   for (const suffix of ["", epoch]) {
     expect(viewerPathMatches(base + suffix, root)).toBe(true)
-    expect(viewerPathMatches(`${base}&login=q${suffix}`, root, "q")).toBe(true)
     expect(viewerPathMatches(`${base}&login=q${suffix}`, root)).toBe(false)
-    expect(viewerPathMatches(`${base}&login=q${suffix}`, root, "other")).toBe(
-      false,
-    )
   }
   for (const suffix of [
     epoch + epoch,
@@ -60,26 +55,6 @@ test("only the exact screen or login wire may carry a single trailing epoch", ()
   expect(viewerPathMatches(undefined, root)).toBe(false)
 })
 
-test("Google profile choice contains only the selection and current revisions", () => {
-  expect(profileChoice(profiles, "work", "secret")).toEqual({
-    profileId: "work",
-    profileGeneration: 5,
-    profileRevision: 4,
-  })
-  expect(profileChoice(profiles, "default", "")).toEqual({
-    profileId: "default",
-    profileGeneration: 5,
-  })
-  expect(profileChoice(profiles, "personal", "")?.profileRevision).toBe(5)
-  expect(profileChoice(profiles, "create", "  Home  ")).toEqual({
-    profileId: "create",
-    profileGeneration: 5,
-    profileLabel: "Home",
-  })
-  for (const id of ["paused", "unchecked", "busy", "unknown", ""])
-    expect(profileChoice(profiles, id, "")).toBeUndefined()
-})
-
 test("names are distinct after normalization, including default labels", () => {
   for (const name of [
     "",
@@ -94,7 +69,6 @@ test("names are distinct after normalization, including default labels", () => {
     "A".repeat(41),
   ]) {
     expect(labelAllowed(profiles, name)).toBe(false)
-    expect(profileChoice(profiles, "create", name)).toBeUndefined()
   }
   expect(labelAllowed(profiles, "Work", "work")).toBe(true)
   expect(suggestedLabel(profiles, true)).toBe("Profile 2")

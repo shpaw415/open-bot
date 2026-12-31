@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
@@ -11,6 +11,7 @@ import {
   parseScreenList,
   pickDisplay,
   rfbPortFor,
+  screenHoldScript,
   screenSessionId,
   screensToStop,
   threadScreenCap,
@@ -45,8 +46,15 @@ describe("thread screens", () => {
     expect(line).toContain(capturePath(5904))
     expect(line).toContain("$OPEN_BOT_VNC")
     expect(line).toContain("![screen](open-bot://screen)")
-    expect(line).toContain("vault instructions first")
-    expect(line).toContain("Never use a password from chat")
+    expect(line).toContain("credentials you already know and are authorized to use")
+    expect(line).toContain("Never ask for passwords, codes or cookies")
+    expect(line).toContain("only the original foreground conversation may hand over VNC")
+    expect(line).toContain("Workers and council members report the site and blocker")
+    expect(line).toContain("Scheduled jobs leave a note")
+    expect(line).not.toContain("For background work use ob-ask attention")
+    expect(line).toContain("Stop until control returns")
+    expect(line).not.toContain("login --")
+    expect(line).not.toContain("vault instructions")
     expect(line).toContain("yours to click")
     expect(line).toContain("two clicks at most")
     expect(line).toContain("never solve or bypass those")
@@ -57,6 +65,101 @@ describe("thread screens", () => {
     expect(holdSystemLine()).toContain("user holds this screen")
     expect(holdFile("ses_abc")).toBe("/home/agent/.open-bot/vnc/ses_abc.hold")
     expect(vncViewPath("ses_abc")).toBe("desktop/view/websockify?token=ses_abc")
+  })
+
+  test("VNC handover waits for tools, rejects active recordings and preserves other holds", async () => {
+    const home = mkdtempSync(join(tmpdir(), "screen-hold-"))
+    const base = join(home, "thread")
+    const rec = join(home, ".open-bot/recordings/thread/current.json")
+    const script = screenHoldScript
+      .replaceAll("/run/open-bot/screens/.commands", home)
+      .replaceAll("/run/open-bot/screens", home)
+      .replaceAll("/opt/open-bot", home)
+    const run = (action: string) => Bun.spawn([
+      "sh", "-ec", script,
+      "sh", base, "thread", action, "legacy", "2",
+    ], { env: { ...process.env, HOME: home, PATH: home + ":" + process.env.PATH } })
+    try {
+      mkdirSync(join(home, ".config"))
+      writeFileSync(base + ".lock", "")
+      writeFileSync(join(home, ".display-2.lock"), "")
+      mkdirSync(base)
+      mkdirSync(join(home, "cdp"))
+      mkdirSync(join(home, "vnc"))
+      writeFileSync(join(home, "cdp/thread"), "9224")
+      writeFileSync(join(home, "vnc/thread"), "computer::5902")
+      writeFileSync(join(home, "screen-ticket.sh"),
+        readFileSync(join(import.meta.dir, "../../../images/opencode/screen-ticket.sh"), "utf8")
+          .replaceAll("/run/open-bot/screens", home)
+          .replaceAll("/home/agent/.open-bot", home))
+      const listing = join(home, "screen-list.sh")
+      const owner = (id: string) => writeFileSync(listing, `#!/bin/sh
+echo "${id} 2 0"
+`, { mode: 0o700 })
+      owner("thread")
+      const started = readFileSync(`/proc/${process.pid}/stat`, "utf8").split(" ")[21]
+      const ready = `legacy ready ${process.pid} ${started} 2`
+      writeFileSync(base + ".ticket", ready)
+      expect(await run("take").exited).toBe(42) // missing display claim
+      writeFileSync(join(base, "display"), "3")
+      expect(await run("take").exited).toBe(42)
+      writeFileSync(join(base, "display"), "2")
+      owner("another")
+      expect(await run("take").exited).toBe(42)
+      owner("thread")
+      for (const stale of [
+        "stopped", "enrolled", ready.replace("ready", "pending"),
+        ready.replace("legacy", "other"), ready.slice(0, -1) + "3",
+        `legacy ready ${process.pid} 0 2`, "legacy ready 99999999 12 2",
+      ]) {
+        writeFileSync(base + ".ticket", stale)
+        expect(await run("take").exited).not.toBe(0)
+        expect(existsSync(base + ".hold")).toBe(false)
+      }
+      writeFileSync(base + ".ticket", ready)
+      const command = Bun.spawn([
+        "sh", "-ec", 'exec 7<"$1.lock"; flock -s 7; echo ready; read done',
+        "sh", base,
+      ], { stdin: "pipe", stdout: "pipe" })
+      const reader = command.stdout.getReader()
+      expect((await reader.read()).done).toBe(false)
+      const take = run("take")
+      await Bun.sleep(80)
+      expect(existsSync(base + ".hold")).toBe(false)
+      command.stdin.write("done\n")
+      await command.stdin.end()
+      expect(await command.exited).toBe(0)
+      expect(await take.exited).toBe(0)
+      expect(existsSync(base + ".hold")).toBe(true)
+      // The home survives a container restart. The per-screen lock and
+      // ticket do not. Only a manual hold can be returned without them.
+      rmSync(base + ".lock")
+      writeFileSync(base + ".ticket", "blocked")
+      expect(await run("release").exited).not.toBe(0)
+      rmSync(base + ".ticket")
+      writeFileSync(base + ".login", "{}")
+      expect(await run("release").exited).not.toBe(0)
+      expect(existsSync(base + ".hold")).toBe(true)
+      rmSync(base + ".login")
+      expect(await run("release").exited).toBe(0)
+      expect(existsSync(base + ".hold-ended")).toBe(true)
+      expect(existsSync(base + ".hold")).toBe(false)
+      expect(await run("take").exited).not.toBe(0)
+      writeFileSync(base + ".lock", "")
+      writeFileSync(base + ".ticket", ready)
+      mkdirSync(join(home, ".open-bot/recordings/thread"), { recursive: true })
+      writeFileSync(rec, "{}")
+      writeFileSync(join(home, "ob-record"), `#!/bin/sh
+echo '{"recording":true}'
+`, { mode: 0o700 })
+      expect(await run("take").exited).not.toBe(0)
+      expect(existsSync(base + ".hold")).toBe(false)
+      writeFileSync(base + ".hold", "other")
+      expect(await run("release").exited).not.toBe(0)
+      expect(readFileSync(base + ".hold", "utf8")).toBe("other")
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   test("cap stays inside the display range", () => {

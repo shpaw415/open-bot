@@ -399,8 +399,7 @@ body:has(
     [role="dialog"],
     [role="alertdialog"],
     [aria-modal="true"],
-    .ob-uc-banner,
-    .ob-private
+    .ob-uc-banner
   )
   .ob-skin-pointer {
   display: none;

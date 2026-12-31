@@ -35,14 +35,13 @@ export function viewerAllowed(
   owner: string,
   thread: string,
   epoch: string | null,
-  login: string | null,
 ) {
   const b = db.chrome?.binding(owner, thread)
   if (!b) return epoch === null
   return (
     enabled(owner) &&
     b.epoch === epoch &&
-    (b.phase === "live" || (b.phase === "login" && login === b.operationId))
+    b.phase === "live"
   )
 }
 
@@ -57,20 +56,20 @@ export function dormant(db: Db, owner: string, thread: string) {
     })
 }
 
-export function launchArgs(db: Db, b: ChromeBinding, login?: string) {
+export function launchArgs(db: Db, b: ChromeBinding, reservation?: string) {
   const profile = db.chrome.profile(b.userId, b.selected)
   if (
     b.selected !== "default" &&
     (!profile ||
       (profile.state !== "ready" &&
-        !(login && ["review", "pending"].includes(profile.state))))
+        !(reservation && ["review", "pending"].includes(profile.state))))
   )
     refuse("needs_review")
   return [
     b.selected,
     profile?.nonce ?? "none",
     b.epoch,
-    ...(login ? [login] : []),
+    ...(reservation ? [reservation] : []),
   ]
 }
 

@@ -8,7 +8,6 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { desktopServices } from "../apps/control/src/nav/desktop-login-sites"
 
 const script = join(import.meta.dir, "ob-ask.sh")
 
@@ -72,116 +71,20 @@ async function run(
   return { code, stdout, stderr }
 }
 
-test("ob-chrome login sends each shortcut as a website v2 root request and preserves other paths", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ob-login-"))
+test("removed sign-in verbs never forward parameters to control", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-ask-removed-"))
   try {
-    fakeCurl(home, { status: 201, body: '{"waiting":true}' })
-    const ask = join(home, "bin", "ob-ask")
-    await Bun.write(ask, Bun.file(script))
-    chmodSync(ask, 0o755)
-    const chrome = join(import.meta.dir, "../images/opencode/ob-chrome.sh")
-    const login = (...args: string[]) =>
-      run(home, ["--session", "ses_a", "login", ...args], {}, chrome)
-    const body = Bun.file(join(home, "curl.body"))
-    for (const args of [
-      ["facebook", "extra"],
-      ["--list", "extra"],
-      ["discover", "--list"],
-      ["discover", "outlook"],
-      ["outlook", "--path", "/mail"],
-      ["etsy", "--origin", "https://example.org"],
-      ["newegg-ca/"],
-      ["ebay-ca#fragment"],
-      ["sub.aliexpress.com"],
-      ["aliabba?next=example"],
-      ["alibaba.com.example.org"],
-      ["https://www.amazon.com/login?token=private-test"],
-      ["https://github.com/login#fragment"],
-      ["https://github.com/oauth/authorize"],
-      ["https://outlook.office.com/mail/1/"],
-      ["https://login.microsoftonline.com/common/login"],
-      ["https://test.github.com/login"],
-      ["https://steamcommunity.com/openid/login"],
-      ["https://steamcommunity.com/login/home/?goto=openid"],
-      ["https://store.steampowered.com/login/?redir=external"],
-      ["https://login.steampowered.com/"],
-      ["https://auth.openai.com/log-in"],
-      ["https://chatgpt.com/auth/login?next=https://example.test"],
-      ["https://platform.openai.com/api-keys"],
-      ["https://console.anthropic.com/settings/keys"],
-      ["https://api.z.ai/"],
-      ["https://accounts.x.ai/sign-in"],
-      ["https://v2.auth.mistral.ai/login"],
-      ["https://partner.steampowered.com/"],
-      ["https://help.steampowered.com/en/wizard/HelpWithLogin"],
-      ["https://owner:private-test@example.org/login"],
-      ["https://example.org/login?token=private-test"],
-      ["https://example.org/a/../login"],
-      ["https://example.org:443/login"],
-      ["amazon-ca/login"],
-      ["google?redirect=example"],
-      ["google:https://example.org"],
-      ["discover", "google"],
-      ["unknown"],
-    ]) {
-      const refused = await login(...args)
-      expect(refused.code, args.join(" ")).toBe(1)
-      expect(refused.stdout + refused.stderr).not.toContain("private-test")
-      expect(await body.exists()).toBe(false)
+    fakeCurl(home, { status: 201 })
+    for (const kind of ["website", "sign-in", "website-action"]) {
+      const result = await run(home, [kind, "--session", "ses_a", "--origin", "https://example.org"])
+      expect(result.code).toBe(2)
+      expect(result.stderr).not.toContain("example.org")
     }
-    const shortcuts = desktopServices.flatMap(
-      ({ id, name, aliases = [], origin }) =>
-        [id, name, ...aliases].map((target) => [target, origin, "/"]),
-    )
-    for (const [target, origin, path] of [
-      ...shortcuts,
-      ["Google", "https://accounts.google.com", "/"],
-      ["https://openai.com/", "https://chatgpt.com", "/"],
-      ["https://anthropic.com/", "https://claude.ai", "/"],
-      ["https://z.ai/", "https://chat.z.ai", "/"],
-      ["amazon-us", "https://www.amazon.com", "/"],
-      ["Amazon Canada", "https://www.amazon.ca", "/"],
-      ["Outlook", "https://outlook.live.com", "/"],
-      ["Outlook Work", "https://outlook.office.com", "/"],
-      ["AliExpress", "https://www.aliexpress.com", "/"],
-      ["Aliabba", "https://login.alibaba.com", "/"],
-      ["  Newegg   Canada ", "https://secure.newegg.ca", "/"],
-      ["eBay-US", "https://signin.ebay.com", "/"],
-      ["https://ebay.ca/signin", "https://signin.ebay.ca", "/"],
-      ["https://steampowered.com/", "https://store.steampowered.com", "/"],
-      [
-        "https://steamcommunity.com/login/home/",
-        "https://steamcommunity.com",
-        "/",
-      ],
-      [
-        "https://help.steampowered.com/fr/login/",
-        "https://help.steampowered.com",
-        "/",
-      ],
-      ["Steam Workshop", "https://steamcommunity.com", "/"],
-      ["https://facebook.com/login/", "https://www.facebook.com", "/"],
-      ["https://example.org/login", "https://example.org", "/login"],
-    ]) {
-      const result = await login(target)
-      expect(result.code, `${target} ${result.stderr}`).toBe(0)
-      const receipt = JSON.parse(result.stdout)
-      expect(receipt.waiting).toBe(true)
-      expect(receipt.operation).toMatch(/^[0-9a-f-]{36}$/)
-      expect(await body.json()).toEqual({
-        kind: "website",
-        version: 2,
-        session: "ses_a",
-        mode: "auto",
-        operation: receipt.operation,
-        origin,
-        path,
-      })
-    }
+    expect(await Bun.file(join(home, "curl.args")).exists()).toBe(false)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
-}, 20000)
+})
 
 const ASK = [
   "confirm",
@@ -360,13 +263,8 @@ test("usage errors never reach the control plane, and the token never leaves the
       expect(text).not.toContain(token)
     const help = await run(home, ["--help"])
     expect(help.code).toBe(0)
-    expect(help.stderr).toContain("ob-chrome --session ID login SERVICE once")
-    expect(help.stderr).toContain("ob-chrome --session ID login --list")
-    expect(help.stderr).toContain("login status OPERATION_ID")
-    expect(help.stderr).toContain("Connect to [site]")
-    expect(help.stderr).toContain("connection modal")
-    expect(help.stderr).toContain("resumes the task automatically")
-    expect(help.stderr).not.toMatch(/returns?\s+control/)
+    expect(help.stderr).not.toMatch(/ob-chrome|ob-ask (website|sign-in)|connection modal/)
+    expect(help.stderr).toContain("VNC screen")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -504,73 +402,6 @@ test("help-mode sends only session, title and en|fr lang and rejects extra flags
       expect(res.code).toBe(2)
       expect(res.stderr).toContain("Usage:")
     }
-  } finally {
-    rmSync(home, { recursive: true, force: true })
-  }
-})
-
-test("website operations recover a lost receipt by ID without another submission", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ob-ask-"))
-  const base = ["website", "--session", "ses_a"]
-  try {
-    for (const reply of [
-      { exit: 28 },
-      { status: 502, body: "private gateway error" },
-      { status: 200, body: "partial reply" },
-    ]) {
-      fakeCurl(home, reply)
-      const lost = await run(home, [
-        ...base,
-        "--origin",
-        "https://shop.example.org",
-      ])
-      expect(lost.code).toBe(3)
-      expect(lost.stdout + lost.stderr).not.toMatch(
-        /gateway error|partial reply/,
-      )
-      const sent = await Bun.file(join(home, "curl.body")).json()
-      expect(sent).toMatchObject({ kind: "website", mode: "auto", version: 2 })
-      expect(JSON.parse(lost.stdout)).toMatchObject({
-        state: "unknown",
-        operation: sent.operation,
-      })
-      fakeCurl(home, { status: 200, body: '{"waiting":true,"question":"q1"}' })
-      const recovered = await run(home, [
-        ...base,
-        "--mode",
-        "status",
-        "--operation",
-        sent.operation,
-      ])
-      expect(JSON.parse(recovered.stdout).question).toBe("q1")
-      expect(await Bun.file(join(home, "curl.body")).json()).toEqual({
-        kind: "website",
-        version: 2,
-        session: "ses_a",
-        mode: "status",
-        operation: sent.operation,
-      })
-    }
-    const id = crypto.randomUUID()
-    expect(
-      (
-        await run(home, [
-          ...base,
-          "--mode",
-          "request",
-          "--discovery",
-          id,
-          "--revision",
-          id,
-          "--identifier",
-          id,
-          "--password",
-          "not-a-handle",
-          "--submit",
-          id,
-        ])
-      ).code,
-    ).toBe(2)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

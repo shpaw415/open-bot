@@ -267,7 +267,7 @@ for xp in $(xvfb_pids "$display"); do
   fi
 done
 if [ "${OB_CHROME_SWITCH:-}" = 1 ] || [ "$key" != default ]; then
-  # Serialize against manual takeover and login marker installation.
+  # Serialize against manual takeover.
   control=/home/agent/.open-bot/vnc/$session.control-lock
   runuser -u agent -- touch "$control"
   exec 4<"$control"

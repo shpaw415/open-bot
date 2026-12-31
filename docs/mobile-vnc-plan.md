@@ -4,7 +4,7 @@ Implementation proposal · 2026-12-25 · open-bot working tree based on `74acb8a
 
 **Let people read first, then drive with a thumb.** Open a full-window viewer from the chat card. A tap in the overview enlarges the chosen area without touching the remote application. After Take control, slide a finger anywhere to position a visible pointer, tap to click, open the phone keyboard, then explicitly hand the screen back. Leave the desktop mouse experience alone.
 
-The first release covers the dashboard's Linux Desktop at `/desktop`, thread handoffs including `?screen=1`, and attention requests. Keep optional Desktop Mode (`/desk`), the separate [provider login window](../apps/web/src/ProviderLogin.tsx), private website sign-in, and standalone noVNC URLs on their current paths. No new remote-control endpoint, framebuffer size change, database migration or image rebuild is planned.
+The first release covers the dashboard's Linux Desktop at `/desktop`, thread handoffs including `?screen=1`, and attention requests. Keep optional Desktop Mode (`/desk`), the separate [provider login window](../apps/web/src/ProviderLogin.tsx), and standalone noVNC URLs on their current paths. No new remote-control endpoint, framebuffer size change, database migration or image rebuild is planned.
 
 ## Why the current viewer fails
 

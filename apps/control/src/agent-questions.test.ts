@@ -6,7 +6,6 @@ import { openDatabase, type QuestionSpec } from "@open-bot/db"
 import { askLine, parseQuestion, questionAnswer } from "./agent-questions"
 import { fireCronJob, settleCronNotices, supervised } from "./cron"
 import * as docker from "./docker"
-import { desktopServices } from "./nav/desktop-login-sites"
 import { sha256 } from "./passwords"
 import * as screens from "./screens"
 import { createServer } from "./server"
@@ -21,30 +20,21 @@ const spec: QuestionSpec = {
 }
 const marker = `[ob-ask]${JSON.stringify(spec)}`
 
-test("the question and screen prompts teach the same built-in website connections", () => {
-  for (const prompt of [
-    askLine("ses_a", false),
-    askLine("ses_a", true),
-    screens.vncSystemLine("ses_a", 5902),
-  ]) {
-    expect(prompt).toContain("Only the original foreground conversation")
-    expect(prompt).toContain("ob-chrome --session ses_a login SERVICE once")
-    expect(prompt).toContain("ob-chrome --session ses_a login --list")
-    expect(prompt).toContain(desktopServices.map((s) => s.id).join(", "))
-    expect(prompt).toContain("outlook-work for work or school")
-    expect(prompt).toContain("never third-party OAuth")
-    expect(prompt).toContain("Connect to [site]")
-    expect(prompt).toContain("owner submits each step")
-    expect(prompt).toContain(
-      "steam-community for Market, Workshop or Discussions",
-    )
-    expect(prompt).toContain(
-      "two distinct confirmed rejections in this request",
-    )
-    expect(prompt).toContain("Never initiate VNC for sign-in")
-    expect(prompt).toContain("resumes the task automatically")
-    expect(prompt).toContain("Leave the account signed in")
+test("website sign-in uses the thread screen without exposing credentials", () => {
+  for (const line of [askLine("ses_a"), askLine("ses_a", true), screens.vncSystemLine("ses_a")]) {
+    expect(line).toContain("VNC")
+    expect(line).toContain("only the original foreground conversation")
+    expect(line).toContain("Workers and council members report")
+    expect(line).toContain("Scheduled jobs leave a note")
+    expect(line).toContain("credentials")
+    expect(line).not.toMatch(/login --list|login SERVICE|sign-in HTTPS|login HTTPS|connection modal|OPERATION_ID/)
   }
+  expect(askLine("ses_a")).toContain("attention requests an ordinary non-secret VNC handover")
+  expect(screens.vncSystemLine("ses_a")).toContain("![screen](open-bot://screen)")
+  expect(screens.holdSystemLine()).toContain("hand control back")
+  const legacy = { ...spec, signIn: {} }
+  expect(parseQuestion(`[ob-ask]${JSON.stringify(legacy)}`)).toBeNull()
+  expect(questionAnswer(legacy, { action: "approve" })).toBeUndefined()
 })
 
 test("only explicit, well-formed requests and answers have meaning", () => {

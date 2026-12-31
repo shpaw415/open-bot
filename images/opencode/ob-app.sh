@@ -233,7 +233,9 @@ if [ "$cmd" = "launch" ]; then
   if ! : >"$log" 2>/dev/null; then
     log=/tmp/open-bot-app-$display.log
   fi
-  setsid env DISPLAY=:$display XDG_RUNTIME_DIR="$runtime" HOME="$HOME" "$@" >>"$log" 2>&1 &
+  # The launcher holds the screen lock through its startup checks. The
+  # detached app must not prevent VNC takeover for its entire lifetime.
+  setsid env DISPLAY=:$display XDG_RUNTIME_DIR="$runtime" HOME="$HOME" "$@" 7>&- >>"$log" 2>&1 &
   pid=$!
   mkdir -p "$apps_dir"
   echo "$pid" >"$apps_dir/$pid.pid"

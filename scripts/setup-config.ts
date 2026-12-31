@@ -184,7 +184,6 @@ const ANSWER_ORDER: (keyof DeployAnswers)[] = [
   "githubRepo",
   "pagesOrigin",
   "pluginRuntimes",
-  "signInSites",
   "hostingDomain",
 ]
 
@@ -288,6 +287,8 @@ export function renderDeployEnv(
     pagesOrigin: normalizeOriginUrl(answers.pagesOrigin),
   }
   const lines = ANSWER_ORDER.map((key) => `${ENV_KEYS[key]}=${normalized[key]}`)
+  // Older deployments reserve these domains against standalone hosting.
+  if (normalized.signInSites) lines.push(`OPEN_BOT_SIGN_IN_SITES=${normalized.signInSites}`)
   for (const key of switchKeys)
     lines.push(`${ENV_KEYS[key]}=${normalized[key] ? "1" : "0"}`)
   const owned = new Set(Object.values(ENV_KEYS))
@@ -402,20 +403,6 @@ export function validateServices(input: ServiceAnswers) {
       (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     ) {
       errors.push("plugin runtimes must be a JSON object of runtime names")
-    }
-  }
-  if (input.signInSites !== "") {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(input.signInSites)
-    } catch {
-      parsed = undefined
-      errors.push(
-        "sign-in sites must be a JSON array of reviewed site descriptors",
-      )
-    }
-    if (parsed !== undefined && !Array.isArray(parsed)) {
-      errors.push("sign-in sites must be a JSON array")
     }
   }
   return errors

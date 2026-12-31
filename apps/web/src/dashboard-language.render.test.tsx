@@ -7,7 +7,6 @@ if (registeredHere) GlobalRegistrator.register({ url: "http://localhost/" })
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import type { Question } from "./AgentQuestions"
 import type { Me } from "./api"
 import { Config } from "./Config"
 import {
@@ -17,7 +16,6 @@ import {
 } from "./dashboard-language"
 import { CustomSkills } from "./CustomSkills"
 import { McpView } from "./McpView"
-import { SecureSignIn } from "./SecureSignIn"
 import { formatAgo } from "./time"
 import { Hardware } from "./Hardware"
 import { Help, helpResults } from "./Help"
@@ -315,44 +313,6 @@ test("relative times follow the built-in language", () => {
   expect(formatAgo(now, now, true)).toBe("à l’instant")
   expect(formatAgo(now - 120000, now, true)).toBe("il y a 2 min")
   expect(formatAgo(now - 120000, now)).toBe("2m ago")
-})
-
-test("sign-in errors switch languages without replaying sign-in", async () => {
-  const host = mount()
-  let calls = 0
-  Object.assign(globalThis, {
-    fetch: async () => {
-      calls++
-      return Response.json({ state: "forbidden" })
-    },
-  })
-  const item = {
-    id: "demo",
-    label: "My report",
-    expiresAt: Date.now() + 60000,
-  } as Question
-  const site = {
-    origin: "https://example.test",
-    report: "Summary",
-  } as NonNullable<Question["spec"]["signIn"]>
-  const render = (base: string) =>
-    act(async () =>
-      root.render(
-        <DashboardTextProvider base={base}>
-          <SecureSignIn item={item} site={site} answered={() => {}} />
-        </DashboardTextProvider>,
-      ),
-    )
-  await render("en")
-  expect(host.textContent).toContain(
-    "Open the dashboard at its official HTTPS address",
-  )
-  const initial = calls
-  await render("fr")
-  expect(host.textContent).toContain(
-    "Ouvrez le tableau de bord à son adresse HTTPS officielle",
-  )
-  expect(calls).toBe(initial)
 })
 
 test("skills and MCP groups translate without resetting collapsed sections or refetching", async () => {

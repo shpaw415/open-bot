@@ -45,13 +45,13 @@ A persona can carry a **skill allowlist** and an **MCP server allowlist** — a 
 
 The dashboard persona dialog renders filterable chip pickers (grouped, with locked plugin bases); the CLI mirrors them (`--skills`/`--mcp` and their append/remove/clear variants — see [Other CLIs](/docs/ob-misc#ob-persona--personalities)).
 
-## Autonomy-first login and human checks
+## Website access and human checks
 
 For a new account, the agent can handle routine free signup. It asks which email address or sign-up service to use if you haven’t already specified one. You handle verification, passwords, personal agreements and access grants directly with the service.
 
-For an existing account the agent uses an authorized session or asks you to sign in through Open-Bot. Never send passwords, verification codes or sign-in links in chat. The agent resumes the task after you confirm the account.
+The agent can use an authorized session or credentials it already knows and has permission to use for that site. If it needs your help, [take control of the conversation’s screen](/docs/desktop#signing-in-to-a-website) and sign in directly on the site. Complete any verification yourself and return control. Never send passwords, codes or sign-in links in chat.
 
-Outside sign-in the agent may try a simple human-check checkbox. Puzzles and other challenges stay with you. A website connection does not authorize API access. [Hands-free plugin setup](/docs/plugins#hands-free-api-key-setup) has its own approval.
+Outside sign-in the agent may try a simple human-check checkbox. Puzzles and other challenges stay with you. API access requires separate permission. [Hands-free plugin setup](/docs/plugins#hands-free-api-key-setup) has its own approval.
 
 ## Agent-side config
 

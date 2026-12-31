@@ -9,11 +9,25 @@ import {
   suggestedLabel,
   useChromeProfiles,
 } from "./chrome-profiles"
-import { DesktopWebsiteLogin } from "./DesktopWebsiteLogin"
 import { useOverlayA11y } from "./dialog-a11y"
-import { foreground } from "./PrivateChromeView"
 import { chatThreadPath, PARAM_SCREEN } from "./routes"
 import "./chrome-profiles.css"
+
+function foreground(node: HTMLElement) {
+  if (
+    !node.isConnected ||
+    document.hidden ||
+    node.closest("[inert],[aria-hidden=true],[hidden],dialog:not([open])")
+  )
+    return false
+  const top =
+    Array.from(document.querySelectorAll("dialog[open]")).at(-1) ??
+    Array.from(document.querySelectorAll('[role="dialog"]')).at(-1)
+  return (
+    (!top || top.contains(node)) &&
+    (!node.checkVisibility || node.checkVisibility())
+  )
+}
 
 type Props = {
   root: string
@@ -47,8 +61,8 @@ function operationError(code: unknown, fr: boolean) {
       "L’écran a changé. Vérifiez le profil actuel.",
     ],
     needs_review: [
-      "Check the Google account first.",
-      "Vérifiez d’abord le compte Google.",
+      "Review this Chrome profile first.",
+      "Vérifiez d’abord ce profil Chrome.",
     ],
     update_required: [
       "Update the desktop image first.",
@@ -85,10 +99,6 @@ function operationError(code: unknown, fr: boolean) {
     duplicate_label: [
       "Choose a unique profile name.",
       "Choisissez un nom de profil unique.",
-    ],
-    login_in_progress: [
-      "Finish the other sign-in first.",
-      "Terminez l’autre connexion en cours.",
     ],
     screen_capacity: [
       "Free another screen and try again.",
@@ -151,15 +161,14 @@ export function ChromeProfilePicker({
   const selected = data?.profiles?.find((p) => p.id === data.selected)
   const review = selected?.state === "review"
   const elsewhere = selected?.inUse && selected.inUse !== root
-  const login = data?.login
   const actions: Record<ChromeAction, string> = {
-    check: t("Check Google account", "Vérifier le compte Google"),
+    check: t("Open for review", "Ouvrir pour vérifier"),
     switch: t(
       "Close tabs and switch",
       "Fermer les onglets et changer de profil",
     ),
     release: t("Release Chrome", "Libérer Chrome"),
-    create: t("Add Google profile", "Ajouter un profil Google"),
+    create: t("Add Chrome profile", "Ajouter un profil Chrome"),
     rename: t("Rename", "Renommer"),
     delete: t("Delete local profile", "Supprimer le profil local"),
   }
@@ -180,7 +189,7 @@ export function ChromeProfilePicker({
         }),
       })
       setEdit(undefined)
-      if (result && (action === "switch" || action === "release"))
+      if (result && ["switch", "release", "create", "check"].includes(action))
         setOpen(false)
     } catch (error) {
       setProblem(
@@ -250,12 +259,6 @@ export function ChromeProfilePicker({
             <bdi>{name}</bdi>
             {active && " ✓"}
             <small>{status}</small>
-            {!!p?.checkedAt && (
-              <small>
-                {t("Last checked", "Dernière vérification")} ·{" "}
-                {new Date(p.checkedAt).toLocaleString(fr ? "fr-CA" : "en-CA")}
-              </small>
-            )}
           </span>
           {elsewhere ? (
             <a href={`${chatThreadPath(elsewhere)}&${PARAM_SCREEN}=1`}>
@@ -267,7 +270,7 @@ export function ChromeProfilePicker({
             </button>
           ) : (
             p &&
-            (ready || p.state === "review") && (
+            p.state === "review" && (
               <button type="button" onClick={() => choose("check", p)}>
                 {actions.check}
               </button>
@@ -279,11 +282,6 @@ export function ChromeProfilePicker({
             <summary>
               {t("Manage", "Gérer")} <bdi>{name}</bdi>
             </summary>
-            {!active && ready && (
-              <button type="button" onClick={() => choose("check", p)}>
-                {actions.check}
-              </button>
-            )}
             <button type="button" onClick={() => choose("rename", p)}>
               {actions.rename}
             </button>
@@ -322,11 +320,9 @@ export function ChromeProfilePicker({
         <bdi>
           {data?.blocked
             ? t("Recover", "Récupérer")
-            : login
-              ? t("Sign-in", "Connexion")
-              : review
-                ? t("Review", "Vérifier")
-                : current}
+            : review
+              ? t("Review", "Vérifier")
+              : current}
         </bdi>{" "}
         ▾
       </button>
@@ -374,11 +370,11 @@ export function ChromeProfilePicker({
                 )}
               </p>
             )}
-            {review && !login && (
+            {review && (
               <p>
                 {t(
-                  "Check the account before reopening Chrome or choose another profile. Cancelling does not sign out of Google.",
-                  "Vérifiez le compte avant de rouvrir Chrome ou choisissez un autre profil. Annuler ne vous déconnecte pas de Google.",
+                  "Open this profile to review its accounts in Chrome, or choose another profile.",
+                  "Ouvrez ce profil pour vérifier ses comptes dans Chrome ou choisissez un autre profil.",
                 )}
               </p>
             )}
@@ -394,38 +390,6 @@ export function ChromeProfilePicker({
               >
                 {t("Reload profiles", "Recharger les profils")}
               </button>
-            ) : login ? (
-              <DesktopWebsiteLogin
-                key={login.id}
-                manageProfile
-                en={!fr}
-                item={{
-                  id: login.id,
-                  label: `${title} · ${nameOf(login.profileId) ?? current}`,
-                  threadId: root,
-                  createdAt: login.expiresAt - 900000,
-                  expiresAt: login.expiresAt,
-                  source: "profile",
-                  spec: {
-                    kind: "approval",
-                    title: "Google",
-                    context: "",
-                    question: "",
-                    options: [],
-                    recommended: null,
-                    signIn: {
-                      chrome: true,
-                      desktop: "Google",
-                      origin: "https://accounts.google.com",
-                      report: "",
-                    },
-                  },
-                }}
-                answered={(_, receipt) => {
-                  if (receipt) setOpen(false)
-                  void update()
-                }}
-              />
             ) : held ? (
               <button
                 type="button"
@@ -459,15 +423,10 @@ export function ChromeProfilePicker({
                     </h3>
                     {["check", "create", "switch"].includes(edit.action) && (
                       <>
-                        {edit.action !== "switch" && (
-                          <strong dir="ltr">
-                            accounts.google.com → myaccount.google.com
-                          </strong>
-                        )}
                         <p>
                           {t(
-                            "Switching closes Chrome tabs in this chat and changes all sites. Save your work. Agents and apps on this shared desktop can see sign-in and use the account even if you cancel.",
-                            "Le changement ferme les onglets Chrome de cette conversation et concerne tous les sites. Enregistrez votre travail. Les agents et applications du bureau partagé peuvent voir la connexion et utiliser votre compte même après une annulation.",
+                            "Save your work. Changing profiles closes Chrome tabs in this chat and affects every site. Agents and apps on this desktop can see the screen and use signed-in accounts. Take control of the screen to sign in.",
+                            "Enregistrez votre travail. Changer de profil ferme les onglets Chrome de cette conversation et touche tous les sites. Les agents et applications de ce bureau peuvent voir l’écran et utiliser les comptes connectés. Prenez le contrôle de l’écran pour vous connecter.",
                           )}
                         </p>
                       </>
@@ -484,8 +443,8 @@ export function ChromeProfilePicker({
                       <>
                         <p>
                           {t(
-                            "Remove local sessions, history and site data. Downloads and older backups remain. Sign out on Google separately to end access elsewhere.",
-                            "Supprimez les sessions, l’historique et les données locales. Les téléchargements et sauvegardes restent. Déconnectez-vous aussi de Google pour mettre fin aux autres accès.",
+                            "Remove local sessions, history and site data. Downloads and older backups remain. Sign out on each site separately.",
+                            "Supprimez les sessions, l’historique et les données locales. Les téléchargements et sauvegardes restent. Déconnectez-vous de chaque site séparément.",
                           )}
                         </p>
                         {data.profiles

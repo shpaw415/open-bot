@@ -13,7 +13,6 @@ import { maxThreadScreens } from "./env"
 import type { EventHub, HubEvent } from "./events"
 import { HttpError } from "./http-error"
 import { emittedAtSentence } from "./internal-prompt"
-import { desktopLoginLine } from "./nav/desktop-login-cli"
 import { lostDesktopProcesses } from "./processes"
 import { parseSessionStatusMap } from "./session-state"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
@@ -354,7 +353,7 @@ export function capturePath(port: number) {
 }
 
 export function holdSystemLine() {
-  return "The user holds this screen. Do not click, type, or run ob-chrome, ob-nav, ob-page, or ob-vnc. During sign-in, wait for Open-Bot to resume the task automatically. Otherwise wait until the user says they are done on the screen."
+  return "The user holds this screen. Do not click, type, inspect, capture, record or run ob-chrome, ob-nav, ob-page, or ob-vnc. Wait for the user to hand control back."
 }
 
 export function vncSystemLine(sessionId: string, port?: number) {
@@ -372,10 +371,12 @@ export function vncSystemLine(sessionId: string, port?: number) {
     `Native apps: install with sudo apt-get and launch with ob-app --session ${sessionId}; a standalone Chrome window is ob-app launch chrome.`,
     "ob-vnc pixels are the last resort.",
     "For a plugin API key, follow the secret skill first. Only a current browser-approved card permits hands-free retrieval. Suppress browser action output, including errors. No captures, recording or network inspection around keys.",
-    "Outside sign-in, allow up to twenty fallback actions per task. Hand the screen over for a non-secret step only when you cannot finish it yourself.",
-    `Use an existing authorized session if available. ${desktopLoginLine(sessionId)} For other sites follow the vault instructions first. Never use a password from chat or ask for passwords or codes. If blocked, stop without retrying or offering a shared screen for login.`,
+    "Allow up to twenty fallback actions per task. Hand the screen over when the user needs to take action.",
+    "For website login use the correct authorized session or credentials you already know and are authorized to use on that exact site. Never ask for passwords, codes or cookies, extract saved secrets or put them in chat, command arguments or logs.",
+    "If credentials are missing, unsafe to enter or rejected, or verification is required, only the original foreground conversation may hand over VNC for sign-in. Workers and council members report the site and blocker to the coordinator. Scheduled jobs leave a note for the user. Never request credentials or start a sign-in handover from background work.",
+    "For a foreground handover, open the site in this thread's Chrome. Explain that the desktop is shared. Tell the user to stop Live Assist and Teach, take control, sign in on the site, and return control. End with ![screen](open-bot://screen) in chat. Stop until control returns.",
     "Outside sign-in, for a non-secret human check, a single I'm-not-a-robot or I-am-human checkbox or button is yours to click — click it, wait, continue when it clears, and if it still stands click it once more (two clicks at most). Only if it still will not clear, or it escalates into a puzzle, image-select, slider, type-the-characters, or audio captcha (never solve or bypass those), stop and end with ![screen](open-bot://screen).",
-    "Outside sign-in, if the user takes control of the screen embedded in chat, stop all input until they say they are done on the screen.",
+    "If the user takes control of the screen embedded in chat, stop all input and observation until they give it back.",
   ].join(" ")
 }
 
@@ -894,6 +895,32 @@ async function rememberScreenReplacement(
   }
 }
 
+// A desktop left running across the upgrade may still have a reserved
+// tab. Never expose that tab as an ordinary VNC hold or to Live Assist.
+// New desktops cannot create these reservations. Never wake one to check.
+export async function screenReservedOnUpgrade(
+  db: Db,
+  userId: string,
+  sessionId: string,
+) {
+  const saved = db.getSetting("desktop-login-holds-v1")
+  if (!saved || saved === "[]") return false
+  const id = screenSessionId(sessionId)
+  if (!id) return true
+  try {
+    const rows = JSON.parse(saved)
+    if (!Array.isArray(rows)) return true
+    if (!rows.some(row => row[1] === userId && row[2] === id)) return false
+    const result = await opencodeExec(userId, [
+      "sh", "-c", 'test ! -e "$1.login" && test ! -s "$1.hold"',
+      "sh", holdFile(id).slice(0, -5),
+    ], 4000)
+    return result.code !== 0
+  } catch {
+    return true
+  }
+}
+
 export async function screenHeld(userId: string, sessionId: string) {
   const id = screenSessionId(sessionId)
   if (!id) return false
@@ -950,32 +977,100 @@ export async function screenHeldBounded(
   }
 }
 
+// Match the lock order of screen-up/down. Finish in-flight commands and
+// stop any recording before acknowledging takeover, including on touch.
+export const screenHoldScript = `
+  gate=/run/open-bot/screens/.commands/$2
+  # Restart removes the command files but preserves a manual hold. In
+  # that case only release can proceed, still under the control lock.
+  if [ "$3" = take ] || [ -e "$gate.lock" ] || [ -e "$gate.ticket" ]; then
+    exec 6<"$gate.lock"
+    flock -w 8 6
+  fi
+  if [ "$3" = take ]; then
+    # A different session can otherwise reclaim this display after a crash.
+    exec 8<"/run/open-bot/screens/.display-$5.lock"
+    flock -s -w 3 8
+  fi
+  exec 4>"$1.control-lock"
+  flock -w 3 4
+  test ! -f "$1.login"
+  test ! -s "$1.hold"
+  if [ "$3" = take ]; then
+    session=$2
+    epoch=$4
+    display=$5
+    . /opt/open-bot/screen-ticket.sh
+    set -f
+    check_browser() {
+      ticket=$(cat "$gate.ticket") || return 1
+      set -- $ticket
+      guard_current "$@" && [ "$1" = "$epoch" ] && [ "$5" = "$display" ]
+    }
+    check_browser || exit 42
+    if [ -f "$HOME/.open-bot/recordings/$2/current.json" ]; then
+      result=$(ob-record --session "$2" stop)
+      printf '%s' "$result" | jq -e '.recording == false' >/dev/null
+      test ! -f "$HOME/.open-bot/recordings/$2/current.json"
+    fi
+    # Finish any shared profile copy admitted before this handover.
+    exec 5<"$HOME/.config"
+    flock -s -w 3 5
+    # A browser or X server may have died while the recorder stopped.
+    # Require the actual Xvfb owner as well as the current browser ticket.
+    listing=$(/opt/open-bot/screen-list.sh)
+    printf '%s\\n' "$listing" | awk -v id="$session" -v d="$display" '
+      $2 == d { count++; if ($1 == id) found++ }
+      END { exit !(count == 1 && found == 1) }
+    ' || exit 42
+    check_browser || exit 42
+    touch "$1.hold"
+  else
+    touch "$1.hold-ended"
+    rm -f "$1.hold"
+  fi
+`
+
+// Serialize with release, eviction and profile changes. The allocation
+// can change while this request waits for the per-user queue.
 export async function setScreenHold(
   userId: string,
   sessionId: string,
-  held: boolean,
-  db?: Db,
+  screen: ThreadScreenView | null,
+  db: Db,
   hub?: EventHub,
+  execute = opencodeExec,
 ) {
   const id = screenSessionId(sessionId)
   if (!id) throw new HttpError(400, "invalid thread id", "bad_session")
-  const base = holdFile(id).slice(0, -5)
-  const result = await opencodeExec(userId, [
-    "sh", "-c", 'mkdir -p /home/agent/.open-bot/vnc && exec flock -w 2 "$1.control-lock" sh -c "$2" sh "$1"',
-    "sh", base,
-    'test ! -f "$1.login" && test ! -s "$1.hold" && ' +
-      (held ? 'touch "$1.hold"' : 'rm -f "$1.hold"'),
-  ])
-  if (result.code !== 0) {
-    throw new HttpError(
-      502,
-      result.stderr.trim() || "could not update screen control",
-      "screen_hold",
-    )
-  }
-  if (!held && db) {
+  const changed = () => new HttpError(409, "The screen changed. Reopen it to take control.", "screen_changed")
+  await lockUser(userId, async () => {
+    const binding = db.chrome?.binding(userId, id)
+    if (screen) {
+      const path = vncViewPath(id) + (binding ? "&epoch=" + binding.epoch : "")
+      if (
+        screen.sessionId !== id ||
+        screen.path !== path ||
+        (binding && binding.phase !== "live") ||
+        db.threadScreen(userId, id)?.display !== screen.display
+      )
+        throw changed()
+    }
+    const result = await execute(userId, [
+      "sh", "-ec", screenHoldScript, "sh", holdFile(id).slice(0, -5), id,
+      ...(screen ? ["take", binding?.epoch ?? "legacy", String(screen.display)] : ["release"]),
+    ], 35_000)
+    if (result.code === 42) throw changed()
+    if (result.code !== 0) {
+      throw new HttpError(
+        502,
+        result.stderr.trim() || "could not update screen control",
+        "screen_hold",
+      )
+    }
+  })
+  if (!screen)
     void drainScreenWaiters(db, userId, screenRuntime, hub ?? registeredScreenHub)
-  }
 }
 
 async function waitScreenReady(userId: string, display: number) {
@@ -1034,13 +1129,12 @@ export function ensureThreadScreen(
   sessionId: string,
   runtime = screenRuntime,
   _hub?: EventHub,
-  loginId?: string,
 ) {
   const id = screenSessionId(sessionId)
   if (!id) throw new HttpError(400, "invalid thread id", "bad_session")
   const key = `${userId}\0${id}`
   const requestedEpoch = profileEpoch(db, userId, id)
-  const pendingKey = key + "\0" + requestedEpoch + "\0" + (loginId ?? "")
+  const pendingKey = key + "\0" + requestedEpoch
   const existing = inflight.get(pendingKey)
   if (existing) return existing
   // A healthy screen stays `ready` while it is re-ensured (every prompt
@@ -1122,21 +1216,35 @@ export function ensureThreadScreen(
       if (requestedEpoch !== profileEpoch(db, userId, id)) refuse()
       let binding = db.chrome?.binding(userId, id)
       let args: string[] | undefined
+      const ticket = async () =>
+        (
+          await runtime.run(userId, "opencode", helper, ["status", id, "--phase"])
+        ).trim()
       if (binding) {
         assertLocal(db, userId)
-        const login =
-          binding.phase === "login" &&
-          !!loginId &&
-          binding.operationId === loginId
-        if (!login && binding.phase !== "live" && binding.phase !== "idle")
-          refuse(
-            binding.phase === "login" ? "login_in_progress" : "needs_review",
+        if (binding.phase !== "live" && binding.phase !== "idle")
+          refuse("needs_review")
+        const status = await ticket()
+        if (status === "pending:" + binding.epoch) {
+          // Control may have stopped after committing a switch and before
+          // publishing its ticket. Only complete that exact live binding.
+          const current = db.chrome.binding(userId, id)
+          if (
+            current?.phase !== "live" ||
+            current.operationId !== null ||
+            current.epoch !== binding.epoch ||
+            current.selected !== binding.selected
           )
-        const status = (
-          await runtime.run(userId, "opencode", helper, ["status", id])
-        ).trim()
-        if (status !== binding.epoch) {
-          if (login || !["absent", "crashed"].includes(status)) refuse()
+            refuse("needs_review")
+          args = launchArgs(db, current)
+          await runtime.run(userId, "opencode", helper, [
+            "publish",
+            id,
+            current.epoch,
+          ])
+          if ((await ticket()) !== current.epoch) refuse()
+        } else if (status !== binding.epoch) {
+          if (!["absent", "crashed"].includes(status)) refuse()
           if (binding.selected !== "default") {
             const other = db.chrome
               .bindings(userId)
@@ -1168,19 +1276,14 @@ export function ensureThreadScreen(
           }
           db.chrome.bind(binding)
         }
-        args = launchArgs(db, binding, login ? loginId : undefined)
+        args ??= launchArgs(db, binding)
       }
       const view = await ensureInner(db, userId, id, stepped, prior, {
         args,
         onReplacing: () => publish(allocatingNow("replacing")),
       })
       if (binding) {
-        if (
-          (
-            await runtime.run(userId, "opencode", helper, ["status", id])
-          ).trim() !== binding.epoch
-        )
-          refuse()
+        if ((await ticket()) !== binding.epoch) refuse()
         if (binding.phase === "idle")
           db.chrome.bind({ ...binding, phase: "live" })
         view.path += "&epoch=" + binding.epoch
@@ -1550,12 +1653,7 @@ export async function stopThreadScreen(
   const id = screenSessionId(sessionId)
   if (!id) return Promise.resolve()
   cancelScreenWait(userId, id)
-  if (purge) {
-    const { cancelDesktopLogin } = await import("./desktop-login")
-    if (!(await cancelDesktopLogin(db, userId, id))) return
-  }
   return lockUser(userId, async () => {
-    if (db.chrome?.binding(userId, id)?.phase === "login") return
     try {
       await stopProcesses(userId, id, purge)
       if (purge) db.chrome?.forget(userId, id)

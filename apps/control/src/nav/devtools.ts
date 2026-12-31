@@ -1109,19 +1109,23 @@ function writeEvent(file: string, event: DevEvent) {
 
 // ---- recorder loop ----
 
-// Control touches .login-ended before removing .login. The cutoff also
-// protects a recorder started after sign-in or stalled across the whole
-// handover. A normal user takeover (.hold alone) keeps existing behavior.
-function loginCutoff(marker: string, session: string): number | null {
+// Block both ordinary VNC takeovers and holds from older desktops. A
+// recorder can be paused for the whole takeover, so also fence late replay.
+function captureCutoff(marker: string, session: string): number | null {
   try {
     const gates = "/run/open-bot/screens/.commands"
     if (statSync(gates, { throwIfNoEntry: false })) {
       const ticket = readFileSync(join(gates, session + ".ticket"), "utf8")
       if (ticket.split(" ")[1] !== "ready") return null
     }
-    if (statSync(marker, { throwIfNoEntry: false })) return null
-    const end = statSync(`${marker}-ended`, { throwIfNoEntry: false })
-    return end ? Math.ceil(end.mtimeMs) : 0
+    let cutoff = 0
+    for (const suffix of ["hold", "login"]) {
+      const path = `${marker}.${suffix}`
+      if (statSync(path, { throwIfNoEntry: false })) return null
+      const end = statSync(`${path}-ended`, { throwIfNoEntry: false })
+      if (end) cutoff = Math.max(cutoff, Math.ceil(end.mtimeMs))
+    }
+    return cutoff
   } catch {
     return null
   }
@@ -1129,7 +1133,7 @@ function loginCutoff(marker: string, session: string): number | null {
 
 // Runtime.enable and Log.enable replay cached entries, including from child
 // frames. Use Chrome's original wall clock in milliseconds, never receipt time.
-function replayBeforeLoginEnd(raw: unknown, cutoff: number): boolean {
+function replayBeforeHandoffEnd(raw: unknown, cutoff: number): boolean {
   if (!cutoff) return false
   const event = raw as {
     method?: string
@@ -1419,7 +1423,7 @@ export async function record(session: string): Promise<void> {
     writeFileSync(join(dir, "recorder.pid"), String(process.pid))
   } catch {}
   const file = eventsFile(session)
-  const login = join(homeDir(), ".open-bot/vnc", `${session}.login`)
+  const marker = join(homeDir(), ".open-bot/vnc", session)
   const open: NetMap = new Map()
   let snapshots = new Map<string, BodySnapshot>()
   let dialog: DialogRecord | null = null
@@ -1480,7 +1484,7 @@ export async function record(session: string): Promise<void> {
   let deadSince = 0
   let lastSweep = 0
   let poll = 0
-  let lastCutoff = loginCutoff(login, session)
+  let lastCutoff = captureCutoff(marker, session)
   const detach = () => {
     invalidateDialog()
     try {
@@ -1501,7 +1505,7 @@ export async function record(session: string): Promise<void> {
   }
   for (;;) {
     const now = Date.now()
-    const cutoff = loginCutoff(login, session)
+    const cutoff = captureCutoff(marker, session)
     if (cutoff !== lastCutoff) {
       detach()
       open.clear()
@@ -1518,7 +1522,7 @@ export async function record(session: string): Promise<void> {
     }
     // The closure belongs to this attach. Even queued events on a closing
     // socket must be discarded when sign-in starts or ends between polls.
-    const canRecord = () => loginCutoff(login, session) === cutoff
+    const canRecord = () => captureCutoff(marker, session) === cutoff
     try {
       const targets = await listPageTargets(cdpPort(session))
       if (!canRecord()) continue
@@ -1538,7 +1542,7 @@ export async function record(session: string): Promise<void> {
           const attached = await attach(
             target,
             (raw) => {
-              if (canRecord() && !replayBeforeLoginEnd(raw, cutoff))
+              if (canRecord() && !replayBeforeHandoffEnd(raw, cutoff))
                 onMessage(raw)
             },
             binding,

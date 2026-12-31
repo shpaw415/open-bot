@@ -132,6 +132,10 @@ test("sign-in alone blocks regular desktop commands and the recorder supervisor,
     writeFileSync(
       guard,
       readFileSync(join(import.meta.dir, "screen-guard.sh"), "utf8")
+        .replace(
+          ". /opt/open-bot/screen-ticket.sh",
+          readFileSync(join(import.meta.dir, "screen-ticket.sh"), "utf8"),
+        )
         .replaceAll("/home/agent", home)
         .replaceAll("/run/open-bot/screens", root)
         .replaceAll("/opt/open-bot", home),
@@ -170,8 +174,8 @@ test("sign-in alone blocks regular desktop commands and the recorder supervisor,
         { env },
       )
     }
-    const reserved = "Screen changed or is reserved for sign-in"
-    const wait = "Wait for Open-Bot to resume the task"
+    const reserved = "Screen changed or is reserved"
+    const wait = "Wait for the user to return control"
     for (const [command, verb, refusal] of [
       ["ob-app", "list", reserved],
       ["ob-record", "start", wait],
@@ -199,7 +203,7 @@ test("sign-in alone blocks regular desktop commands and the recorder supervisor,
     )
     expect(JSON.parse(nav.stdout.toString())).toMatchObject({
       status: "held",
-      detail: expect.stringContaining("wait for Open-Bot to resume the task"),
+      detail: expect.stringContaining("Wait for the user to return control"),
     })
 
     // The wrapper may have passed just before control claimed the screen.

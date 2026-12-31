@@ -23,6 +23,10 @@ test("direct commands reject a pending login, PID reuse and delayed work on a re
     ])
       writeFileSync(join(root, file), value)
     const guard = readFileSync(join(import.meta.dir, "screen-guard.sh"), "utf8")
+      .replace(
+        ". /opt/open-bot/screen-ticket.sh",
+        readFileSync(join(import.meta.dir, "screen-ticket.sh"), "utf8"),
+      )
       .replaceAll("/run/open-bot/screens", root)
       .replaceAll("/home/agent/.open-bot", root)
     const stamp = readFileSync(`/proc/${process.pid}/stat`, "utf8").split(
@@ -171,6 +175,15 @@ for (const browser of ["chrome", "chromium"]) {
       rm "$state/vnc/ses_a.hold"
       profile switch ses_a 2 "$work" "$one" "$epoch" "$(uuid)"
       denied agent url
+      denied profile publish ses_a "$(uuid)"
+      test "$(profile status ses_a --phase)" = "pending:$epoch"
+      cp "$gates/ses_a.ticket" /tmp/pending-ticket
+      profile publish ses_a "$epoch"
+      test "$(profile status ses_a --phase)" = "$epoch"
+      # Reproduce an interruption between the state and ticket writes.
+      cp /tmp/pending-ticket "$gates/ses_a.ticket"
+      denied agent url
+      test "$(profile status ses_a --phase)" = "pending:$epoch"
       denied profile publish ses_a "$(uuid)"
       profile publish ses_a "$epoch"
       profile publish ses_a "$epoch"
