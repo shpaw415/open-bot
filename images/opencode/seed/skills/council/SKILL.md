@@ -36,7 +36,7 @@ Rules:
   with `--display` or `--dir` — the council viewer is their only dashboard
   surface.
 - For website sign-in, members report the site and blocker to the coordinator.
-  Never request a login or hand over the screen for sign-in from a worker.
+  Never run `ob-password`, request a login or hand over the screen for sign-in from a worker.
   Never borrow the coordinator's session ID or forward credentials.
   The original foreground conversation can hand over the VNC screen.
 - Use a short lowercase-kebab council name (`auth-review`); spaces and

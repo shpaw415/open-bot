@@ -24,6 +24,7 @@ COPY apps/web/src/plugin-storage.ts apps/web/src/
 COPY apps/web/src/theme-studio/ apps/web/src/theme-studio/
 COPY apps/web/src/AgentOrb.tsx apps/web/src/AppearanceStage.tsx apps/web/src/appearance-context.ts apps/web/src/appearance-effects.ts apps/web/src/appearance-stage.css apps/web/src/appearance-protected.css apps/web/src/app.css apps/web/src/dialog-a11y.ts apps/web/src/back-nav.ts apps/web/src/dirty-form.ts apps/web/src/orb-motion.ts apps/web/src/notify-sound.ts apps/web/src/plugin-theme.ts apps/web/src/tool-colors.ts apps/web/src/
 # AgentOrb uses dashboard text, including the language provider's shared imports.
+COPY packages/message-sync/ packages/message-sync/
 COPY apps/web/src/dashboard-language.tsx apps/web/src/texts.ts apps/web/src/translate.ts apps/web/src/translations.ts apps/web/src/
 COPY apps/web/src/api.ts apps/web/src/hooks.ts apps/web/src/notify.ts apps/web/src/chat-view.ts apps/web/src/council-receipt.ts apps/web/src/conversation-store.ts apps/web/src/message-page.ts apps/web/src/
 COPY apps/web/src/desktop/desktop.css apps/web/src/desktop/
@@ -40,6 +41,10 @@ RUN mkdir -p node_modules/@open-bot /build/plugin-server \
     && bun build --target=bun scripts/preview-frame.ts --outfile /build/preview-frame.js \
     && bun build --target=bun packages/plugin-server/src/index.ts --outfile /build/plugin-server/index.js \
     && bun build --target=bun --external=@open-bot/plugin-server scripts/plugin-compat-test.ts --outfile /build/plugin-compat-test.js
+
+COPY apps/control/src/password-manager/protocol.ts apps/control/src/password-manager/protocol.ts
+COPY scripts/ob-password.ts scripts/ob-password.ts
+RUN bun build --target=bun scripts/ob-password.ts --outfile /build/ob-password
 
 FROM debian:bookworm-slim
 
@@ -200,6 +205,7 @@ COPY --chmod=755 scripts/ob-ask.sh /usr/local/bin/ob-ask
 COPY --chmod=755 scripts/ob-experience.sh /usr/local/bin/ob-experience
 COPY scripts/ob-media.sh /usr/local/bin/ob-media
 COPY scripts/ob-api-key.sh /usr/local/bin/ob-api-key
+COPY --from=plugin-dev-build --chmod=755 /build/ob-password /usr/local/bin/ob-password
 COPY --chmod=755 scripts/ob-secret.sh /usr/local/bin/ob-secret
 COPY scripts/ob-config.sh /usr/local/bin/ob-config
 COPY examples/inference-provider/ /opt/open-bot/templates/provider-http/

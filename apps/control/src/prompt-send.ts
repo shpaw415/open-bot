@@ -1,4 +1,5 @@
 import type { Db, User } from "@open-bot/db"
+import { RESUME_PROMPT, SCREEN_DONE_PROMPT } from "../../../packages/message-sync"
 import { askLine } from "./agent-questions"
 import { writeAgentUpload } from "./docker"
 import { applyThreadModelChoice, basicOpencodeAuth } from "./effort"
@@ -50,16 +51,9 @@ function isForegroundUserThread(
   return true
 }
 
-function isInteractiveHelpPrompt(
-  db: Db,
-  userId: string,
-  sessionId: string,
-  root: string,
-  text: string,
-): boolean {
+function isInteractivePrompt(text: string): boolean {
   const trimmed = text.trim()
-  if (!trimmed || !isForegroundUserThread(db, userId, sessionId, root))
-    return false
+  if (!trimmed) return false
   if (isInternalPrompt(text)) return false
   if (trimmed.startsWith("[ob-answer:")) return false
   if (TOUR_CONTINUATION.test(trimmed)) return false
@@ -113,6 +107,11 @@ export async function prepareDashboardPrompt(
   // instead of adding to the prompt's latency.
   const staleWake = staleWakeLineFor(base, auth, root)
   const screenLine = await provisionScreenPrompt(db, user.id, root)
+  const foreground = isForegroundUserThread(db, user.id, sessionId, root)
+  const interactive = foreground && isInteractivePrompt(text)
+  // Both dashboard continuations can follow an uncertain login. Preserve
+  // ordinary foreground help without suggesting another credential request.
+  const continuation = text === SCREEN_DONE_PROMPT || text === RESUME_PROMPT
   const line = [
     !binding || binding.personaId === "assistant"
       ? everydayAssistant(db, user.id)
@@ -124,10 +123,9 @@ export async function prepareDashboardPrompt(
     screenLine,
     // How this conversation's agent asks its user and stops for the answer.
     askLine(sessionId, {
-      foreground: isForegroundUserThread(db, user.id, sessionId, root),
-      helpMode:
-        boundPersona?.id !== PLUGIN_CREATOR_ID &&
-        isInteractiveHelpPrompt(db, user.id, sessionId, root, text),
+      foreground,
+      passwords: interactive && !continuation,
+      helpMode: interactive && boundPersona?.id !== PLUGIN_CREATOR_ID,
     }),
     forkIdentityLine(db, user.id, root),
     // A split conversation: a branch holding inherited delegations, or the

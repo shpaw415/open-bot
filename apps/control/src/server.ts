@@ -337,6 +337,7 @@ import {
 } from "./screens"
 import { chatModelRequests } from "./chat-model-request"
 import { providerSecretsFor } from "./provider-secret-store"
+import { passwordRequests } from "./password-manager/requests"
 import { secretRequests } from "./secret-requests"
 import { handleSetup, initializeSetup, isSetupPath, setupMe } from "./setup"
 import { sh } from "./shell"
@@ -3562,6 +3563,29 @@ async function api(
       vikingHealthAgentAnswers.set(agent.id, { at: Date.now(), body })
       return json(body)
     }
+  }
+  if (url.pathname.startsWith("/api/passwords/")) {
+    const action = url.pathname.slice("/api/passwords/".length)
+    if (url.search) return json({ error: "invalid" }, 400)
+    if (action === "supply") return passwordRequests.supply(req)
+    const bearer = req.headers.has("authorization")
+    const current = () => bearer ? userFromLlmToken(req, db) : userFrom(req, db)
+    const actor = current()
+    if (!actor || actor.disabled || actor.mustChangePassword)
+      return json({ error: "unauthorized" }, 401, { "cache-control": "no-store" })
+    if (action === "request" || action === "pair" || action === "send") holdOpen?.()
+    return passwordRequests.handle(req, action, {
+      db,
+      owner: actor.id,
+      role: bearer ? "desktop" : "dashboard",
+      origin: rpInfoFor(req, url, db).origin,
+      active: () => {
+        const now = current()
+        return now?.id === actor.id && !now.disabled && !now.mustChangePassword
+      },
+      ordinary: async id => !((await relayTargetError(db, actor, id)) instanceof Response),
+      changed: sessionId => hub.emit(actor.id, { type: "password.changed", properties: { sessionId } }),
+    })
   }
   if (url.pathname.startsWith("/api/secrets/")) {
     const bearer = req.headers.has("authorization")

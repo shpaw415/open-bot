@@ -20,7 +20,7 @@ const spec: QuestionSpec = {
 }
 const marker = `[ob-ask]${JSON.stringify(spec)}`
 
-test("website sign-in uses the thread screen without exposing credentials", () => {
+test("website sign-in separates foreground Passwords from VNC and ordinary questions", () => {
   for (const line of [askLine("ses_a"), askLine("ses_a", true), screens.vncSystemLine("ses_a")]) {
     expect(line).toContain("VNC")
     expect(line).toContain("only the original foreground conversation")
@@ -29,6 +29,13 @@ test("website sign-in uses the thread screen without exposing credentials", () =
     expect(line).toContain("credentials")
     expect(line).not.toMatch(/login --list|login SERVICE|sign-in HTTPS|login HTTPS|connection modal|OPERATION_ID/)
   }
+  const foreground = askLine("ses_a", true)
+  expect(foreground).toContain("load the passwords skill")
+  expect(foreground).toContain("ob-password request --session ses_a --origin HTTPS_ORIGIN")
+  expect(foreground).toContain("at least 270 seconds")
+  expect(foreground).toContain("trusted consumer")
+  for (const line of [askLine("ses_a"), screens.vncSystemLine("ses_a")])
+    expect(line).not.toContain("ob-password request")
   expect(askLine("ses_a")).toContain("attention requests an ordinary non-secret VNC handover")
   expect(screens.vncSystemLine("ses_a")).toContain("![screen](open-bot://screen)")
   expect(screens.holdSystemLine()).toContain("hand control back")

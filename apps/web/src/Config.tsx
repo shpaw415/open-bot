@@ -57,6 +57,7 @@ import {
   TranslateIcon,
   VpnKeyIcon,
 } from "./icons"
+import { PasswordSettings } from "./password-manager/PasswordManager"
 import { KeyVault, VaultShortcut } from "./KeyVault"
 import { ManagedAI } from "./ManagedAI"
 import { McpView } from "./McpView"
@@ -744,6 +745,7 @@ function renderSection(
       return (
         <>
           <QuotaMeter />
+          <PasswordSettings key={me.id} owner={me.id} fr={me.language === "fr"} />
           <KeyVault isAdmin={me.role === "admin"} />
         </>
       )

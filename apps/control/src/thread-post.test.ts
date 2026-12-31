@@ -733,6 +733,7 @@ describe("fireCronJob with a deferred post", () => {
         ),
       },
     ])
+    expect(String(landed[0]?.system)).not.toContain("ob-password request")
     // One prompt went out, to the member only.
     expect(promptsTo("member")).toHaveLength(1)
     expect(promptsTo("coordinator")).toHaveLength(0)

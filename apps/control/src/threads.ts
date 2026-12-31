@@ -80,6 +80,7 @@ import {
   screenProvisionState,
   stopThreadScreen,
 } from "./screens"
+import { passwordRequests } from "./password-manager/requests"
 import { secretRequests } from "./secret-requests"
 import { withSessionSendLock } from "./session-send-lock"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
@@ -1156,6 +1157,7 @@ export async function cleanupDeletedThread(
   sessionId: string,
 ): Promise<void> {
   secretRequests.clear(userId, sessionId)
+  passwordRequests.clear(userId, sessionId)
   sessionBusyTracker.clearSession(userId, sessionId)
   // A branch gives back what it inherited before anything of it is dropped
   // (the queue and the watches go a few lines below).

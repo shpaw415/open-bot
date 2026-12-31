@@ -633,6 +633,8 @@ test("lazy prompt and both cron paths preserve notices and identity without clai
       expect(threadSessionIdFromSystem(text)).toBe("ses_lazy")
       expect(text.includes("test notice")).toBe(!cron && hold==="held")
       expect(text).toContain("ob-blood")
+      expect(text).not.toContain("ob-password request")
+      expect(text).toContain("Never use ob-password in background work")
       expect(text).not.toContain("computer::5902")
       if(hold==="held") expect(text).toContain("The user holds")
       if(hold==="unverified") expect(text).toContain("Hold status unknown")
