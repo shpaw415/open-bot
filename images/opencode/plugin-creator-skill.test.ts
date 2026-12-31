@@ -7,6 +7,7 @@ const index = readFileSync(join(skillDir, "SKILL.md"), "utf8")
 const CARDS = [
   "ai-connectors.md",
   "dashboard-actions.md",
+  "projects.md",
   "embedded-dashboards.md",
   "directive.md",
   "shape.md",

@@ -5,7 +5,7 @@ description: "Use when a task needs a capability or involves OpenBot plugin inst
 
 # Plugin directory
 
-Open one guide under `~/.config/opencode/skills/plugin/`. Follow its next link only if needed.
+Open the relevant guide under `~/.config/opencode/skills/plugin/`.
 
 | Using plugins | Path |
 | --- | --- |
@@ -39,5 +39,6 @@ Open one guide under `~/.config/opencode/skills/plugin/`. Follow its next link o
 | Looking up an API | Path |
 | --- | --- |
 | Check a manifest field, type, permission or limit | `reference/manifest-fields.md` |
+| List, create or rename personal projects | `../plugin-creator/projects.md` |
 | Dashboard pages, chat actions, file handlers & synced DB | `reference/dashboard-pages.md` |
 | Desktop Mode windows, dirty state & per-copy recovery | `../plugin-creator/desktop-mode.md` |

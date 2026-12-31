@@ -96,6 +96,7 @@ export type PluginWsHub = {
 
 import { type PluginServices, serviceClient } from "./services"
 import { aiClient, type PluginAi } from "./ai"
+import { projectsClient, type PluginProjects } from "./projects"
 import { accountsClient, type PluginAccounts } from "./accounts"
 export type PluginRuntime = {
   readonly pluginId: string | null
@@ -112,6 +113,8 @@ export type PluginRuntime = {
 }
 
 export type PluginRequestContext = PluginRuntime & {
+  /** Personal project operations for owner requests with permissions.projects. */
+  readonly projects: PluginProjects
   readonly req: Request
   readonly url: URL
   readonly params: Readonly<Record<string, string>>
@@ -648,6 +651,12 @@ export async function createPluginHandler(
         runtimeEnv.fetchImpl,
       ),
       ai:aiClient(env.OPEN_BOT_CONTROL_URL,isOwner?tokens.pageToken:"",reqSignal,runtimeEnv.fetchImpl),
+      projects: projectsClient(
+        env.OPEN_BOT_CONTROL_URL,
+        isOwner ? tokens.pageToken : "",
+        reqSignal,
+        runtimeEnv.fetchImpl,
+      ),
       accounts: accountsClient(
         env.OPEN_BOT_CONTROL_URL,
         isOwner ? tokens.pageToken : "",

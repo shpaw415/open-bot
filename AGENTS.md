@@ -1,5 +1,9 @@
 # open-bot
 
+## Plugin access to personal projects (2026-12-30)
+
+See [personal projects](apps/doc/src/pages/docs/plugins.mdx#personal-projects-api-1110) for API 1.11.0. Keep `permissions.projects` scopes independent, require a live page server revision and use fresh workspace folders only. Run the plugin-kit and plugin-server suites, `apps/control/src/plugin-projects.test.ts`, marketplace review and web catalog checks separately. Ship marketplace review first, then control, web and plugin-kit together. Refresh the desktop image for plugin-server, schema and seed guides. No migration.
+
 ## Google profiles in VNC Chrome
 
 See [Google profiles](docs/vnc-google-profiles.md) for migration 0068, the default-off local rollout, backup requirements and checks. Keep named user data outside the shared Chromium sync trees. Verify the caller, root, browser epoch and exclusive writer on every change. Only the owner selects or connects a profile. Never fall back to Default after interruption. Ship control, dashboard, DB, opencode and computer images together.

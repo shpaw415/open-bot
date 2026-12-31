@@ -50,6 +50,7 @@ Every `runtime` (and every `ctx`) exposes:
 
 `ctx` adds per-request helpers:
 
+- [`ctx.projects`](projects.md) (API 1.11.0+) lets owner routes call `list()`, `create({ name })` and `edit(id, { name })` under separate `permissions.projects` grants. This client is available only on the request context.
 - `req`, `url`, `params` (`Readonly<Record<string, string>>`), `isOwner`, `lang` (`x-open-bot-language`, default `"en"`), `contextId` (`x-open-bot-context`), `thread` (`{ id, title, persona, folder, project } | null`, percent-decoded safely).
 - `await ctx.json<T>(maxBytes = 1_048_576)`: bounded request-body JSON parser (throws `HttpError` `400`/`413` — for JSON responses use `Response.json(...)`; for plain text import `readBoundedText`).
 - `ctx.sse((writer) => cleanup, { heartbeatMs = 25_000 })`: SSE `Response` with `x-accel-buffering: no`, `writer.send(data, event?, id?)`, `writer.comment(text)`, `writer.close()`, `writer.signal`, and automatic timer/subscription cleanup.

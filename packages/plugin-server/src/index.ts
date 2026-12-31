@@ -1,3 +1,4 @@
+export type { PluginProject, PluginProjects } from "./projects"
 export type {PluginServices,ServiceRecord} from "./services"
 export type { PluginAi,AiSelection,AiRequest,AiModelInfo } from "./ai"
 export type { PluginAccounts, PluginProviderAccount } from "./accounts"

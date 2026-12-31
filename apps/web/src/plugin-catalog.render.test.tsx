@@ -978,3 +978,15 @@ test("the catalog discloses native controls and speech costs in both languages",
       expect(text).toContain(label)
   }
 })
+
+test("the catalog discloses only the requested personal project operations", async () => {
+  const { summarizeCapabilities } = await import("./plugin-catalog")
+  for (const fr of [true, false]) {
+    const labels = fr ? ["Lister", "Créer", "Renommer"] : ["List", "Create", "Rename"]
+    for (const [i, scope] of (["read", "create", "edit"] as const).entries()) {
+      const text = summarizeCapabilities({ permissions: { projects: [scope] } }, fr).join(" ")
+      expect(text).toContain(labels[i]!)
+      for (const label of labels.filter((_, j) => j !== i)) expect(text).not.toContain(label)
+    }
+  }
+})

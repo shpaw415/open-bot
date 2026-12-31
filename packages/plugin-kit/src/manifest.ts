@@ -45,7 +45,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.10.0"
+export const PLUGIN_API_VERSION = "1.11.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -807,7 +807,8 @@ const uiControlRank = (v: unknown) => (v === "act" ? 2 : v === "read" ? 1 : 0)
 
 export function needsMessageConsent(previous: PluginManifest | undefined, next: PluginManifest) {
   // Shared install/auto-update gate: a new live transcript, dashboard action,
-  // providerAccounts grant, or UI control grant requires explicit review.
+  // project, provider account, or UI control grant requires explicit review.
+  if (next.permissions?.projects?.some(scope => !previous?.permissions?.projects?.includes(scope))) return true
   if (next.permissions?.dashboardActions?.some(action => !previous?.permissions?.dashboardActions?.includes(action))) return true
   if (next.permissions?.providerAccounts?.some(scope => !previous?.permissions?.providerAccounts?.includes(scope))) return true
   if (next.permissions?.voice === true && previous?.permissions?.voice !== true) return true
@@ -833,7 +834,17 @@ export type PluginUiControlPermission = false | "read" | "act"
 export type AiPermission = "models" | "chat" | "embeddings" | "media" | "sandbox" | "desktop" | "usage"
 export type ProviderAccountPermission = "read" | "switch"
 export const PROVIDER_ACCOUNT_PERMISSIONS = ["read", "switch"] as const
+export const PROJECT_PERMISSIONS = ["read", "create", "edit"] as const
+export type ProjectPermission = (typeof PROJECT_PERMISSIONS)[number]
+
+export function isProjectPermissionList(value: unknown): value is ProjectPermission[] {
+  return Array.isArray(value) && value.length > 0 &&
+    value.length <= PROJECT_PERMISSIONS.length && new Set(value).size === value.length &&
+    value.every(scope => PROJECT_PERMISSIONS.includes(scope))
+}
+
 export type PluginPermissions = {
+  projects?: ProjectPermission[]
   ai?: AiPermission[]
   providerAccounts?: ProviderAccountPermission[]
   voice?: boolean
@@ -1178,6 +1189,9 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
     if (perms.dashboardActions.includes("chat.insertDraft"))
       summary.push("Can propose text to append to a draft after your review. Cannot send it.")
   }
+  if (perms.projects?.includes("read")) summary.push("Lists personal project names and IDs")
+  if (perms.projects?.includes("create")) summary.push("Creates personal projects and workspace folders")
+  if (perms.projects?.includes("edit")) summary.push("Renames personal projects")
   if (perms.providerAccounts?.includes("read")) {
     summary.push("Views safe quota percentages and reset times for your connected AI accounts (never receives tokens or email addresses).")
   }
@@ -1783,6 +1797,16 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
     if (!isRecord(dashboard.pages) || !dashboard.pages.entry || !Array.isArray(dashboard.tabs) ||
         !dashboard.tabs.some(tab => tab?.kind === "app"))
       issues.push({path: "permissions.dashboardActions", message: "Dashboard actions require a page server and an app tab"})
+  }
+  const projects = isRecord(permissions) ? permissions.projects : undefined
+  if (projects !== undefined) {
+    const min = isRecord(input.compatibility) && input.compatibility.minApiVersion
+    if (typeof min !== "string" || compareApiVersion(min, "1.11.0") < 0)
+      issues.push({ path: "compatibility.minApiVersion", message: "permissions.projects requires plugin API 1.11.0 or later" })
+    if (!isProjectPermissionList(projects))
+      issues.push({ path: "permissions.projects", message: "Expected a non-empty list of unique project permissions: read, create, edit" })
+    if (!isRecord(dashboard.pages) || !dashboard.pages.entry)
+      issues.push({ path: "permissions.projects", message: "permissions.projects requires dashboard.pages.entry" })
   }
   const requestedProviderAccounts = isRecord(permissions)
     ? permissions.providerAccounts
@@ -3124,6 +3148,7 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
     pricing,
     permissions: {
       ...(Array.isArray(ai) && { ai }),
+      ...(isProjectPermissionList(projects) ? { projects } : {}),
       ...(providerAccounts ? { providerAccounts } : {}),
       vaultRead: vaultRead ?? [],
       vaultCreate: vaultCreate ?? [],

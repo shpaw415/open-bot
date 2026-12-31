@@ -1167,6 +1167,18 @@ export function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
         : ". The requesting app gets status only."),
     })
   }
+  if (permissions?.projects?.length) {
+    const scopes = permissions.projects
+    rows.push({
+      icon: icons.plug,
+      label: "Personal projects",
+      detail: [
+        scopes.includes("read") && "List names and IDs",
+        scopes.includes("create") && "Create projects and workspace folders",
+        scopes.includes("edit") && "Rename projects",
+      ].filter(Boolean).join(" · "),
+    })
+  }
   if (permissions?.providerAccounts?.length) {
     const canSwitch = permissions.providerAccounts.includes("switch")
     rows.push({

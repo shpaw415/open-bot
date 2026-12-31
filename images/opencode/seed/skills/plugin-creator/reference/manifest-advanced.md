@@ -15,6 +15,7 @@ Read only when your plugin declares `providers[]`, `textbox`, `opencode` extensi
 ## Optional permissions
 
 - `desktopTools: true` / `opencode: true`: opt-in desktop tool / OpenCode runtime access.
+- [`permissions.projects`](../projects.md) (API 1.11.0+, `dashboard.pages.entry`) grants independent `read`, `create` and `edit` scopes for personal projects.
 - `dashboardActions` (API 1.7.0, page server and app tab) grants individual navigation, speech and draft actions. See [dashboard actions](../dashboard-actions.md).
 - `voice: true` (requires `dashboard.pages.entry`): live mic/transcripts with per-session consent (`openbot.voice`).
 - `uiControl: "read" | "act"` (requires `dashboard.pages.entry`): dashboard UI control (`openbot.ui`).

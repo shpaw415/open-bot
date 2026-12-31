@@ -152,6 +152,7 @@ type MarketDetailResponse = {
     permissions?: {
       voice?: boolean
       dashboardActions?: string[]
+      projects?: ("read" | "create" | "edit")[]
       providerAccounts?: ("read" | "switch")[]
       uiControl?: false | "read" | "act"
       messages?: { read?: boolean }
@@ -1451,6 +1452,15 @@ export function summarizeCapabilities(
     if (actions.some(a => ["chat.dictate", "chat.readMessage", "chat.autoRead"].includes(a)))
       caps.push(fr ? "Le fournisseur vocal reçoit les enregistrements ou les réponses. Des frais peuvent s’appliquer."
         : "The speech provider receives recordings or reply text. Charges may apply.")
+  }
+  const projects = manifest.permissions?.projects
+  if (Array.isArray(projects)) {
+    if (projects.includes("read"))
+      caps.push(fr ? "Lister les noms et identifiants des projets personnels" : "List personal project names and IDs")
+    if (projects.includes("create"))
+      caps.push(fr ? "Créer des projets personnels et leurs dossiers" : "Create personal projects and workspace folders")
+    if (projects.includes("edit"))
+      caps.push(fr ? "Renommer les projets personnels" : "Rename personal projects")
   }
   const providerAccounts = manifest.permissions?.providerAccounts
   if (Array.isArray(providerAccounts) && providerAccounts.length) {

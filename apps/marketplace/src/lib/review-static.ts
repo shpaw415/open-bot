@@ -795,6 +795,7 @@ export function assessPluginRisk(
       "presence",
       "modals",
       "dashboardActions",
+      "projects",
       "providerAccounts",
       "uiControl",
       "vaultRead",
@@ -868,6 +869,7 @@ export function assessPluginRisk(
     Boolean(manifest.setup?.uninstall?.length) ||
     hasPermissionValue("messages") ||
     hasPermissionValue("dashboardActions") ||
+    hasPermissionValue("projects") ||
     hasPermissionValue("providerAccounts") ||
     hasPermissionValue("uiControl") ||
     hasPermissionValue("vaultRead") ||

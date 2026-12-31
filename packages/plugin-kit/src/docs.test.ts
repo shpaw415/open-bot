@@ -882,6 +882,32 @@ describe("docs drift", () => {
     expect(creator).toContain("reference/dashboard-pages.md")
   })
 
+  test("plugin planning and both skill indexes lead to valid personal project grants", () => {
+    const creator = (file: string) =>
+      readFileSync(seedSkill(`plugin-creator/${file}.md`), "utf8")
+    expect(guide("SKILL")).toContain("`../plugin-creator/projects.md`")
+    expect(pluginManifest).toContain("](../../plugin-creator/projects.md)")
+    for (const file of ["SKILL", "directive", "manifest", "server"])
+      expect(creator(file), file).toContain("](projects.md)")
+    expect(creator("directive")).toContain("permissions.projects")
+    expect(creator("reference/manifest-advanced")).toContain("](../projects.md)")
+
+    const card = creator("projects")
+    const snippet = /```json\n([\s\S]*?)```/.exec(card)?.[1]
+    if (!snippet) throw Error("Missing personal projects manifest example")
+    const app = JSON.parse(
+      readFileSync(join(repoRoot, "examples/stock-dashboard/open-bot.plugin.json"), "utf8"),
+    )
+    const result = validatePluginManifest({ ...app, ...JSON.parse(snippet) })
+    if (!result.ok) throw Error(JSON.stringify(result.issues))
+    expect(result.manifest.compatibility?.minApiVersion).toBe("1.11.0")
+    expect(result.manifest.permissions?.projects).toEqual(["read", "create", "edit"])
+    const routes = /```ts\n([\s\S]*?)```/.exec(card)?.[1]
+    for (const method of ["list", "create", "edit"])
+      expect(routes).toContain(`ctx.projects.${method}(`)
+    expect(card).toContain('auth: "owner"')
+  })
+
   test("both plugin indexes lead to dashboard controls that validate on an app scaffold", () => {
     const card = "dashboard-actions.md"
     expect(guide("SKILL")).toContain(`../plugin-creator/${card}`)

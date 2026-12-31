@@ -508,6 +508,14 @@ export type PluginWsHub = {
   size(topic?: string): number
 }
 
+export type PluginProject = { id: string; name: string }
+
+export interface PluginProjects {
+  list(): Promise<{ projects: PluginProject[] }>
+  create(input: { name: string }): Promise<{ project: PluginProject }>
+  edit(id: string, input: { name: string }): Promise<{ project: PluginProject }>
+}
+
 export type PluginProviderAccount = {
   accountId: string
   label: string
@@ -552,6 +560,8 @@ export type PluginRuntime = {
 }
 
 export type PluginRequestContext = PluginRuntime & {
+  /** Personal project operations for owner requests with permissions.projects. */
+  readonly projects: PluginProjects
   readonly req: Request
   readonly url: URL
   readonly params: Readonly<Record<string, string>>

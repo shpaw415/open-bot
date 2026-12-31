@@ -370,6 +370,30 @@ A desktop update (or any sleep/start cycle that recreates the container) wipes t
 
 What does **not** survive: anything a setup command installed into the container layer (apt packages, `/venv`, etc.). The boot re-apply re-runs `setup.commands` right after the container starts — it is what restores them, so keep the commands idempotent and expect a freshly recreated desktop to need a few minutes before root-installed dependencies are back.
 
+## Personal projects (API 1.11.0)
+
+An installed plugin with a page server (`dashboard.pages.entry`) can request any combination of three independent scopes. Add only the scopes you need to `open-bot.plugin.json`. This example creates a project and renames it without listing existing projects.
+
+```json
+{
+  "compatibility": { "minApiVersion": "1.11.0" },
+  "permissions": { "projects": ["create", "edit"] }
+}
+```
+
+In an owner route of `@open-bot/plugin-server`, call the SDK in response to the user's action.
+
+```ts
+const { project } = await ctx.projects.create({ name: "Spring launch" })
+const { project: renamed } = await ctx.projects.edit(project.id, { name: "April launch" })
+```
+
+- `create` registers a fresh folder under `/home/agent/workspace` on the running desktop. An existing name or folder returns HTTP 409. The folder name `shared` is reserved.
+- `edit` changes a personal project's display name. Its ID, directory and thread links stay the same.
+- With `read`, use `const { projects } = await ctx.projects.list()` to choose an existing project. Each result contains only `id` and `name`.
+
+Adding a scope requires install or update review. The control server checks the current installation and its page token on each request. Keep the token on the server and never forward these operations to public routes. The grant excludes shared projects, custom paths, file access and deletion. If access is revoked during creation, an empty directory can remain unregistered.
+
 ## Dashboard languages
 
 With plugin API 1.10.0, a plugin can offer translations for navigation, Home, search, chat, apps, settings and help. Install the plugin, open **Settings → Language → My dashboard**, choose the language and provider, then save. A change to the installed revision requires a fresh selection. The instance language supplies missing labels and all security prompts.

@@ -1,3 +1,4 @@
+import { handlePluginProjects } from "./plugin-projects"
 import { compactionSettings, contextBudget } from "./context-budget"
 import { bloodJob, bloodMetrics } from "./blood"
 import { chromeProfileRequest } from "./chrome-profile-api"
@@ -3165,6 +3166,11 @@ async function api(
   if (url.pathname === "/api/plugins/services/call") {
     holdOpen?.()
     return invokeService(req, db, undefined, uid => allowPushRate("service-call:" + uid, 60, 60_000))
+  }
+  const pluginProjects = /^\/api\/plugins\/projects(?:\/([^/]+))?$/.exec(url.pathname)
+  if (pluginProjects) {
+    return handlePluginProjects(req, pluginProjects[1], db, hub,
+      uid => allowPushRate("plugin-projects:" + uid, 60, 60_000))
   }
   // Plugin page-server read-only quota metadata (Plugin API 1.8.0).
   // Strictly page-token authenticated; cookie and bearer headers rejected.
