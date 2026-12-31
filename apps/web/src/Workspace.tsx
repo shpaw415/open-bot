@@ -322,6 +322,7 @@ import { ChromeProfilePicker } from "./ChromeProfilePicker"
 import { viewerPathMatches } from "./chrome-profiles"
 import { useViewerChoice } from "./mobile-vnc/choice"
 import { Viewer } from "./mobile-vnc/Viewer"
+import { PasswordRequest } from "./password-manager/PasswordManager"
 import { SecretDock } from "./SecretDock"
 import {
   mergeSandboxSessions,
@@ -10284,6 +10285,10 @@ export function Workspace({
                       </Typography>
                     </Stack>
                   ) : null}
+                  {sessionId && (
+                    <PasswordRequest key={`passwords:${me.id}:${sessionId}`} owner={me.id}
+                      fr={fr} sessionId={sessionId} title={screenTitle} subscribe={subscribe} reconnects={reconnects} />
+                  )}
                   {sessionId && (
                     <SecretDock
                       key={`secret:${sessionId}`}

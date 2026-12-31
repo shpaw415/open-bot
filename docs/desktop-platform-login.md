@@ -1,6 +1,6 @@
 # Website access through VNC
 
-Use the conversation’s existing Chrome window. An agent may use an authorized session or sign in with credentials it already knows when it has permission for the exact site and account and can enter them safely. It must never solicit or extract credentials. On a rejected attempt, missing credentials, MFA or any uncertainty, stop and hand over the screen.
+Use the conversation’s existing Chrome window. An agent may use an authorized session or sign in with credentials it already knows when it has permission for the exact site and account and can enter them safely. An owner can also explicitly share one login through [Passwords](password-manager.md). The agent must never solicit secrets in chat or extract them from the browser. On a rejected attempt, unavailable credentials, MFA or any uncertainty, stop and hand over the screen.
 
 ## When you need to sign in
 

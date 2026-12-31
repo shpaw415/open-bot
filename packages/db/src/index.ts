@@ -6485,6 +6485,8 @@ function databaseClient(
     },
     deleteUser(userId: string) {
       orm.transaction((tx) => {
+        // Account passwords survive desktop resets, but never account deletion.
+        tx.delete(appSettings).where(eq(appSettings.key, `password_vault_v1:${userId}`)).run()
         tx.delete(appSettings).where(eq(appSettings.key, `web_search:${userId}`)).run()
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)

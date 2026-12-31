@@ -41,6 +41,10 @@ RUN mkdir -p node_modules/@open-bot /build/plugin-server \
     && bun build --target=bun packages/plugin-server/src/index.ts --outfile /build/plugin-server/index.js \
     && bun build --target=bun --external=@open-bot/plugin-server scripts/plugin-compat-test.ts --outfile /build/plugin-compat-test.js
 
+COPY apps/control/src/password-manager/protocol.ts apps/control/src/password-manager/protocol.ts
+COPY scripts/ob-password.ts scripts/ob-password.ts
+RUN bun build --target=bun scripts/ob-password.ts --outfile /build/ob-password
+
 FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -200,6 +204,7 @@ COPY --chmod=755 scripts/ob-ask.sh /usr/local/bin/ob-ask
 COPY --chmod=755 scripts/ob-experience.sh /usr/local/bin/ob-experience
 COPY scripts/ob-media.sh /usr/local/bin/ob-media
 COPY scripts/ob-api-key.sh /usr/local/bin/ob-api-key
+COPY --from=plugin-dev-build --chmod=755 /build/ob-password /usr/local/bin/ob-password
 COPY --chmod=755 scripts/ob-secret.sh /usr/local/bin/ob-secret
 COPY scripts/ob-config.sh /usr/local/bin/ob-config
 COPY examples/inference-provider/ /opt/open-bot/templates/provider-http/

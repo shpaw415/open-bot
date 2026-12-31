@@ -27,6 +27,7 @@ test("authenticated agent routes survive listener idle time while handling a req
       "/api/threads",
       "/api/skills",
       "/api/plugins/install",
+      "/api/passwords/request",
       "/api/projects",
     ]) {
       const encoder = new TextEncoder()
@@ -56,4 +57,4 @@ test("authenticated agent routes survive listener idle time while handling a req
   } finally {
     server.stop(true)
   }
-}, 10_000)
+}, 15_000)

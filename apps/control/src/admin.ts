@@ -42,6 +42,7 @@ import { revokeUserPluginPageAccess } from "./plugin-pages"
 import { protectedVault } from "./protected-vault"
 import { cancelPendingSwitchesForUser } from "./provider-accounts/service"
 import { destroyUserSandboxes } from "./sandbox"
+import { passwordRequests } from "./password-manager/requests"
 import { secretRequests } from "./secret-requests"
 import { DISK_CAP_KEY, desktopDiskMaxGb, MAX_DISK_CAP_GB } from "./stats"
 import { system1ProviderById, system1ProviderPublic } from "./system1"
@@ -1006,6 +1007,7 @@ export async function handleAdmin(
     revokeUiControlUser(target.id)
     hub?.forget(target.id)
     secretRequests.clear(target.id)
+    passwordRequests.clear(target.id)
     cancelPendingSwitchesForUser(target.id)
     protectedVault.clear(target.id)
     db.deleteUser(target.id)

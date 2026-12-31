@@ -29,6 +29,9 @@ test("website sign-in uses the thread screen without exposing credentials", () =
     expect(line).toContain("credentials")
     expect(line).not.toMatch(/login --list|login SERVICE|sign-in HTTPS|login HTTPS|connection modal|OPERATION_ID/)
   }
+  expect(askLine("ses_a",true)).toContain("ob-password request --session ses_a")
+  expect(askLine("ses_a")).not.toContain("ob-password request")
+  expect(screens.vncSystemLine("ses_a")).toContain("shell timeout 270 seconds")
   expect(askLine("ses_a")).toContain("attention requests an ordinary non-secret VNC handover")
   expect(screens.vncSystemLine("ses_a")).toContain("![screen](open-bot://screen)")
   expect(screens.holdSystemLine()).toContain("hand control back")

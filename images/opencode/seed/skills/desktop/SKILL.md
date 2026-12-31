@@ -129,6 +129,14 @@ In the original foreground conversation, handle signup for one user-owned accoun
 
 Use the correct existing session when authorized. If you already know the credentials and have explicit authority to use them for this site, check the exact HTTPS origin and account first. Use existing safe input or autofill without reading its contents. Keep passwords out of command arguments, scripts, logs, recordings and chat. Never extract saved credentials, cookies or verification codes, guess a password or retry a rejected login.
 
+When the owner explicitly asks to share a saved login through **Passwords**, only the original foreground conversation may request one for the exact authorized HTTPS origin. Verify the site first. Only proceed if a trusted consumer can accept the pair safely. Warn that the agent, model provider and tool history can retain the selected username and password. Tell the owner to review the dashboard request. Use a shell timeout of at least 270 seconds.
+
+```sh
+ob-password request --session SESSION --origin https://example.com
+```
+
+Replace SESSION and the example origin. The command waits up to four minutes. It writes one JSON object with `username` and `password` to standard output on approval. Prefer a direct pipe to the authorized consumer. Never echo, record, paste into chat, pass in arguments, cache or retry. Never request a master password, a pairing code, an export, or a manager session. Only the owner runs the live helper on their own device. A denial ends the request. Do not ask again.
+
 If you cannot sign in safely, or a human check, MFA, phone approval or passkey is required, open the official site in this thread’s Chrome. Tell the user this desktop is shared and other apps may see the screen or use the signed-in session. Ask them to stop Live Assist and Teach, take control in VNC, finish on the site and give control back. End the foreground turn with `![screen](open-bot://screen)`. Never ask for secrets, screenshots or codes in chat, cards, plugins or custom dialogs.
 
 Stop all input, observation and recording during the handoff. Wait until control returns. Check the intended account using a non-sensitive indicator before continuing. Leave profile selection to the owner. A login grants no additional permissions. Background work must report the blocker to the original conversation.

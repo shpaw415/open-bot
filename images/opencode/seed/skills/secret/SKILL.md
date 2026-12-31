@@ -10,6 +10,8 @@ Protected credentials live in the control-plane secret vault and never enter cha
 - For an Open-bot provider, advise rotating the exposed key. Request only the replacement through the provider card below. For plugin `vaultRead`, direct the owner to **Settings (Paramètres) → Extensions**.
 - If unsure what a pasted key is for: advise rotating it and ask which service they want to connect.
 
+For a website account, use VNC or the owner-authorized blocking Passwords command described in the desktop skill. It returns the selected pair to the agent. Keep it separate from `ob-secret` and never request a master password.
+
 ## Open-bot provider keys
 
 In ordinary foreground chat, run `ob-secret providers` first. This lists public targets and whether a key is saved in each location. Reuse configured credentials through the service. Never read back a key to check it. Request only a missing key or an explicit replacement. Choose one exact target for the requested service.

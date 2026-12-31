@@ -40,6 +40,7 @@ import {
   resetProviderAccountRuntimeForTests,
 } from "./provider-accounts/service"
 import { destroyUserSandboxes } from "./sandbox"
+import { passwordRequests } from "./password-manager/requests"
 import { secretRequests } from "./secret-requests"
 import { resolveUserSharedProjectMounts } from "./shared-projects"
 import { broadcastDraftsReset } from "./thread-drafts"
@@ -142,6 +143,7 @@ export async function resetDesktop(
     deleteUserVault(db, userId)
     deleteUserPluginDatabases(userId)
     secretRequests.clear(userId)
+    passwordRequests.clear(userId)
     db.resetDesktopState(userId)
     broadcastDraftsReset(hub, userId)
     db.rotateDesktopTokens(userId, {
@@ -461,6 +463,7 @@ export async function factoryResetControl(db: Db): Promise<string> {
   invalidateVikingIndexCache()
   deleteAllPluginDatabases()
   secretRequests.clear()
+  passwordRequests.clear()
   resetProviderAccountRuntimeForTests()
   protectedVault.clear()
   rmSync(join(dataDir, "workspace-media"), { force: true, recursive: true })

@@ -41,6 +41,8 @@ test("screen handoff replaces the website login tools in all agent guidance", ()
     expect(text).toContain("VNC")
     expect(text).toContain("credentials")
     expect(text).toContain("already know")
+    expect(text).toContain("ob-password request")
+    expect(text).toContain("270 seconds")
   }
   expect(read("desktop")).toContain("Stop all input, observation and recording")
   expect(read("ui")).toContain("Never embed a login page")
