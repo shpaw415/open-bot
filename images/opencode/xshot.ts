@@ -504,9 +504,11 @@ async function main() {
   const requireScreen = () => {
     if (
       session &&
-      existsSync(join(homeDir(), ".open-bot/vnc", `${session}.login`))
+      ["hold", "login"].some((suffix) =>
+        existsSync(join(homeDir(), ".open-bot/vnc", `${session}.${suffix}`)),
+      )
     )
-      throw new Error("The user has this screen. Wait for sign-in to finish.")
+      throw new Error("The user has this screen. Wait for the user to return control.")
   }
   requireScreen()
   let activeId = ""

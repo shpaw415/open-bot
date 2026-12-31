@@ -55,7 +55,7 @@
   flex-wrap: wrap;
   margin-top: 14px;
 }
-.ob-chrome-sheet :is(summary, a, button):not(.ob-connect *) {
+.ob-chrome-sheet :is(summary, a, button) {
   color: var(--ob-text);
   cursor: pointer;
   font: inherit;
@@ -63,7 +63,7 @@
   min-height: 44px;
   padding-block: 10px;
 }
-.ob-chrome-sheet button:not(.ob-connect *) {
+.ob-chrome-sheet button {
   border: 1px solid var(--ob-border);
   border-radius: 10px;
   background: var(--ob-nav-bg);

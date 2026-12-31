@@ -794,18 +794,8 @@ export type QuestionSpec = {
   recommended: number | null
   /** Server-defined choice of guidance or assistance for this task only. */
   helpMode?: "en" | "fr"
-  /** The user's hands are needed on the agent's screen (a sign-in, a human
-   * check): the answer says whether they did it. */
+  /** An ordinary screen handover. The answer says whether the user finished. */
   screen?: boolean
-  /** Server-issued, public description only. No form answers or cookies. */
-  signIn?: {
-    chrome?: boolean
-    /** Host-selected service in the regular conversation browser. */
-    desktop?: string
-    origin: string
-    report: string
-    recovery?: string
-  }
   /** Server-constructed Plugin Guard triage proposal & action contract. */
   guard?: GuardQuestionSpec
 }

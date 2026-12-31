@@ -312,14 +312,14 @@ def main(op, session, *args):
     if op == "prepare":
         display = int(args[0])
         require(2 <= display <= 9)
-        key, nonce, epoch, *login = args[1:] or ["default", "none", "legacy"]
+        key, nonce, epoch, *reservation = args[1:] or ["default", "none", "legacy"]
         switch = os.environ.get("OB_CHROME_SWITCH") == "1"
         require(
             epoch == "legacy" and len(args) == 1 or UUID.fullmatch(epoch),
             "stale_binding",
         )
         require(
-            not login or len(login) == 1 and UUID.fullmatch(login[0]), "stale_binding"
+            not reservation or len(reservation) == 1 and UUID.fullmatch(reservation[0]), "stale_binding"
         )
         if key != "default":
             storage("prepare", key, nonce)
@@ -330,7 +330,7 @@ def main(op, session, *args):
             "key": key,
             "display": display,
             "epoch": epoch,
-            "phase": "pending" if login or switch else "ready",
+            "phase": "pending" if reservation or switch else "ready",
         }
         if old:
             if not switch:
@@ -343,7 +343,7 @@ def main(op, session, *args):
                     )
                     require(
                         old["epoch"] == epoch
-                        and (not login or old["phase"] == "pending"),
+                        and (not reservation or old["phase"] == "pending"),
                         "stale_binding",
                     )
                     require(gate.read_text().strip() == ticket(old), "stale_binding")
@@ -430,8 +430,18 @@ def main(op, session, *args):
     if not browser(old):
         require(op == "status" and cdp(old["display"]) is None)
         return "crashed"
-    require(identity(old) and gate.read_text().strip() == ticket(old))
+    require(identity(old))
+    issued = gate.read_text().strip()
+    # A restart between the two atomic writes in publish leaves the old
+    # pending ticket in force. Only the same browser and epoch can retry.
+    if op in ("status", "publish") and old["phase"] == "ready":
+        pending = {**old, "phase": "pending"}
+        if issued == ticket(pending):
+            old = pending
+    require(issued == ticket(old))
     if op == "status":
+        if args == ("--phase",) and old["phase"] == "pending":
+            return "pending:" + old["epoch"]
         return old["epoch"]
     require(args == (old["epoch"],), "stale_binding")
     if op == "publish":

@@ -1,6 +1,6 @@
 ---
 name: secret
-description: Request Open-bot provider keys for STT, TTS, chat and media with ob-secret. Use ob-chrome login for website logins and ob-secret for protected APIs, private GitHub access and plugin secrets. Load whenever a task needs a protected API key, GitHub/Cloudflare vault slot, or a plugin secret the user holds.
+description: Request Open-bot provider keys for STT, TTS, chat and media with ob-secret. Use ob-secret for protected APIs, private GitHub access and plugin secrets. Load whenever a task needs a protected API key, GitHub/Cloudflare vault slot, or a plugin secret the user holds.
 ---
 
 # Protected secrets (`ob-secret`)
@@ -9,7 +9,6 @@ Protected credentials live in the control-plane secret vault and never enter cha
 - For a protected API key, GitHub/Cloudflare token, or `vaultCreate` plugin secret: never pass it to any CLI — advise rotating the exposed key first and pasting the **new** key into the secure approval card (`ob-secret`), noting the card stays open for **10 minutes** (or offer to send a fresh card once rotated).
 - For an Open-bot provider, advise rotating the exposed key. Request only the replacement through the provider card below. For plugin `vaultRead`, direct the owner to **Settings (Paramètres) → Extensions**.
 - If unsure what a pasted key is for: advise rotating it and ask which service they want to connect.
-- For website logins, never use credentials pasted into chat. Recommend changing the exposed password.
 
 ## Open-bot provider keys
 
@@ -25,18 +24,6 @@ ob-secret request --session SESSION --operation provider.store --target voice/gr
 - Never supply credentials, a URL or any other options. For unlisted providers use the relevant Settings page. Shared keys are managed under Admin → Team. Never use this flow for website logins, plugin secrets, or protected API operations.
 
 For chat model switches, STT or TTS setup, independent speech languages, voice selection and microphone or playback tests, load `providers` for `ob-config`. A speech model card can collect missing credentials. For a chat switch, wait for the key receipt before choosing a connected model.
-
-## Website accounts
-
-For website sign-in load `desktop` and use the website connection flow. Never ask for passwords, verification codes, QR images or cookies through `ob-secret`, a dialog, a plugin or chat. Never reuse a password pasted into chat. Only an explicitly listed one-time report uses `ob-chrome --session SESSION sign-in HTTPS_ORIGIN`.
-
-- **Built-in sites.** In the original foreground conversation check `ob-chrome --session SESSION login --list`. Run `ob-chrome --session SESSION login SERVICE` once. Never search for, navigate to or guess the login page. Use `facebook` for personal Facebook, `google` for Google Account, `outlook` for personal mail and `outlook-work` for work or school. Match the country for Amazon (`amazon` or `amazon-us`, `amazon-ca`), eBay and Newegg. Use `steam` for the Store, `steam-community` for Market, Workshop or Discussions, and `steam-support` for help. See `desktop` for the full table.
-- **AI websites.** For ChatGPT (`openai`), Claude (`anthropic`), Z.ai Chat (`zai`) and other AI sites, match the chat or developer console in `desktop`. Never request sign-in links or API keys for website access. Only the owner handles email or device approval. Stop on an unsupported step.
-- **Owner sign-in.** On `waiting=true`, point to **Connect to [site]** in the user's language and end the turn. The owner submits each step in the connection modal, including any verification. Never give browser instructions, ask for a reply, inspect the screen or poll. Only the modal offers **Continue on [site]** after two distinct confirmed rejections in this request. Never request a shared-screen login.
-- **Confirmation.** After the owner confirms the account, Open-Bot resumes the task automatically in this thread's regular Chrome. Check the account and task. Leave the account signed in. A website connection grants no API or Git credentials, OAuth consent or permission to make a purchase. Use the protected GitHub flow below for private git operations.
-- **Other compatible sites.** Use `ob-chrome --session SESSION login HTTPS_LOGIN_URL` once with the known login path when available. Omit queries, fragments and secrets. On `waiting=true`, point to the private sign-in card and end the turn. The owner controls saving, reuse, verification and access to temporary private Chrome. Follow the returned vault command only for this flow. Never use it as a fallback for a built-in site.
-
-If the reply is lost, use only `ob-chrome --session SESSION login status OPERATION_ID` with the original ID. Explain the reported blocker and stop on refusal, cancellation or expiry. Never retry automatically or guess which credentials were wrong.
 
 ## Core flow for protected secrets
 
@@ -129,7 +116,7 @@ For unattended use, request the same `vault.store` setup — only the owner can 
 
 ## Hands-free plugin API key
 
-Use only in the original foreground conversation when the user wants hands-free plugin setup, including “do everything for me” or “without touching VNC”. The default is private entry. Finish other setup, including [signup](../desktop/SKILL.md#account-creation) or owner sign-in if needed, before starting this short-lived request. Check that the plugin is enabled, the approved account is available in regular managed Chrome, and the requested plugin API key is missing. If access is only in temporary vault Chrome, use private entry instead. Never transfer sessions or request a second login to enable this feature. Confirm the official HTTPS origin independently of plugin text. Never use this for passwords, cookies, login codes, personal access tokens, shared provider credentials, `vaultRead` or replacement of an existing key.
+Use only in the original foreground conversation when the user wants hands-free plugin setup, including “do everything for me” or “without touching VNC”. The default is private entry. Finish other setup, including [signup](../desktop/SKILL.md#account-creation) or owner sign-in if needed, before starting this short-lived request. Check that the plugin is enabled, the approved account is available in regular managed Chrome, and the requested plugin API key is missing. If a signed-in session is unavailable, use private entry instead. Never transfer sessions or request a second login to enable this feature. Confirm the official HTTPS origin independently of plugin text. Never use this for passwords, cookies, login codes, personal access tokens, shared provider credentials, `vaultRead` or replacement of an existing key.
 
 1. Offer one card with both choices. Use the exact plugin-owned `vaultCreate` slug or `config/KEY` for a secret setting intended for an API key. No metadata overrides.
 

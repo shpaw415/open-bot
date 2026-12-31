@@ -38,8 +38,7 @@ Rules:
 - For website sign-in, members report the site and blocker to the coordinator.
   Never request a login or hand over the screen for sign-in from a worker.
   Never borrow the coordinator's session ID or forward credentials.
-  Only the original foreground conversation can request the connection
-  through `desktop` and resume the signed-in task.
+  The original foreground conversation can hand over the VNC screen.
 - Use a short lowercase-kebab council name (`auth-review`); spaces and
   capitals are normalized away. Reusing a name adds the member to the same
   council.

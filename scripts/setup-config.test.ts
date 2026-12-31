@@ -55,7 +55,7 @@ const fullAnswers = {
 describe("setup config", () => {
   test("round-trips the full deploy env and preserves unknown keys", () => {
     expect(parseDeployEnv(renderDeployEnv(fullAnswers)).answers).toEqual(
-      fullAnswers,
+      { ...fullAnswers, signInSites: undefined },
     )
     // Hand-added env lines survive a setup re-run untouched.
     const others = parseDeployEnv(
@@ -149,15 +149,9 @@ describe("setup config", () => {
     expect(
       validateServices({ ...fullAnswers, pluginRuntimes: "[1]" }),
     ).toHaveLength(1)
-    expect(
-      validateServices({ ...fullAnswers, signInSites: "[]" }),
-    ).toHaveLength(0)
-    expect(
-      validateServices({ ...fullAnswers, signInSites: "{oops" }),
-    ).toHaveLength(1)
-    expect(
-      validateServices({ ...fullAnswers, signInSites: "{}" }),
-    ).toHaveLength(1)
+    const legacy = '[{"origin":"https://legacy.test"}]'
+    const text = renderDeployEnv({ ...fullAnswers, signInSites: legacy })
+    expect(text).toContain("OPEN_BOT_SIGN_IN_SITES=" + legacy)
   })
 
   test("quick start defaults are valid out of the box and preserve saved config on merge", () => {
@@ -439,13 +433,8 @@ describe("setup config", () => {
     expect(compose).toContain(
       `OPEN_BOT_SERVICE_WORKERS: \${OPEN_BOT_SERVICE_WORKERS:-}`,
     )
-    expect(compose).toContain(
-      "OPEN_BOT_PRIVATE_LOGIN: ${OPEN_BOT_PRIVATE_LOGIN:-1}",
-    )
-    expect(compose).toContain(
-      "OPEN_BOT_PRIVATE_LOGIN_SITES: ${OPEN_BOT_PRIVATE_LOGIN_SITES:-}",
-    )
-    expect(fresh).not.toMatch(/^OPEN_BOT_PRIVATE_LOGIN/m)
+    expect(compose).not.toContain("OPEN_BOT_PRIVATE_LOGIN")
+    expect(fresh).not.toMatch(/^OPEN_BOT_(PRIVATE_LOGIN|SIGN_IN_SITES)/m)
     const registries = [
       "OPEN_BOT_CONNECTOR_OAUTH",
       "OPEN_BOT_LOCAL_CONNECTORS",
@@ -469,6 +458,8 @@ describe("setup config", () => {
     const saved = parseDeployEnv(registries.join("\n"))
     const env = renderDeployEnv(quickStartAnswers(), saved.others)
     for (const entry of registries) expect(env.split("\n")).toContain(entry)
+    // Obsolete adapters reserve existing host names only on upgrades.
+    expect(slots.delete("OPEN_BOT_SIGN_IN_SITES")).toBe(true)
     for (const slot of slots) expect(env).toMatch(new RegExp(`^${slot}=`, "m"))
     for (const slot of [
       "OPEN_BOT_LAZY_SCREENS",

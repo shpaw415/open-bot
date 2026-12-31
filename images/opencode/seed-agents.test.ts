@@ -8,10 +8,6 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import {
-  desktopService,
-  desktopServices,
-} from "../../apps/control/src/nav/desktop-login-sites"
 import { agentsPath, buildIndex, renderAgents } from "../../scripts/gen-agents"
 
 const seedDir = join(import.meta.dir, "seed")
@@ -22,7 +18,7 @@ const opencode = JSON.parse(
 
 test("every seed skill appears in the generated skills index", () => {
   const index = buildIndex()
-  expect(index).toContain("`desktop` — Connect website accounts")
+  expect(index).toContain("`desktop` — Drive this Linux desktop and hand the screen to the user via VNC")
   expect(index).toContain("`improve` —")
   expect(index).not.toContain("undefined")
 })
@@ -31,125 +27,28 @@ test("the committed skills index in seed AGENTS.md is fresh", () => {
   expect(renderAgents(agents)).toBe(agents)
 })
 
-test("website sign-in prompts direct the owner to the connection modal and reserve the vault for other sites", () => {
-  const desktop = readFileSync(join(seedDir, "skills/desktop/SKILL.md"), "utf8")
-  const secret = readFileSync(join(seedDir, "skills/secret/SKILL.md"), "utf8")
-  for (const prompt of [agents, desktop, secret]) {
-    expect(prompt).toContain("`ob-chrome --session SESSION login --list`")
-    expect(prompt).toContain("`ob-chrome --session SESSION login SERVICE` once")
-    expect(prompt).toContain("original foreground conversation")
-    expect(prompt).toContain("login status OPERATION_ID")
-    expect(prompt).toContain("Continue on [site]")
-    expect(prompt).toMatch(
-      /two (?:distinct )?confirmed rejections[^.]*in this request/,
-    )
-    for (const service of [
-      "facebook",
-      "amazon",
-      "amazon-us",
-      "amazon-ca",
-      "google",
-      "outlook",
-      "outlook-work",
-      "steam",
-      "steam-community",
-      "steam-support",
-    ])
-      expect(prompt).toContain(`\`${service}\``)
-    expect(prompt).toContain("Never search for, navigate to or guess")
-    expect(prompt).toContain("waiting=true")
-    expect(prompt).toContain("Connect to [site]")
-    expect(prompt).toContain("connection modal")
-    expect(prompt).toContain("owner submits each step")
-    expect(prompt).toContain("Never give browser instructions")
-    expect(prompt).toContain("resumes the task automatically")
-    expect(prompt).not.toContain("owner explicitly returns control")
-    expect(prompt).not.toContain("desktop VNC only after")
-    expect(prompt).toContain("regular Chrome")
-    expect(prompt).toContain("Leave the account signed in")
-    expect(prompt).toContain("login HTTPS_LOGIN_URL")
-    expect(prompt).not.toContain("use the vault by default")
-  }
-  expect(desktop).toContain("self-hosted")
-  expect(desktop).toContain("API or Git credentials")
-  expect(desktop).toContain("correct the first confirmed rejection in place")
-  expect(desktop).toContain(
-    "**Continue on [site]** only after two confirmed rejections",
-  )
-  expect(desktop).toContain("separately approved OAuth integration")
-  expect(desktop).toContain("login status OPERATION_ID")
-  expect(desktop).toContain("vault REQUEST read")
-})
-
-test("the desktop skill pairs each connection card name with its actual CLI service", () => {
-  const desktop = readFileSync(join(seedDir, "skills/desktop/SKILL.md"), "utf8")
-  const table = desktop
-    .split("### Built-in website connections")[1]!
-    .split("###")[0]!
-  const rows = Array.from(
-    table.matchAll(/^\| ([^|\n]+) \| `([a-z0-9-]+)` \|$/gm),
-    ([, name, id]) => [id, name],
-  )
-  expect(rows.sort()).toEqual(
-    desktopServices.map(({ id, name }) => [id, name]).sort(),
-  )
-  expect(desktop).toContain("Connect to Steam Community")
-  expect(desktop).toContain("Se connecter à Steam Community")
-  expect(desktop).toContain("Steam Guard")
-  expect(desktop).toContain("Resume sign-in")
-  expect(desktop).toContain("Only **Use this account** confirms the choice")
-  expect(desktop).toContain("**Review account** opens the same preview")
-})
-
-test("AI website instructions distinguish chat, console and provider configuration", () => {
-  const skill = (name: string) =>
+test("screen handoff replaces the website login tools in all agent guidance", () => {
+  const read = (name: string) =>
     readFileSync(join(seedDir, "skills", name, "SKILL.md"), "utf8")
-  const desktop = skill("desktop")
-  for (const prompt of [agents, desktop, skill("secret"), skill("providers")]) {
-    for (const id of ["openai", "anthropic", "zai"]) {
-      expect(prompt).toContain(`\`${id}\``)
-    }
-    expect(prompt).toContain("API keys")
+  for (const text of [
+    agents, ...["desktop", "secret", "apps", "providers", "ui", "ui-control",
+      "cron", "council", "thread", "research"].map(read),
+  ]) {
+    expect(text).not.toMatch(/ob-chrome(?: --session \S+)? (?:login|sign-in|vault)\b|ob-ask (website|sign-in)|connection modal|temporary vault Chrome|login status OPERATION_ID|Connect to \[site\]/i)
   }
-  for (const [alias, id] of [
-    ["chatgpt", "openai"],
-    ["claude", "anthropic"],
-    ["antropic", "anthropic"],
-    ["z.ai", "zai"],
-  ] as const) {
-    expect(desktop).toContain(`\`${alias}\``)
-    expect(desktopService(alias)?.id).toBe(id)
+  for (const text of [agents, read("desktop")]) {
+    expect(text).toContain("![screen](open-bot://screen)")
+    expect(text).toContain("VNC")
+    expect(text).toContain("credentials")
+    expect(text).toContain("already know")
   }
-  expect(desktop).toContain("Gemini and Google AI Studio use `google`")
-  expect(desktop).toContain("GitHub Copilot use `github`")
-  expect(desktop).toContain("Never approve third-party OAuth")
-  expect(desktop).toContain("Stop on password-only or unsupported steps")
-  expect(desktop).toContain("never unlock VNC")
-  expect(desktop).toContain("Never read the owner's inbox")
-  for (const prompt of [agents, desktop, skill("providers")]) {
-    expect(prompt).toContain("`openai-platform`")
-    expect(prompt).toContain("`claude-console`")
-    expect(prompt).toContain("subscriptions")
-  }
-})
-
-test("related skills keep sign-in out of app automation, generated dialogs and background work", () => {
-  const skill = (name: string) =>
-    readFileSync(join(seedDir, "skills", name, "SKILL.md"), "utf8")
-  expect(agents).toContain("## Website connections")
-  expect(agents).toContain("Never hand over the screen for login")
-  for (const name of ["apps", "providers", "research", "ui", "ui-control"]) {
-    expect(skill(name)).toContain("website sign-in")
-    expect(skill(name)).toContain("`desktop`")
-  }
-  expect(skill("apps")).toContain("Never launch a native app")
-  expect(skill("research")).toContain("public pages only")
-  expect(skill("ui")).toContain("Never recreate it")
-  expect(skill("ui-control")).toContain("Never use `ob-ui` to inspect")
-  expect(skill("cron")).toContain("Never run `ob-chrome login`")
+  expect(read("desktop")).toContain("Stop all input, observation and recording")
+  expect(read("ui")).toContain("Never embed a login page")
+  expect(read("research")).toContain("public pages only")
+  expect(read("ui-control")).toContain("Never use `ob-ui` to inspect")
   for (const name of ["council", "thread"]) {
-    expect(skill(name)).toContain("original foreground conversation")
-    expect(skill(name)).toContain("coordinator")
+    expect(read(name)).toContain("original foreground conversation")
+    expect(read(name)).toContain("coordinator")
   }
 })
 
@@ -186,7 +85,7 @@ test("signup and shared Chrome setup keep separate owner decisions", () => {
   expect(secret).toContain("Suppress unfiltered stdout and stderr")
   expect(secret).toContain("ob-secret plugin-save SESSION REQUEST_ID")
   expect(secret).toContain("Do not repeat an uncertain creation or save")
-  expect(secret).toContain("temporary vault Chrome, use private entry instead")
+  expect(secret).toContain("If a signed-in session is unavailable, use private entry instead")
 })
 
 test("each dialog command in the ui skill has its tested starter in the desktop", () => {

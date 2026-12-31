@@ -19,8 +19,16 @@ case "$session" in
 esac
 file=/home/agent/.open-bot/vnc/$session
 portfile=/home/agent/.open-bot/cdp/$session
+# A start writes current.json before its detached supervisor has a PID.
+# Serialize public commands through that interval. The supervisor must
+# not inherit this lock or the owner could never stop a live recording.
+record_command() {
+  dir=$HOME/.open-bot/recordings/$session
+  mkdir -p "$dir"
+  exec flock -x -w 8 --close "$dir/.command.lock" bun /opt/open-bot/record.ts "$session" "$@"
+}
 case "${1:-}" in
-  stop|list|status) exec bun /opt/open-bot/record.ts "$session" - "$@" ;;
+  stop|list|status) record_command - "$@" ;;
   start|run) ;;
   *) exit 1 ;;
 esac
@@ -29,7 +37,7 @@ verb=${1:-}
 # the screen. stop/status/list stay available so a recording is never stuck.
 if [ "$verb" = "start" ]; then
   if [ -f "${file}.login" ]; then
-    echo "Sign-in is in progress. Wait for Open-Bot to resume the task." >&2
+    echo "Screen reserved. Wait for the user to return control." >&2
     exit 1
   fi
   if [ -f "${file}.hold" ]; then
@@ -50,4 +58,4 @@ case "$port" in
     ;;
 esac
 display=$((port - 9222))
-exec bun /opt/open-bot/record.ts "$session" "$display" "$@"
+record_command "$display" "$@"

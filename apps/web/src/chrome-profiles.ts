@@ -8,7 +8,6 @@ export type ChromeProfile = {
   revision: number
   inUse?: string
   bindings?: string[]
-  checkedAt?: number
 }
 export type ChromeProfiles = {
   enabled: boolean
@@ -19,7 +18,6 @@ export type ChromeProfiles = {
   empty?: boolean
   blocked?: boolean
   path?: string
-  login?: { id: string; expiresAt: number; profileId?: string }
 }
 export type ChromeAction =
   | "create"
@@ -31,18 +29,15 @@ export type ChromeAction =
 
 export const chromeProfilesUrl = "/api/desktop/chrome-profiles"
 
-// Keep the exact token and optional login checks. Never allow a second
-// token or an arbitrary query string through the epoch extension.
+// Only accept the exact thread path and an optional browser epoch.
 export function viewerPathMatches(
   path: string | undefined,
   root: string,
-  login?: string,
 ): path is string {
-  const base = `desktop/view/websockify?token=${root}${login ? `&login=${login}` : ""}`
+  const base = `desktop/view/websockify?token=${root}`
   return (
     !!path &&
     /^[\w-]{1,128}$/.test(root) &&
-    (!login || /^[\w-]{1,128}$/.test(login)) &&
     (path === base ||
       (path.startsWith(base) &&
         /^&epoch=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(
@@ -71,25 +66,6 @@ export function labelAllowed(data: ChromeProfiles, name: string, id?: string) {
         p.id !== id && p.label.normalize("NFKC").trim().toLowerCase() === label,
     )
   )
-}
-
-export function profileChoice(data: ChromeProfiles, id: string, label: string) {
-  const profile = data.profiles.find((p) => p.id === id)
-  if (
-    id === "create"
-      ? !labelAllowed(data, label)
-      : id !== "default" &&
-        (!profile ||
-          profile.state !== "ready" ||
-          (profile.inUse && profile.inUse !== data.sessionId))
-  )
-    return
-  return {
-    profileId: id,
-    profileGeneration: data.generation,
-    ...(profile && { profileRevision: profile.revision }),
-    ...(id === "create" && { profileLabel: label.trim() }),
-  }
 }
 
 export function useChromeProfiles(root: string, poll = false) {

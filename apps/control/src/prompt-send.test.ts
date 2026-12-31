@@ -73,6 +73,8 @@ test("only interactive prompts invite a help preference, never answers, wakes, t
     return String(body.system)
   }
   const setupPrompt = await system("Set up an account and configure the plugin for me")
+  expect(setupPrompt).toContain("only the original foreground conversation hands over VNC")
+  expect(setupPrompt).not.toContain("login --list")
   expect(setupPrompt).toContain("Ask only for a missing email or sign-up service")
   expect(setupPrompt).toContain("shared Chrome is less secure and wait for browser-approved")
   expect(await system("Help me configure this plugin")).toContain(
@@ -109,6 +111,8 @@ test("only interactive prompts invite a help preference, never answers, wakes, t
   const memberOut = await system("How do I set a reminder?")
   expect(memberOut).not.toContain("ob-ask help-mode")
   expect(memberOut).toContain("confirm|attention")
+  expect(memberOut).toContain("Workers and council members report the blocker to the coordinator")
+  expect(memberOut).toContain("ordinary non-secret VNC handover, never website sign-in")
 })
 
 test("plugin-creator threads prioritize building plugins, suppress help-mode, and keep plugin creation in-thread", async () => {
@@ -138,7 +142,8 @@ test("plugin-creator threads prioritize building plugins, suppress help-mode, an
     expect(system).toContain("Your active persona ID is plugin-creator.")
     expect(system).toContain("never delegate plugin creation away")
     expect(system).toContain("follow plugin/configure.md directly")
-    expect(system).toContain("offer to configure the plugin on request")
+    expect(system).toContain("After creation, offer configuration or complete it if requested.")
+    expect(system).toContain("only the original foreground conversation hands over VNC")
     expect(system).toContain(
       "a qualified council member with a different roster ID",
     )

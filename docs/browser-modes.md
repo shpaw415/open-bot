@@ -12,7 +12,7 @@ Ship setup, Compose, control, dashboard and rebuilt desktop together. No databas
 
 ## Use
 
-The agent chooses authorized HTTP for plain reads, Blood for offline drafts when advertised, and managed Chrome for live pages and final review. Routing and the one allowed read-only fallback are agent instructions. The runner cannot navigate Chrome, replay an action or import its state. An explicit Blood request fails closed. A held screen blocks draft jobs. Keep private login in its existing vault flow.
+The agent chooses authorized HTTP for plain reads, Blood for offline drafts when advertised, and managed Chrome for live pages and final review. Routing and the one allowed read-only fallback are agent instructions. The runner cannot navigate Chrome, replay an action or import its state. An explicit Blood request fails closed. A held screen blocks draft jobs. Use the existing VNC screen when the owner needs to sign in.
 
 ```sh
 ob-blood --session ROOT screenshot --viewport 390x844 < draft.html > phone.png

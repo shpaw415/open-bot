@@ -364,6 +364,7 @@ async function startRecording(
 async function runRecording(session: string) {
   const state = readState(session)
   if (!state) throw new Error("no recording state")
+  if (state.pid !== 0) throw new Error("recording already claimed")
   // Claim the row with our real pid: setsid may have forked, so the
   // spawner's handle does not name this process.
   state.pid = process.pid

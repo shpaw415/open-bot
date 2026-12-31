@@ -5,7 +5,7 @@ description: Inspect and drive the user's live OpenBot dashboard tab (navigate, 
 
 # Dashboard UI Control (`ob-ui`)
 
-For website sign-in load `desktop`. The connection modal belongs to the owner. Never use `ob-ui` to inspect, click, fill, submit or confirm it, even when asked to operate the dashboard. On `waiting=true`, point to the existing card and end the turn. Wait for automatic resumption after the owner confirms the account.
+Never use `ob-ui` to inspect or enter passwords, verification codes or other secrets.
 
 For a new one-time form, modal or interactive choice, load `ui` and use `ob-ask ui`. Agent dialogs are protected. Never use dashboard automation to answer them.
 

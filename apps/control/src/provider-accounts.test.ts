@@ -116,7 +116,7 @@ afterEach(() => {
 })
 
 describe("ProtectedVault provider-oauth isolation", () => {
-  test("isolates oauth.* from slots/apps/websites, enforces 4-element AAD, and clears personal without touching team", () => {
+  test("isolates oauth.* from slots/apps, enforces 4-element AAD, and clears personal without touching team", () => {
     const { vault } = makeEnv()
     const personalId = crypto.randomUUID()
     const teamId = crypto.randomUUID()
@@ -142,9 +142,8 @@ describe("ProtectedVault provider-oauth isolation", () => {
       updatedAt: 1000,
     })
 
-    // Not visible via slots/apps/websites
+    // Not visible via slots/apps
     expect(vault.list("u1").every((s) => s.provider !== "application")).toBe(true)
-    expect(vault.websites("u1")).toEqual([])
     expect(vault.listOauthAccountIds("personal", "u1")).toEqual([
       { provider: "codex", accountId: personalId },
     ])

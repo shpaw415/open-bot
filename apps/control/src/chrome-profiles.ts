@@ -10,10 +10,8 @@ import {
   enabled,
   helper,
   launchArgs,
-  profileEpoch,
   refuse,
 } from "./chrome-binding"
-import { desktopLoginHeld, registerProfileLogin } from "./desktop-login"
 import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
 import {
@@ -26,7 +24,6 @@ import {
   vncViewPath,
 } from "./screens"
 import { withSessionSendLock } from "./session-send-lock"
-export { profileEpoch }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 type Data = Record<string, unknown>
@@ -96,21 +93,16 @@ export async function profileList(
   if (!enabled(owner)) return { enabled: false }
   assertLocal(db, owner)
   const b = db.chrome.binding(owner, thread)
-  const operation =
-    b?.operationId && b.phase === "login"
-      ? db.chrome.operation(owner, b.operationId)
-      : undefined
   const rows = db.chrome.bindings(owner)
   const profiles = db.chrome
     .list(owner)
-    .map(({ id, label, state, revision, checkedAt }) => {
+    .map(({ id, label, state, revision }) => {
       const assigned = rows.filter((row) => row.selected === id)
       return {
         id,
         label,
         state,
         revision,
-        checkedAt: checkedAt ?? undefined,
         bindings: assigned.map((row) => row.sessionId),
         inUse: assigned.find((row) => row.phase !== "idle")?.sessionId,
       }
@@ -134,14 +126,6 @@ export async function profileList(
     profiles,
     empty,
     path: live ? vncViewPath(thread) + "&epoch=" + b.epoch : undefined,
-    login:
-      operation && operation.purpose !== "question"
-        ? {
-            id: operation.id,
-            expiresAt: operation.expiresAt,
-            profileId: operation.target,
-          }
-        : undefined,
   }
 }
 
@@ -163,20 +147,9 @@ async function freeWriter(c: Context, id: string) {
   dormant(db, owner, writer.sessionId)
 }
 
-function verifyQuestion(c: Context, op: ChromeOperation) {
+function verifyIdle(c: Context) {
   const q = c.db.threadQuestion(c.owner, c.thread)
-  if (op.purpose === "question") {
-    if (
-      !q ||
-      q.id !== op.id ||
-      q.state !== "pending" ||
-      q.expiresAt <= Date.now()
-    )
-      refuse()
-  } else if (
-    desktopLoginHeld(c.owner, c.thread) ||
-    (q && ["pending", "answered", "sending"].includes(q.state))
-  )
+  if (q && ["pending", "answered", "sending"].includes(q.state))
     refuse("screen_busy")
 }
 
@@ -251,9 +224,8 @@ async function edit(
   }
 }
 
-// All admission, including a question claim, uses prompt -> owner screen lock
-// order. Never hold either across a human step.
-async function transition(c: Context, input: Data, hub?: EventHub) {
+// Profile operations always take the prompt lock before the screen lock.
+async function transition(c: Context, input: Data) {
   const { db, owner, thread, runtime, browser } = c
   authorized(c)
   const { action, operationId, generation } = input
@@ -266,16 +238,13 @@ async function transition(c: Context, input: Data, hub?: EventHub) {
       "release",
       "rename",
       "delete",
-      "question",
     ].includes(action) ||
     typeof operationId !== "string" ||
     !uuid.test(operationId) ||
     !Number.isSafeInteger(generation)
   )
     refuse()
-  const isQuestion = action === "question"
-  const create = action === "create" || (isQuestion && input.id === "create")
-  const login = isQuestion || create || action === "check"
+  const create = action === "create"
   const fingerprint = new Bun.CryptoHasher("sha256")
     .update(
       JSON.stringify([
@@ -292,20 +261,12 @@ async function transition(c: Context, input: Data, hub?: EventHub) {
     .digest("hex")
   const prior = db.chrome.operation(owner, operationId)
   if (prior) {
-    if (
-      prior.fingerprint !== fingerprint ||
-      !["complete", "login"].includes(prior.state) ||
-      isQuestion
-    )
+    if (prior.fingerprint !== fingerprint || prior.state !== "complete")
       refuse()
     return
   }
   const source = db.chrome.binding(owner, thread)
-  if (
-    (source?.generation ?? 0) !== generation ||
-    (isQuestion && (source?.epoch ?? "") !== input.expectedEpoch)
-  )
-    refuse()
+  if ((source?.generation ?? 0) !== generation) refuse()
   const releasing = action === "release"
   const target = create ? crypto.randomUUID() : releasing ? "paused" : input.id
   if (
@@ -362,8 +323,8 @@ async function transition(c: Context, input: Data, hub?: EventHub) {
     !(action === "check" && profile.state === "review")
   )
     refuse("needs_review")
-  if (action === "check" && !profile) refuse()
-  verifyQuestion(c, op)
+  if (action === "check" && profile?.state !== "review") refuse()
+  verifyIdle(c)
   const busy = await runtime.busy(owner, db)
   if (!busy || busy.includes(thread)) refuse("screen_busy")
   await command(runtime, owner, "idle", thread)
@@ -392,7 +353,7 @@ async function transition(c: Context, input: Data, hub?: EventHub) {
       await command(runtime, owner, "check", profile.id, profile.nonce)
   }
   authorized(c)
-  verifyQuestion(c, op)
+  verifyIdle(c)
   const next: ChromeBinding = {
     userId: owner,
     sessionId: thread,
@@ -426,7 +387,7 @@ async function transition(c: Context, input: Data, hub?: EventHub) {
         db.chrome.profile(owner, target)!.nonce,
       )
     authorized(c)
-    verifyQuestion(c, op)
+    verifyIdle(c)
     db.chrome.bind(next)
     reserved = true
     cancelScreenWait(owner, thread)
@@ -438,37 +399,30 @@ async function transition(c: Context, input: Data, hub?: EventHub) {
       })
       return
     }
-    const args = launchArgs(db, next, login ? operationId : undefined)
+    // Reserve even a cold start. Only publish the new command ticket once
+    // the owner, browser epoch and thread have been checked again.
+    const args = launchArgs(db, next, operationId)
     await ensureInner(db, owner, thread, runtime, undefined, {
       args,
       switchLive: !cold && status !== "crashed",
     })
-    if ((await command(runtime, owner, "status", thread)) !== next.epoch)
+    if (
+      (await command(runtime, owner, "status", thread, "--phase")) !==
+      "pending:" + next.epoch
+    )
       refuse()
     authorized(c)
-    verifyQuestion(c, op)
-    if (!login && !cold && status !== "crashed")
-      await command(runtime, owner, "publish", thread, next.epoch)
+    verifyIdle(c)
     db.atomic(() => {
-      db.chrome.bind({
-        ...next,
-        phase: login ? "login" : "live",
-        operationId: login ? operationId : null,
-      })
-      db.chrome.mark(owner, operationId, login ? "login" : "complete")
+      // Ready means the local profile is available. Only the user signs
+      // into sites on the VNC screen and no account identity is inferred.
+      if (create || action === "check") {
+        const candidate = db.chrome.profile(owner, target)!
+        db.chrome.update({ ...candidate, state: "ready", checkedAt: null })
+      }
+      db.chrome.bind({ ...next, phase: "live", operationId: null })
+      db.chrome.mark(owner, operationId, "complete")
     })
-    if (login && !isQuestion)
-      registerProfileLogin(
-        db,
-        hub!,
-        {
-          id: operationId,
-          userId: owner,
-          threadId: thread,
-          expiresAt: op.expiresAt,
-        },
-        browser,
-      )
   } catch (error) {
     const actual = reserved
       ? await command(runtime, owner, "status", thread).catch(() => "unknown")
@@ -482,7 +436,7 @@ async function transition(c: Context, input: Data, hub?: EventHub) {
         } else db.chrome.bind({ ...next, phase: "blocked" })
       }
       const candidate = db.chrome.profile(owner, target)
-      if (candidate && (create || (login && !unchanged)))
+      if (candidate && (create || (action === "check" && !unchanged)))
         db.chrome.update({ ...candidate, state: "review" })
       db.chrome.mark(owner, operationId, "failed")
     })
@@ -507,11 +461,20 @@ async function transition(c: Context, input: Data, hub?: EventHub) {
       throw error
     refuse("browser_unverified")
   }
+
+  // Direct commands trust the desktop ticket. Commit the owner's decision
+  // before publishing it. A lost reply must never undo that decision.
+  try {
+    await command(runtime, owner, "publish", thread, next.epoch)
+  } catch (error) {
+    const ticket = await command(runtime, owner, "status", thread, "--phase")
+    if (ticket !== next.epoch) throw error
+  }
 }
 
-function underLock(c: Context, input: Data, hub?: EventHub) {
+function underLock(c: Context, input: Data) {
   return withSessionSendLock(c.owner, c.thread, () =>
-    lockUser(c.owner, () => transition(c, input, hub)),
+    lockUser(c.owner, () => transition(c, input)),
   )
 }
 
@@ -525,7 +488,6 @@ export async function changeProfile(
   runtime = screenRuntime,
 ) {
   if (
-    input.action === "question" ||
     Object.keys(input).some(
       (k) =>
         ![
@@ -542,117 +504,20 @@ export async function changeProfile(
   )
     refuse()
   const context = { db, owner, thread, browser, runtime }
-  await underLock(context, input, hub)
+  await underLock(context, input)
   authorized(context)
   if (input.action === "release")
     void drainScreenWaiters(db, owner, runtime, hub)
   return profileList(db, owner, thread, runtime)
 }
 
-export async function claimGoogleProfile(
-  db: Db,
-  owner: string,
-  thread: string,
-  id: string,
-  browser: string,
-  input: Data,
-  runtime = screenRuntime,
-) {
-  if (
-    !profileEpoch(db, owner, thread) &&
-    !input.profileExpectedEpoch &&
-    (input.profileId === undefined || input.profileId === "default")
-  )
-    return ""
-  await underLock(
-    { db, owner, thread, browser, runtime },
-    {
-      action: "question",
-      operationId: id,
-      id: input.profileId,
-      label: input.profileLabel,
-      revision: input.profileRevision,
-      generation: input.profileGeneration,
-      expectedEpoch: input.profileExpectedEpoch,
-    },
-  )
-  return profileEpoch(db, owner, thread)
-}
-
-export async function settleGoogleProfile(
-  db: Db,
-  owner: string,
-  thread: string,
-  id: string,
-  epoch: string,
-  confirmed: boolean,
-  browser?: string,
-  runtime = screenRuntime,
-) {
-  if (!epoch) return !profileEpoch(db, owner, thread)
-  return lockUser(owner, async () => {
-    const b = db.chrome.binding(owner, thread)
-    const op = db.chrome.operation(owner, id)
-    if (!b || !op || op.sessionId !== thread || b.epoch !== epoch)
-      return !confirmed && (!b || b.operationId !== id)
-    if (op.state === "complete" || op.state === "failed")
-      return !confirmed || op.state === "complete"
-    if (b.operationId !== id || b.phase !== "login") return false
-    const profile = db.chrome.profile(owner, b.selected)
-    if (
-      !confirmed &&
-      b.selected === "default" &&
-      ["absent", "crashed"].includes(
-        await command(runtime, owner, "status", thread),
-      )
-    ) {
-      await stopScreen({ db, owner, thread, runtime, browser: "" }, epoch)
-      db.atomic(() => {
-        db.chrome.bind({ ...b, phase: "idle", operationId: null })
-        db.chrome.mark(owner, id, "failed")
-      })
-      return true
-    }
-    if (confirmed || b.selected === "default") {
-      if (confirmed) assertLocal(db, owner)
-      if ((await command(runtime, owner, "status", thread)) !== epoch)
-        return false
-      if (confirmed) {
-        const context = { db, owner, thread, browser: browser ?? "", runtime }
-        authorized(context)
-        if (op.expiresAt <= Date.now()) refuse()
-        if (op.purpose === "question") verifyQuestion(context, op)
-      }
-      await command(runtime, owner, "publish", thread, epoch)
-    } else {
-      await stopScreen({ db, owner, thread, runtime, browser: "" }, epoch)
-    }
-    db.atomic(() => {
-      if (profile)
-        db.chrome.update({
-          ...profile,
-          state: confirmed ? "ready" : "review",
-          checkedAt: confirmed ? Date.now() : profile.checkedAt,
-        })
-      db.chrome.bind({
-        ...b,
-        phase: confirmed || !profile ? "live" : "idle",
-        operationId: null,
-      })
-      db.chrome.mark(owner, id, confirmed ? "complete" : "failed")
-    })
-    return true
-  })
-}
-
-// Control can die between reserving the directory and recording a sign-in
-// hold. A recovered operation must never submit a form or dispatch a turn.
+// Interrupted switches, including reservations from earlier versions,
+// require an explicit release/review. Never fall back to Default.
 export function recoverChromeProfiles(db: Db) {
   db.atomic(() => {
     for (const op of db.chrome.unfinished()) {
       const { userId: owner, sessionId: thread } = op
       const row = db.chrome.binding(owner, thread)
-      if (op.state === "login" && desktopLoginHeld(owner, thread)) continue
       if (row?.operationId === op.id)
         db.chrome.bind({ ...row, phase: "blocked" })
       const target = db.chrome.profile(owner, op.target)

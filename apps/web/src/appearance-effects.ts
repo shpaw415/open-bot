@@ -6,7 +6,7 @@ type Appearance = ReturnType<typeof useAppearance>
 const blocked =
   '[data-ob-ui-protected="true"], [data-ob-ui-overlay], [inert], iframe, input, textarea, [contenteditable], .ob-split-divider, [draggable="true"]'
 const overlay =
-  'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], .ob-uc-banner, .ob-private'
+  'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], .ob-uc-banner'
 const busy =
   '.cp-dock, .tour-voice, [data-ob-recording="true"], [data-ob-speaking="true"]'
 

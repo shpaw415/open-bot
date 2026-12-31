@@ -12,8 +12,8 @@ Use the source ladder for public pages only. A failed fetch is never evidence of
 ## When a site asks for sign-in
 
 - For public research, use another public source. Never request account access just to work around a blocked fetch.
-- If the authorized task needs the user's account, reuse the correct signed-in session or load `desktop` for website sign-in. For a listed service, request the named connection once in the original foreground conversation. Open-Bot handles navigation. On `waiting=true`, point to **Connect to [site]** and end the turn. After confirmation, verify the account and resume the original task in the same Chrome profile.
-- A login page, account verification prompt or account restriction ends the public retry steps. Never inspect or operate the sign-in screen, retry credentials or switch tools to bypass a restriction. Workers report the blocker to the coordinator.
+- If an authorized task requires an account, use an existing session or already known, authorized credentials for the intended site. If the user is needed, hand over the original thread’s VNC screen and wait for control to return.
+- Stop public retries at a login page or account restriction. Never switch tools to bypass a restriction. Workers report the blocker to the coordinator.
 
 ## Source ladder
 
@@ -28,7 +28,7 @@ Use the source ladder for public pages only. A failed fetch is never evidence of
 - `429` — rate limited. Wait once (`sleep 20`), retry once; if still blocked, continue in the desktop browser like a `403`.
 - `404` — wrong URL shape. Try the source's search page or a category page; then move on.
 - Transport error or timeout — retry once; then move on.
-- Outside sign-in, follow the `desktop` skill for a public human check. If a puzzle appears or the page stays blocked, move to the next public source. Never use this retry procedure during a website connection.
+- Outside sign-in, follow the `desktop` skill for a public human check. If a puzzle appears or the page stays blocked, move to the next public source. Never use this retry procedure during sign-in.
 - Results unrelated to the query — the source is a bad fit for the domain; move on.
 
 ## Rules

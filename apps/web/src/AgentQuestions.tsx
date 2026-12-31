@@ -18,15 +18,12 @@ import AccessibleDialog from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
 import { ChatMarkdown } from "./chat-markdown"
 import { formatFrWhen } from "./dashboard-data"
-import { connectionSite, DesktopWebsiteLogin } from "./DesktopWebsiteLogin"
 import { useEventStream } from "./hooks"
 import { ChatIcon, CloseIcon, HelpIcon, LockIcon, ScheduleIcon } from "./icons"
 import { ControlRecovery } from "./mobile-vnc/control"
 import { AttentionViewer } from "./mobile-vnc/Viewer"
 import { getNoticeFocus } from "./notify"
 import { ScreenTakeover } from "./ScreenView"
-import { SecureSignIn } from "./SecureSignIn"
-import { WebsiteLogin } from "./WebsiteLogin"
 
 export type GuardQuestionSpec = {
   pluginId: string
@@ -69,13 +66,6 @@ export type Question = {
     helpMode?: "en" | "fr"
     /** The user's hands are needed on the asking thread's screen. */
     screen?: boolean
-    signIn?: {
-      chrome?: boolean
-      desktop?: string
-      origin: string
-      report: string
-      recovery?: string
-    }
     guard?: GuardQuestionSpec
   }
 }
@@ -92,6 +82,12 @@ export function questionListLabel(items: Question[], fallback: string, tr = sour
   if (!views) return fallback
   if (views < items.length) return tr("Demandes et vues")
   return views === 1 ? tr("Vue de l’agent") : tr("Vues des agents")
+}
+
+// A dashboard reloaded before control finishes updating can still receive
+// old website requests. They must never appear as ordinary approval cards.
+function supportedQuestion({ spec }: Pick<Question, "spec">) {
+  return !Object.hasOwn(spec, "signIn")
 }
 
 /** A request no longer waiting: what became of the user's answer. */
@@ -128,12 +124,6 @@ function formatQuestionWhen(value: number, en: boolean) {
 
 function settledSummary(q: SettledQuestion, en: boolean): string {
   const help = q.spec.helpMode
-  if (q.spec.signIn?.desktop) {
-    if (q.state === "rejected") return en ? "Cancelled" : "Annulée"
-    if (q.state === "answered" || q.state === "resumed") return en ? "Connected" : "Connexion réussie"
-    if (en) return SETTLED_LABEL_EN[q.state] ?? "Unknown status"
-    return SETTLED_LABEL[q.state] ?? "État inconnu"
-  }
   if (q.source === "display" && q.state === "rejected")
     return en ? "Dismissed" : "Fermée"
   if (q.state === "failed" || q.state === "sending" || !q.answer) {
@@ -245,14 +235,15 @@ export function QuestionsProvider({
       { method: claim ? "POST" : "GET" },
     )
     if (!Array.isArray(response.questions)) return
+    const questions = response.questions.filter(supportedQuestion)
     if (seq === version.current) {
-      setPending(response.questions)
+      setPending(questions)
       setRevision((count) => count + 1)
       if (claim && response.claimed?.length) {
         const focus = getNoticeFocus()
         // Only foreground claims for this conversation may open a generated
         // dialog. Other threads stay in the inbox. HTML still needs a click.
-        const active = response.questions.find(
+        const active = questions.find(
           (q) =>
             q.spec.ui &&
             !document.hidden &&
@@ -262,15 +253,15 @@ export function QuestionsProvider({
             askedOf(q, focus.sessionId),
         )
         showDialog((id) =>
-          response.questions.some((q) => q.id === id) ? id : (active?.id ?? ""),
+          questions.some((q) => q.id === id) ? id : (active?.id ?? ""),
         )
         const dialogs = new Set(
-          response.questions.filter((q) => q.spec.ui).map((q) => q.id),
+          questions.filter((q) => q.spec.ui).map((q) => q.id),
         )
         const inlineIds =
           focus.tab === "chat" && focus.sessionId
             ? new Set(
-                response.questions
+                questions
                   .filter(
                     (q) =>
                       q.source === "thread" && q.threadId === focus.sessionId,
@@ -383,7 +374,7 @@ export function QuestionsProvider({
           onClose={closeDialog}
         />
       )}
-      <output className="ob-private-receipt" aria-live="polite" data-ob-ui-protected="true">
+      <output className="ob-question-toast" aria-live="polite" data-ob-ui-protected="true">
         {receipt}
       </output>
       {account && <ControlRecovery account={account} fr={lang === "fr"} />}
@@ -584,27 +575,6 @@ export function QuestionCard({
           {lang === "en" ? "Open dialog" : "Ouvrir la fenêtre"}
         </Button>
       </article>
-    )
-  if (spec.signIn?.chrome && spec.signIn.desktop)
-    return (
-      <DesktopWebsiteLogin
-        key={item.id}
-        item={item}
-        en={lang === "en"}
-        answered={answered}
-      />
-    )
-  if (spec.signIn?.chrome)
-    return <WebsiteLogin key={item.id} item={item} en={lang === "en"} answered={answered} />
-  if (spec.signIn)
-    return (
-      <SecureSignIn
-        key={item.id}
-        item={item}
-        site={spec.signIn}
-        answered={answered}
-        onOpenThread={onOpenThread}
-      />
     )
   async function send(
     action: "approve" | "reject" | "reply" | "choice",
@@ -1165,7 +1135,7 @@ function QuestionHistory({
     api<{ items: SettledQuestion[] }>("/api/questions/history")
       .then((response) => {
         if (!live) return
-        setRows(Array.isArray(response?.items) ? response.items : [])
+        setRows(Array.isArray(response?.items) ? response.items.filter(supportedQuestion) : [])
         setFailed(false)
       })
       .catch(() => {
@@ -1202,13 +1172,8 @@ function QuestionHistory({
             <div className="ob-request-note">
               {q.label} · {formatQuestionWhen(q.answeredAt ?? q.createdAt, en)}
             </div>
-            <h3>
-              {q.spec.signIn?.desktop
-                ? (en ? "Sign in to " : "Connexion à ") +
-                  connectionSite(q.spec.signIn.desktop, en)
-                : q.spec.title}
-            </h3>
-            <p>{q.spec.signIn?.desktop ? q.spec.signIn.origin : q.spec.question}</p>
+            <h3>{q.spec.title}</h3>
+            <p>{q.spec.question}</p>
             <p>{settledSummary(q, en)}</p>
             {onOpenThread && (
               <Button

@@ -21,8 +21,6 @@ Usage:
   to propose JSON for user review. openbot.dialog.setDraft(object), getData(), resize(px), cancel().
   File <= 96 KB, HTML <= 65536 characters, reply <= 8192 characters. No secrets or approvals.
   --display-only posts a view without waiting or returning data. Otherwise stop as below.
-  ob-ask website --session ID --origin HTTPS_ORIGIN [--path /login] (website sign-in)
-  ob-ask sign-in --session ID --origin HTTPS_ORIGIN (configured report only; no secrets)
   ob-ask help-mode --session ID --title TASK --lang en|fr
   ob-ask question --session ID --title TITLE --message TEXT [--context DETAILS] [--ttl 30m|2h|1d]
   ob-ask choice --session ID --title TITLE --message TEXT [--context DETAILS] --option TEXT [--option TEXT]... [--recommended N] [--ttl 30m|2h|1d]
@@ -34,19 +32,8 @@ member or a background job) and prints one JSON line. question is a free-text
 answer; choice is 2 to 8 options with an optional 1-based recommended one;
 help-mode asks who should do the named task, without granting approval;
 confirm is ONE exact action — its targets and consequences in --message.
-For website login use ob-chrome --session ID login SERVICE once. Run
-ob-chrome --session ID login --list locally for names, aliases and destinations.
-Keep stores separate. Use outlook for personal mail and outlook-work for work
-or school. Google Account only, never third-party OAuth. Do not search for
-or open a login page, use the vault or ask for credentials. When waiting=true,
-point to “Connect to [site]” and end the turn. The owner signs in through Open-Bot's
-connection modal. Never give browser instructions or operate the screen.
-After the owner confirms the account, Open-Bot resumes the task automatically
-in this thread's Chrome. For other sites use an HTTPS login URL instead of SERVICE.
-For a lost reply use login status OPERATION_ID. On a blocker, stop without
-trying another path or a shared-screen login.
-attention hands the user the screen for a non-secret human check and their
-answer says it is done. Never ask for a secret, a key or a permission change.
+attention asks the user to take control of the VNC screen and confirm when
+done. Never request a password, verification code, key or permission change.
 Use it only when the user alone can unblock the work; otherwise decide and
 continue. Ask in the user's language. --ttl bounds how long the request
 waits (5 minutes to 7 days, default 7 days); an expired one is never answered.
@@ -73,7 +60,6 @@ need() {
 kind="$1"
 shift
 case "$kind" in
-  sign-in|website) mapped=$kind ;;
   help-mode) mapped=help-mode ;;
   ui) mapped=ui ;;
   question) mapped=information ;;
@@ -95,9 +81,6 @@ esac
 engine="" file="" size="" display=false
 session=""
 lang=""
-origin=""
-login_path="/"
-mode=auto operation="" discovery="" revision="" handle="" identifier="" password_field="" submit=""
 title=""
 message=""
 context=""
@@ -122,30 +105,6 @@ while [ $# -gt 0 ]; do
     --lang)
       [ "$kind" = help-mode ] && [ $# -ge 2 ] || { usage; exit 2; }
       lang=$2
-      shift 2
-      ;;
-    --mode|--operation|--discovery|--revision|--handle|--identifier|--password|--submit)
-      [ "$kind" = website ] && [ $# -ge 2 ] && [ -n "$2" ] || { usage; exit 2; }
-      case "$1" in
-        --mode) mode=$2 ;;
-        --operation) operation=$2 ;;
-        --discovery) discovery=$2 ;;
-        --revision) revision=$2 ;;
-        --handle) handle=$2 ;;
-        --identifier) identifier=$2 ;;
-        --password) password_field=$2 ;;
-        --submit) submit=$2 ;;
-      esac
-      shift 2 ;;
-    --path)
-      [ "$kind" = website ] && [ $# -ge 2 ] && [ -n "$2" ] || { usage; exit 2; }
-      login_path=$2
-      shift 2
-      ;;
-    --origin)
-      [ $# -ge 2 ] || need "$1"
-      origin=$2
-      extra=1
       shift 2
       ;;
     --session)
@@ -225,34 +184,10 @@ if [ "$kind" = help-mode ]; then
   esac
   body=$(jq -cn --arg session "$session" --arg title "$title" --arg lang "$lang" \
     '{kind:"help-mode",session:$session,title:$title,lang:$lang}')
-elif [ "$kind" = website ]; then
-  [ -n "$session" ] || { usage; exit 2; }
-  case "$mode" in
-    auto|discover) [ -n "$origin" ] || exit 2 ;;
-    select) [ -n "$discovery" ] && [ -n "$revision" ] && [ -n "$handle" ] || exit 2 ;;
-    request) [ -n "$discovery" ] && [ -n "$revision" ] && [ -n "$identifier" ] && [ -n "$submit" ] || exit 2 ;;
-    status) [ -n "$operation" ] || exit 2 ;;
-    *) exit 2 ;;
-  esac
-  [ -n "$operation" ] || operation=$(cat /proc/sys/kernel/random/uuid)
-  for opaque in "$operation" "$discovery" "$revision" "$handle" "$identifier" "$password_field" "$submit"; do
-    [ -z "$opaque" ] && continue
-    [ "${#opaque}" = 36 ] && printf '%s' "$opaque" | grep -Eq '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' || exit 2
-  done
-  body=$(jq -cn --arg session "$session" --arg origin "$origin" --arg path "$login_path" \
-    --arg mode "$mode" --arg operation "$operation" --arg discovery "$discovery" --arg revision "$revision" \
-    --arg handle "$handle" --arg identifier "$identifier" --arg password "$password_field" --arg submit "$submit" '
-    {kind:"website",version:2,$session,$mode,$operation} +
-    (if $mode=="status" then {} elif $mode=="select" then {$discovery,$revision,$handle}
-     elif $mode=="request" then {$discovery,$revision,mapping:({$identifier,$submit} + (if $password=="" then {} else {$password} end))}
-     else {$origin,$path} end)')
-elif [ "$kind" = sign-in ]; then
-  [ -n "$session" ] && [ -n "$origin" ] || { usage; exit 2; }
-  body=$(jq -cn --arg session "$session" --arg origin "$origin" --arg kind "$kind" '{$kind,$session,$origin}')
 else
 if [ "$kind" = ui ]; then
   [ -n "$session" ] && [ -f "$file" ] && [ -r "$file" ] && [ "$(wc -c < "$file")" -le 96000 ] &&
-    [ -z "$context$options$recommended$origin" ] || { usage; exit 2; }
+    [ -z "$context$options$recommended" ] || { usage; exit 2; }
 elif [ -z "$session" ] || [ -z "$title" ] || [ -z "$message" ]; then
   echo "ob-ask: --session, --title and --message are required" >&2
   usage
@@ -322,10 +257,6 @@ out=$(printf '%s' "$body" | curl -sS --connect-timeout 5 --max-time 35 -X POST \
   -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
   "$@" --write-out '\n%{http_code}' "$BASE/api/ask") || rc=$?
 transport() {
-  if [ "$kind" = website ]; then
-    jq -cn --arg operation "$operation" '{state:"unknown",$operation,next:"Use login status with this operation ID. Never repeat the action."}'
-    exit 3
-  fi
   retryable=false
   case "$1" in 6|7|18|28|52|55|56) retryable=true ;; esac
   printf '{"code":"transport_unavailable","retryable":%s,"error":"request to the control plane failed or timed out (curl %s) — the request may or may not have been filed; do NOT repeat it: end the turn and wait for the answer in the conversation"}\n' \
@@ -341,19 +272,9 @@ case "$http" in
   [1-5][0-9][0-9]) out=${out%"$newline"*} ;;
   *) transport 0 ;;
 esac
-if [ "$kind" = website ]; then
-  case "$http" in
-    2*) printf '%s' "$out" | jq -e 'type == "object" and (.waiting | type == "boolean")' >/dev/null 2>&1 || transport 0 ;;
-    5*) transport 0 ;;
-  esac
-fi
 case "$http" in
   2*)
-    if [ "$kind" = website ]; then
-      printf '%s' "$out" | jq -c --arg operation "$operation" '. + {$operation}'
-    else
-      printf '%s' "$out" | jq '{waiting, question, thread, next}'
-    fi
+    printf '%s' "$out" | jq '{waiting, question, thread, next}'
     ;;
   *)
     reason=$(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null) || reason=""

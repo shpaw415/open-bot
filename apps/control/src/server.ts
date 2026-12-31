@@ -332,15 +332,12 @@ import {
   resolveRootSession,
   screenHeld,
   screenHeldBounded,
+  screenReservedOnUpgrade,
   setScreenHold,
 } from "./screens"
 import { chatModelRequests } from "./chat-model-request"
 import { providerSecretsFor } from "./provider-secret-store"
 import { secretRequests } from "./secret-requests"
-import { websiteViewerSocket } from "./website-viewer"
-import { websiteOwner } from "./website-login"
-import { desktopEditorPending, desktopLoginHeld, desktopViewerAllowed } from "./desktop-login"
-import { closeBrowserSignIns, handleSignIn } from "./secure-sign-in"
 import { handleSetup, initializeSetup, isSetupPath, setupMe } from "./setup"
 import { sh } from "./shell"
 import {
@@ -654,7 +651,6 @@ type LoginSocket = {
 type EventsSocket = Required<EventsSocketData>
 
 type SocketData =
-  | ReturnType<typeof websiteViewerSocket>
   | import("./nodes/screen-socket").ScreenSocket
   | RoomSocket
   | ProxySocket
@@ -2312,27 +2308,6 @@ export function createServer(
           const subpath = url.pathname.slice("/viking".length) || "/"
           return await handleVikingRestGateway(req, url, subpath, db)
         }
-        if (url.pathname === "/api/questions/website-viewer") {
-          const user = userFrom(rawReq, db)
-          const origin = rpInfoFor(rawReq, url, db).origin
-          if (
-            !user ||
-            (process.env.OPEN_BOT_PRIVATE_LOGIN === "0" && !desktopEditorPending(db, user.id, sha256(readCookie(rawReq)))) ||
-            user.disabled ||
-            user.mustChangePassword ||
-            rawReq.method !== "GET" ||
-            url.search ||
-            rawReq.headers.has("authorization") ||
-            rawReq.headers.get("origin") !== origin ||
-            !/^https:\/\/|^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin) ||
-            rawReq.headers.get("upgrade")?.toLowerCase() !== "websocket"
-          )
-            return json({ error: "forbidden" }, 403)
-          const data = websiteViewerSocket(db, user.id, sha256(readCookie(rawReq)))
-          return server.upgrade(rawReq, { data })
-            ? undefined
-            : json({ error: "upgrade" }, 400)
-        }
         if (
           rawReq.headers.get("upgrade")?.toLowerCase() === "websocket" &&
           url.pathname === "/api/events"
@@ -2492,7 +2467,6 @@ export function createServer(
     },
     websocket: {
       open(ws) {
-        if (ws.data.kind === "website-viewer") return ws.data.open(ws)
         if (ws.data.kind === "assigned-screen") return ws.data.open(ws)
         if (ws.data.kind === "worker-room") return ws.data.open(ws)
         if (ws.data.kind === "dictation") {
@@ -2638,7 +2612,6 @@ export function createServer(
         })
       },
       message(ws, message) {
-        if (ws.data.kind === "website-viewer") return ws.data.message(message)
         if (ws.data.kind === "assigned-screen") return ws.data.message(message)
         if (ws.data.kind === "worker-room") return ws.data.message(message)
         if (ws.data.kind === "dictation") {
@@ -2722,7 +2695,6 @@ export function createServer(
         }
       },
       close(ws) {
-        if (ws.data.kind === "website-viewer") return ws.data.close()
         if (ws.data.kind === "assigned-screen") return ws.data.close()
         if (ws.data.kind === "worker-room") return ws.data.close()
         if (ws.data.kind === "dictation") return ws.data.stream?.close()
@@ -3341,7 +3313,7 @@ async function api(
       if (!desktop) return false
       const base = await opencodeBase(agent.id)
       const root = await resolveRootSession(base, basic(desktop.opencodePassword), sid)
-      if (root !== sid || desktopLoginHeld(agent.id, root) ||
+      if (root !== sid ||
           db.placement.active().some(p => p.owner === agent.id && p.kind === "desktop") ||
           await screenHeldBounded(agent.id, root) !== "free") return false
       const latest = userFromLlmToken(req, db)
@@ -3932,38 +3904,6 @@ async function api(
       req.headers.get("sec-fetch-site") === "cross-site"
     )
       return json({ error: "forbidden" }, 403)
-    const website =
-      /^\/api\/questions\/(?:([a-f0-9-]+)\/website|websites)$/.exec(
-        url.pathname,
-      )
-    if (website) {
-      holdOpen?.()
-      return websiteOwner(
-        req,
-        db,
-        hub,
-        website[1] ?? "",
-        user.id,
-        sha256(readCookie(req)),
-        rpInfoFor(req, url, db).origin,
-        (q) => void resumeThread(db, hub, q).catch(() => {}),
-      )
-    }
-    const signIn = /^\/api\/questions\/([a-f0-9-]+)\/sign-in$/.exec(
-      url.pathname,
-    )
-    if (signIn?.[1]) {
-      holdOpen?.()
-      return handleSignIn(
-        req,
-        db,
-        hub,
-        signIn[1],
-        user.id,
-        sha256(readCookie(req)),
-        (q) => void resumeThread(db, hub, q).catch(() => {}),
-      )
-    }
     const body = await readJson(req)
     if (url.pathname === "/api/questions/history") {
       if (body?.action !== "clear")
@@ -4297,7 +4237,6 @@ async function api(
     if (session) {
       db.deleteSession(session.id)
       const tokenHash = sha256(token)
-      closeBrowserSignIns(tokenHash)
       revokeUiControlSession(tokenHash)
       revokeUserPluginPageAccess(session.userId)
       if (session.expiresAt > Date.now())
@@ -4688,11 +4627,7 @@ async function api(
       isolated: minted.isolated,
     })
   }
-  if (
-    /^\/api\/desktop\/chrome-profiles(?:\/[0-9a-f-]{36}\/website)?$/.test(
-      url.pathname,
-    )
-  ) {
+  if (url.pathname === "/api/desktop/chrome-profiles") {
     return chromeProfileRequest(
       req,
       url,
@@ -4742,7 +4677,7 @@ async function api(
       const listing = await opencodeExec(user.id, ["/opt/open-bot/screen-list.sh"], 3000)
       const rows = listing.code === 0 ? parseScreenList(listing.stdout) : []
       const live = rows.find(row => row.sessionId === root)
-      if (!live || !chromeViewerAllowed(db, user.id, root, epoch, null) || rows.some(row => row !== live && row.display === live.display))
+      if (!live || !chromeViewerAllowed(db, user.id, root, epoch) || rows.some(row => row !== live && row.display === live.display))
         return json({ sessionId: "", path: "", held: false })
       return json({ sessionId: root, path: vncViewPath(root) + (epoch ? "&epoch=" + epoch : ""), held: !!live.held })
     }
@@ -4791,9 +4726,8 @@ async function api(
         "openai_key_required",
       )
     }
-    if (desktopLoginHeld(user.id, sessionId))
-      throw new HttpError(409, "Finish sign-in first", "login_in_progress")
-    if ((await screenHeldBounded(user.id, sessionId)) !== "held")
+    if (await screenReservedOnUpgrade(db, user.id, sessionId) ||
+        (await screenHeldBounded(user.id, sessionId)) !== "held")
       throw new HttpError(409, "Take control first", "screen_not_held")
     const form = new FormData()
     form.set("sdp", sdp)
@@ -4846,9 +4780,7 @@ async function api(
       String(body.sessionId ?? ""),
     )
     const screen = await ensureThreadScreen(db, user.id, root, undefined, hub)
-    if (desktopLoginHeld(user.id, root))
-      throw new HttpError(409, "Finish sign-in first", "login_in_progress")
-    await setScreenHold(user.id, root, true)
+    await setScreenHold(user.id, root, screen, db)
     return json({
       sessionId: screen.sessionId,
       path: screen.path,
@@ -4864,9 +4796,7 @@ async function api(
       basic(desktop.opencodePassword),
       String(body.sessionId ?? ""),
     )
-    if (desktopLoginHeld(user.id, root))
-      throw new HttpError(409, "Finish sign-in first", "login_in_progress")
-    await setScreenHold(user.id, root, false, db, hub)
+    await setScreenHold(user.id, root, null, db, hub)
     return json({ sessionId: root, held: false })
   }
   if (url.pathname === "/api/desktop/screen/outcome" && req.method === "GET") {
@@ -8779,10 +8709,7 @@ async function desktopProxy(
     let onActivity: (() => boolean) | undefined
     if (view) {
       const thread = url.searchParams.get("token") ?? ""
-      const login = url.searchParams.get("login")
       const browser = sha256(readCookie(req))
-      if (login !== null && (req.headers.has("authorization") || req.headers.get("origin") !== rpInfoFor(req, url, db).origin))
-        return json({ error: "forbidden" }, 403)
       if (targetPath !== "/websockify" || !/^[\w-]{1,128}$/.test(thread) ||
           url.searchParams.getAll("token").length !== 1)
         return json({ error: "invalid_screen" }, 400)
@@ -8792,7 +8719,7 @@ async function desktopProxy(
       const epoch = url.searchParams.get("epoch")
       if (
         url.searchParams.getAll("epoch").length > 1 ||
-        url.searchParams.getAll("login").length > 1 ||
+        url.searchParams.has("login") ||
         (epoch !== null &&
           (req.headers.has("authorization") ||
             req.headers.get("origin") !== rpInfoFor(req, url, db).origin))
@@ -8801,9 +8728,9 @@ async function desktopProxy(
       onActivity = () =>
         (epoch === null ||
           db.dashboardSessionActive(user.id, browser, Date.now())) &&
-        chromeViewerAllowed(db, user.id, thread, epoch, login) &&
-        desktopViewerAllowed(user.id, thread, login, browser)
-      if (!onActivity()) return json({ error: "login_in_progress" }, 403)
+        chromeViewerAllowed(db, user.id, thread, epoch)
+      if (await screenReservedOnUpgrade(db, user.id, thread) || !onActivity())
+        return json({ error: "invalid_screen" }, 403)
     }
     const wsBase = (await resolve()).replace(/^http/, "ws")
     const ok = server.upgrade(req, {

@@ -5168,6 +5168,15 @@ function databaseClient(
           .get()
       })
     },
+    retireWebsiteQuestions() {
+      orm.update(agentQuestions)
+        .set({ state: "failed" })
+        .where(and(
+          inArray(agentQuestions.state, ["pending", "answered", "sending"]),
+          sql`json_type(${agentQuestions.spec}, '$.signIn') IS NOT NULL`,
+        ))
+        .run()
+    },
     createAgentQuestion(question: typeof agentQuestions.$inferInsert) {
       return orm
         .insert(agentQuestions)
@@ -5194,6 +5203,7 @@ function databaseClient(
       const pending = and(
         eq(agentQuestions.userId, userId),
         eq(agentQuestions.state, "pending"),
+        sql`json_type(${agentQuestions.spec}, '$.signIn') IS NULL`,
         sql`${agentQuestions.expiresAt} > ${now}`,
       )
       const claimed = claim
@@ -5316,6 +5326,7 @@ function databaseClient(
         .where(
           and(
             eq(agentQuestions.userId, userId),
+            sql`json_type(${spec}, '$.signIn') IS NULL`,
             sql`${agentQuestions.state} <> 'pending'`,
             // Expired requests have no answer timestamp.
             sql`coalesce(${answeredAt}, ${agentQuestions.expiresAt}) > ${clearedAt}`,

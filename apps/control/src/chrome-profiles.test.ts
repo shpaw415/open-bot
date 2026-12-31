@@ -7,7 +7,6 @@ import {
   profileList,
   profileLabel,
   recoverChromeProfiles,
-  settleGoogleProfile,
 } from "./chrome-profiles"
 import { ensureThreadScreen, type ScreenRuntime } from "./screens"
 import type { EventHub } from "./events"
@@ -57,7 +56,7 @@ function fixture() {
   }
   const work = add("Work"),
     personal = add("Personal")
-  const live = new Map<string, { display: string; epoch: string }>()
+  const live = new Map<string, { display: string; epoch: string; pending?: boolean }>()
   const calls: string[][] = []
   const runtime: ScreenRuntime = {
     busy: async () => [],
@@ -74,10 +73,23 @@ function fixture() {
         )
       if (script.endsWith("screen-down.sh")) live.delete(args[0])
       if (script.endsWith("screen-up.sh"))
-        live.set(args[0], { display: args[1], epoch: args[4] ?? "legacy" })
+        live.set(args[0], {
+          display: args[1],
+          epoch: args[4] ?? "legacy",
+          pending: !!args[5],
+        })
       if (args[0] === "switch")
-        live.set(args[1], { display: args[2], epoch: args[5] })
-      if (args[0] === "status") return live.get(args[1])?.epoch ?? "absent"
+        live.set(args[1], { display: args[2], epoch: args[5], pending: true })
+      const ticket = live.get(args[1])
+      if (args[0] === "status") {
+        if (!ticket) return "absent"
+        if (args[2] === "--phase" && ticket.pending) return "pending:" + ticket.epoch
+        return ticket.epoch
+      }
+      if (args[0] === "publish") {
+        if (!ticket || ticket.epoch !== args[2]) throw new Error("stale_binding")
+        ticket.pending = false
+      }
       if (args[0] === "empty") return "empty"
       return "ok"
     },
@@ -107,8 +119,8 @@ test("cold, hot and simultaneous selections, generation checks, writer release a
   await use("a", work)
   const b = db.chrome.binding(owner, "a")!
   expect(b.phase).toBe("live")
-  expect(viewerAllowed(db, owner, "a", null, null)).toBe(false)
-  expect(viewerAllowed(db, owner, "a", b.epoch, null)).toBe(true)
+  expect(viewerAllowed(db, owner, "a", null)).toBe(false)
+  expect(viewerAllowed(db, owner, "a", b.epoch)).toBe(true)
   await expect(use("b", work)).rejects.toMatchObject({ code: "profile_busy" })
   await use("b", personal)
   await change("a", { action: "release" })
@@ -118,7 +130,7 @@ test("cold, hot and simultaneous selections, generation checks, writer release a
   ).rejects.toMatchObject({ code: "needs_review" })
   await use("b", work)
   expect(calls.some((a) => a[1] === "switch" && a[4] === work.id)).toBe(true)
-  expect(viewerAllowed(db, owner, "a", b.epoch, null)).toBe(false)
+  expect(viewerAllowed(db, owner, "a", b.epoch)).toBe(false)
   await expect(
     change("b", { action: "switch", id: "default", generation: 0 }),
   ).rejects.toMatchObject({ code: "stale_binding" })
@@ -170,8 +182,102 @@ test("two contenders, operation replay, deletion and stale revisions", async () 
   expect(db.chrome.profile(owner, work.id)).toBeUndefined()
 })
 
-test("interrupted sign-in, restart and restore never grant a pending profile", async () => {
-  const { db, owner, work, personal, runtime, use } = fixture()
+test("cold creation publishes a regular VNC profile after authorization and epoch verification", async () => {
+  const { db, owner, change, calls, runtime } = fixture()
+  const execute = runtime.run
+  runtime.run = async (...args) => {
+    const b = db.chrome.binding(owner, "a")
+    if (args[2].endsWith("screen-up.sh")) {
+      expect(b?.phase).toBe("switching")
+      expect(viewerAllowed(db, owner, "a", b!.epoch)).toBe(false)
+    }
+    if (args[3][0] === "publish") {
+      expect(b).toMatchObject({ phase: "live", operationId: null })
+      expect(db.chrome.unfinished()).toHaveLength(0)
+      expect(db.chrome.profile(owner, b!.selected)?.state).toBe("ready")
+    }
+    return execute(...args)
+  }
+  const result = await change("a", { action: "create", label: "Travel" })
+  const binding = db.chrome.binding(owner, "a")!
+  expect(binding.phase).toBe("live")
+  expect(binding.operationId).toBeNull()
+  expect(db.chrome.profile(owner, binding.selected)).toMatchObject({ state: "ready", checkedAt: null })
+  expect(calls.some(c => c[1] === "publish" && c[3] === binding.epoch)).toBe(true)
+  expect(result).not.toHaveProperty("login")
+  expect(result.path).toBe(`desktop/view/websockify?token=a&epoch=${binding.epoch}`)
+  expect(db.questionInbox(owner, false).questions).toHaveLength(0)
+  await expect(change("a", { action: "question", id: "default" })).rejects.toThrow()
+})
+
+test("owner review reopens a local profile on VNC without asserting a verified identity", async () => {
+  const { db, owner, change, work } = fixture()
+  db.chrome.update({ ...work, state: "review" })
+  const candidate = db.chrome.profile(owner, work.id)!
+  const input = { id: candidate.id, revision: candidate.revision }
+  await expect(change("a", { ...input, action: "switch" })).rejects.toMatchObject({
+    code: "needs_review",
+  })
+  await expect(change("a", { ...input, action: "check", revision: work.revision })).rejects.toThrow()
+  const opened = await change("a", { ...input, action: "check" })
+  expect(opened.selected).toBe(work.id)
+  expect(opened.path).toContain("desktop/view/websockify?token=a&epoch=")
+  expect(db.chrome.profile(owner, work.id)).toMatchObject({ state: "ready", checkedAt: null })
+  expect(db.questionInbox(owner, false).questions).toHaveLength(0)
+})
+
+for (const applied of [false, true]) {
+  test(`profile publication interrupted ${applied ? "after" : "before"} enabling commands`, async () => {
+    const { db, owner, work, change, live, runtime, calls } = fixture()
+    db.chrome.update({ ...work, state: "review" })
+    const execute = runtime.run
+    runtime.run = async (...args) => {
+      if (args[3][0] !== "publish") return execute(...args)
+      if (applied) await execute(...args)
+      throw new Error("connection lost")
+    }
+    const request = change("a", {
+      action: "check",
+      id: work.id,
+      revision: db.chrome.profile(owner, work.id)!.revision,
+    })
+    if (applied) expect((await request).selected).toBe(work.id)
+    else await expect(request).rejects.toMatchObject({ code: "browser_unverified" })
+    runtime.run = execute
+    recoverChromeProfiles(db)
+    const binding = db.chrome.binding(owner, "a")!
+    expect(binding).toMatchObject({ phase: "live", selected: work.id, operationId: null })
+    expect(db.chrome.profile(owner, work.id)?.state).toBe("ready")
+    expect(live.get("a")).toMatchObject({ epoch: binding.epoch, pending: !applied })
+    if (!applied) {
+      live.get("a")!.epoch = crypto.randomUUID()
+      await expect(ensureThreadScreen(db, owner, "a", runtime)).rejects.toThrow()
+      expect(calls.some(c => c[1] === "publish")).toBe(false)
+      live.get("a")!.epoch = binding.epoch
+    }
+    const screen = await ensureThreadScreen(db, owner, "a", runtime)
+    expect(screen.path).toContain(binding.epoch)
+    expect(live.get("a")?.pending).toBe(false)
+    expect(calls.filter(c => c[1] === "publish").map(c => c[3])).toEqual([binding.epoch])
+  })
+}
+
+test("revocation during a cold profile launch cannot publish the command ticket", async () => {
+  const { db, owner, change, calls, runtime } = fixture()
+  const execute = runtime.run
+  runtime.run = async (...args) => {
+    const result = await execute(...args)
+    if (args[2].endsWith("screen-up.sh")) db.deleteSession("s")
+    return result
+  }
+  await expect(change("a", { action: "create", label: "Travel" })).rejects.toThrow()
+  expect(calls.some(c => c[1] === "publish")).toBe(false)
+  expect(db.chrome.binding(owner, "a")?.phase).toBe("blocked")
+  expect(db.chrome.list(owner).find(p => p.label === "Travel")?.state).toBe("review")
+})
+
+test("interrupted legacy connections, restart and restore never grant a pending profile", async () => {
+  const { db, owner, work, personal, runtime, use, change } = fixture()
   await use("a", work)
   const b = db.chrome.binding(owner, "a")!
   const id = crypto.randomUUID()
@@ -189,23 +295,13 @@ test("interrupted sign-in, restart and restore never grant a pending profile", a
     generation: 1,
     expiresAt: Date.now() + 5000,
   })
-  expect(viewerAllowed(db, owner, "a", b.epoch, null)).toBe(false)
-  expect(viewerAllowed(db, owner, "a", b.epoch, id)).toBe(true)
+  expect(viewerAllowed(db, owner, "a", b.epoch)).toBe(false)
   await expect(
     ensureThreadScreen(db, owner, "a", runtime),
-  ).rejects.toMatchObject({ code: "login_in_progress" })
-  expect(
-    await settleGoogleProfile(
-      db,
-      owner,
-      "a",
-      id,
-      b.epoch,
-      false,
-      undefined,
-      runtime,
-    ),
-  ).toBe(true)
+  ).rejects.toMatchObject({ code: "needs_review" })
+  recoverChromeProfiles(db)
+  expect(db.chrome.binding(owner, "a")?.phase).toBe("blocked")
+  await change("a", { action: "release" })
   expect(db.chrome.profile(owner, work.id)?.state).toBe("review")
   await expect(
     ensureThreadScreen(db, owner, "other", runtime),
@@ -322,12 +418,12 @@ test.skipIf(
   !process.env.TEST_CHROME_PROFILE_IMAGE ||
     !process.env.TEST_CHROME_COMPUTER_IMAGE,
 )(
-  "Docker control + Xvfb + x11vnc release, switch, management cancellation and quarantine",
+  "Docker control + Xvfb + x11vnc create, switch, release and delete",
   async () => {
     const { db, owner, hub } = fixture()
     const { names, root } = await import("./env")
-    const { profileLoginOwner } = await import("./desktop-login")
-    const { screenRuntime } = await import("./screens")
+    const { screenRuntime, setScreenHold, screenReservedOnUpgrade } = await import("./screens")
+    const { opencodeExec } = await import("./docker")
     const { opencode, computer, x11 } = names(owner)
     const docker = async (...args: string[]) => {
       const p = Bun.spawn(["docker", ...args], {
@@ -397,43 +493,47 @@ test.skipIf(
         })
       await ensureThreadScreen(db, owner, id, screenRuntime)
       const setup = await action({ action: "create", label: "Temporary" })
-      const login = db.chrome.binding(owner, id)!
-      expect(setup).toMatchObject({
-        selected: login.selected,
-        login: { id: login.operationId },
-      })
-      expect(
-        (
-          await ensureThreadScreen(
-            db,
-            owner,
-            id,
-            screenRuntime,
-            hub,
-            login.operationId!,
-          )
-        ).path,
-      ).toContain(login.epoch)
-      const cancel = await profileLoginOwner(
-        db,
-        login.operationId!,
-        owner,
-        "cookie",
-        { action: "cancel" },
-      )
-      expect(await cancel.json()).toMatchObject({ state: "cancelled" })
-      expect(db.chrome.profile(owner, login.selected)?.state).toBe("review")
-      await expect(
-        ensureThreadScreen(db, owner, id, screenRuntime),
-      ).rejects.toMatchObject({ code: "needs_review" })
-      const candidate = db.chrome.profile(owner, login.selected)!
-      // Simulate an earlier human review. Network access is disabled throughout.
-      db.chrome.update({ ...candidate, state: "ready" })
-      await action({
-        action: "switch",
-        id: candidate.id,
-        revision: candidate.revision + 1,
-      })
+      const current = db.chrome.binding(owner, id)!
+      expect(setup).toMatchObject({ selected: current.selected })
+      expect(setup).not.toHaveProperty("login")
+      const screen = await ensureThreadScreen(db, owner, id, screenRuntime)
+      expect(screen.path).toContain(current.epoch)
+      const candidate = db.chrome.profile(owner, current.selected)!
+      expect(candidate.state).toBe("ready")
+      // The long-lived app must let the owner take and return control
+      // without closing the window or keeping the command lock alive.
+      const app = (...args: string[]) =>
+        opencodeExec(owner, ["ob-app", "--session", id, ...args])
+      const launched = await app("launch", "xmessage", "VNC fixture")
+      expect(launched.code).toBe(0)
+      const pid = String(JSON.parse(launched.stdout).pid)
+      expect(pid).toMatch(/^[1-9][0-9]*$/)
+      const record = (verb: string, ...args: string[]) =>
+        opencodeExec(owner, ["ob-record", "--session", id, verb, ...args])
+      const starts = await Promise.all(["first.mp4", "second.mp4"].map(file =>
+        record("start", "--fps", "2", "--duration", "45", "--output", file),
+      ))
+      expect(starts.filter(r => r.code === 0)).toHaveLength(1)
+      expect(starts.find(r => r.code !== 0)?.stderr).toContain("already recording")
+      const feeders = async () => (await opencodeExec(owner, [
+        "pgrep", "-fc", "^python3 /opt/open-bot/xrecord[.]py ",
+      ])).stdout.trim()
+      expect(await feeders()).toBe("1")
+      await setScreenHold(owner, id, screen, db)
+      expect(await feeders()).toBe("0")
+      expect(JSON.parse((await record("status")).stdout).recording).toBe(false)
+      expect((await record("start")).code).not.toBe(0)
+      expect((await opencodeExec(owner, ["ob-chrome", "--session", id, "url"])).code).not.toBe(0)
+      await setScreenHold(owner, id, null, db)
+      expect((await opencodeExec(owner, ["kill", "-0", pid])).code).toBe(0)
+      expect((await app("close", pid)).code).toBe(0)
+      const marker = "/home/agent/.open-bot/vnc/" + id + ".login"
+      db.setSetting("desktop-login-holds-v1", JSON.stringify([[crypto.randomUUID(), owner, id]]))
+      await opencodeExec(owner, ["touch", marker])
+      expect(await screenReservedOnUpgrade(db, owner, id)).toBe(true)
+      await expect(setScreenHold(owner, id, null, db)).rejects.toThrow()
+      await opencodeExec(owner, ["rm", marker])
+      expect(await screenReservedOnUpgrade(db, owner, id)).toBe(false)
       await action({ action: "switch", id: "default" })
       await action({ action: "release" })
       expect(db.threadScreen(owner, id)).toBeNull()
@@ -441,7 +541,7 @@ test.skipIf(
         action: "delete",
         id: candidate.id,
         label: candidate.label,
-        revision: candidate.revision + 1,
+        revision: candidate.revision,
       })
       expect(db.chrome.profile(owner, candidate.id)).toBeUndefined()
     } finally {
@@ -468,44 +568,4 @@ test("the empty-tab shortcut checks again under the screen lock", async () => {
     }),
   ).rejects.toMatchObject({ code: "stale_binding" })
   expect(db.chrome.binding(owner, "a")?.selected).toBe(work.id)
-})
-
-test("cancelling a crashed Default login releases the matching epoch without quarantining Default", async () => {
-  const { db, owner, live, runtime, change, calls } = fixture()
-  await change("a", { action: "switch", id: "default" })
-  const b = db.chrome.binding(owner, "a")!
-  const id = crypto.randomUUID()
-  db.chrome.bind({ ...b, phase: "login", operationId: id })
-  db.chrome.begin({
-    id,
-    userId: owner,
-    sessionId: "a",
-    source: "default",
-    target: "default",
-    purpose: "question",
-    fingerprint: "x",
-    state: "login",
-    generation: 1,
-    expiresAt: Date.now() + 5000,
-  })
-  live.set("a", { display: "2", epoch: "crashed" })
-  expect(
-    await settleGoogleProfile(
-      db,
-      owner,
-      "a",
-      id,
-      b.epoch,
-      false,
-      undefined,
-      runtime,
-    ),
-  ).toBe(true)
-  expect(calls.some((row) => row[2] === "--expect" && row[3] === b.epoch)).toBe(
-    true,
-  )
-  expect(db.chrome.binding(owner, "a")).toMatchObject({
-    phase: "idle",
-    selected: "default",
-  })
 })

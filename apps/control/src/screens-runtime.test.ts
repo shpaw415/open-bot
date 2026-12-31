@@ -7,6 +7,7 @@ import {
   ensureThreadScreen,
   reconcileLostScreens,
   releaseThreadScreen,
+  setScreenHold,
   SCREEN_LOST_GRACE_MS,
   type ScreenProvisionState,
   type ScreenRuntime,
@@ -121,6 +122,54 @@ test("concurrent screen ensures share one verified allocation and report progres
   )
   expect(f.receipts.map((row) => row.state)).toEqual(["allocating", "ready"])
   expect(screenProvisionState(f.user, "ses_test").state).toBe("ready")
+})
+
+test("a release already in progress invalidates a queued VNC takeover", async () => {
+  const f = fixture()
+  const id = "ses_release_first"
+  const screen = await ensureThreadScreen(f.db, f.user, id, f.runtime)
+  const stopping = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  f.runtime.stop = async () => {
+    stopping.resolve()
+    await resume.promise
+  }
+  const release = releaseThreadScreen(f.db, f.user, id, f.runtime)
+  await stopping.promise
+  let wrote = false
+  const take = setScreenHold(f.user, id, screen, f.db, undefined, async () => {
+    wrote = true
+    return { code: 0, stderr: "", stdout: "" }
+  })
+  resume.resolve()
+  await release
+  await expect(take).rejects.toMatchObject({ code: "screen_changed" })
+  expect(wrote).toBe(false)
+})
+
+test("a release admitted during takeover rechecks the hold before teardown", async () => {
+  const f = fixture()
+  const id = "ses_take_first"
+  const screen = await ensureThreadScreen(f.db, f.user, id, f.runtime)
+  const starting = Promise.withResolvers<void>()
+  const probed = Promise.withResolvers<void>()
+  let held = false
+  f.runtime.held = async () => {
+    probed.resolve()
+    return held
+  }
+  const take = setScreenHold(f.user, id, screen, f.db, undefined, async () => {
+    starting.resolve()
+    await probed.promise
+    held = true
+    return { code: 0, stderr: "", stdout: "" }
+  })
+  await starting.promise
+  const release = releaseThreadScreen(f.db, f.user, id, f.runtime)
+  await take
+  await expect(release).rejects.toMatchObject({ code: "screen_held" })
+  expect(f.calls).not.toContain("stop (fake)")
+  expect(f.rows.get(id)?.display).toBe(screen.display)
 })
 
 test("capacity fails without evicting protected screens even when physical displays remain", async () => {

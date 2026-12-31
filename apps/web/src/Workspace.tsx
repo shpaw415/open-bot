@@ -38,7 +38,6 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { WebsiteAccess } from "./WebsiteLogin"
 import { DashboardButtons, useDashboardChat } from "./dashboard-host"
 import { ChatSpeech, cancellable, eligibleReply, type DashboardChat, type DashboardComposer } from "./dashboard-chat"
 import { coordinatedCapture, microphoneAvailable } from "./dashboard-microphone"
@@ -5570,18 +5569,13 @@ export function Workspace({
             return
           const paused =
             data.selected === "paused" ||
-            !!data.login ||
             data.profiles.some(
               (p) => p.id === data.selected && p.state !== "ready",
             )
           if (!data.path && !paused) return
-          const message = data.login
-            ? fr
-              ? "Reprenez la connexion dans Chrome."
-              : "Resume sign-in in Chrome."
-            : fr
-              ? "Choisissez un profil Chrome."
-              : "Choose a Chrome profile."
+          const message = fr
+            ? "Choisissez un profil Chrome."
+            : "Choose a Chrome profile."
           if (touch && !held)
             control.profileChanged(screenRoot, data.path ?? "", message)
           setScreen({
@@ -9163,10 +9157,7 @@ export function Workspace({
             </span>
           </Stack>
           {tab === "chat" && sessionId ? (
-            <>
-              <ThreadQuestions threadId={sessionId} />
-              <WebsiteAccess key={sessionId} thread={sessionId} en={!fr} />
-            </>
+            <ThreadQuestions threadId={sessionId} />
           ) : null}
 
           {/* Chat */}

@@ -166,11 +166,9 @@ coordinating thread recorded for yours, and `notify-parent` sends it one
 interim `[teammate update]` message without ending your turn. Pass your
 own session id — the screen id in your system line.
 
-When a worker needs website sign-in, report the site and blocker to the
-coordinator. Only the original foreground conversation may request the
-connection through `desktop`. Never switch threads, provision another screen
-or repeat a login request after a lost reply. The original requester can check
-the operation with `ob-chrome --session SESSION login status OPERATION_ID`.
+When a worker needs website access it lacks, report the site and blocker to
+the coordinator. The original foreground conversation can hand over VNC.
+Never borrow another thread’s session or forward credentials.
 
 `ob-thread screen ID` shows the provisioning receipt; `--ensure` allocates or
 recovers it, `--ensure --wait SEC` blocks for capacity, and `--release` yields

@@ -265,23 +265,10 @@ async function run(mode: "eager" | "lazy" | "draft") {
       agent("ob-chrome", "--session", session, "url"),
       /The user has this screen/,
     )
-    // The owner guide resolves its port again after claiming both markers.
-    // Test the installed resolver, without substituting a test runtime.port.
-    const reservation = crypto.randomUUID()
-    await agent("bun", "-e", `
-      import {writeFileSync} from "node:fs"
-      const f = "/home/agent/.open-bot/vnc/ses_test"
-      writeFileSync(f + ".hold", "${reservation}")
-      writeFileSync(f + ".login", JSON.stringify({id: "${reservation}", port: 9224}))
-    `)
-    const resolveLogin = 'import {loginPort} from "/opt/open-bot/nav/login-epoch.ts"; console.log(loginPort("ses_test"))'
-    assert.equal(await agent("bun", "-e", resolveLogin), "9224")
-    await assert.rejects(agent("env", "OPEN_BOT_LOGIN_EPOCH=" + crypto.randomUUID(),
-      "bun", "-e", resolveLogin), /Login screen changed/)
-    await assert.rejects(agent("ob-chrome", "--session", session, "tabs"), /Sign-in is in progress/)
+    // Direct clients must honor the same manual takeover as the wrapper.
     await assert.rejects(agent("bun", "/opt/open-bot/nav/chrome.ts", "9224", session, "tabs"),
       /The user has this screen/)
-    await agent("rm", "/home/agent/.open-bot/vnc/ses_test.login", "/home/agent/.open-bot/vnc/ses_test.hold")
+    await agent("rm", "/home/agent/.open-bot/vnc/ses_test.hold")
     const warm = Date.now()
     await agent("ob-page", "--session", session, "read")
     const warmMs = Date.now() - warm

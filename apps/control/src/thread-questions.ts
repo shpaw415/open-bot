@@ -1,16 +1,3 @@
-import {
-  discoverWebsite,
-  entryFor,
-  websiteOperation,
-  type Verified,
-} from "./website-discovery"
-import {
-  websiteOccupancy,
-  hasWebsiteBrowser,
-  prepareWebsite,
-  websiteRequest,
-  websiteAction,
-} from "./website-login"
 import type { AgentQuestion, Db, User } from "@open-bot/db"
 import {
   ASK_MARKER,
@@ -32,11 +19,8 @@ import {
 import { wakeDesktop } from "./desktop-wake"
 import type { EventHub } from "./events"
 import { sendDashboardPrompt } from "./prompt-send"
-import { canDeliverReport, registerSignIn } from "./secure-sign-in"
 import { withSessionSendLock } from "./session-send-lock"
 import { fetchSessionStatusMap } from "./session-state"
-import { signInSpec, sites } from "./sign-in-site"
-import { registerDesktopLogin } from "./desktop-login"
 import { TAIL_MESSAGES } from "./stale-wake"
 import { postThreadPrompt } from "./thread-post"
 import { fetchJson, flushThreadQueue, opencodeContext } from "./thread-queue"
@@ -139,68 +123,20 @@ export async function askThread(
   userId: string,
   body: Record<string, unknown>,
 ): Promise<Response> {
-  if (body.kind === "website-action") return websiteAction(db, userId, body)
-  if (body.kind === "website")
-    return websiteOperation(userId, body, () =>
-      fileQuestion(db, hub, userId, body),
-    )
-  return fileQuestion(db, hub, userId, body)
-}
-
-async function fileQuestion(
-  db: Db,
-  hub: EventHub,
-  userId: string,
-  body: Record<string, unknown>,
-): Promise<Response> {
-  const entry =
-    body.kind === "website"
-      ? entryFor(userId, String(body.session), body.discovery)
-      : undefined
-  if (
-    body.kind === "website" &&
-    ["select", "request"].includes(String(body.mode)) &&
-    !entry
-  )
-    return Response.json({ state: "blocked", waiting: false, reason: "stale" })
-  const website =
-    body.kind === "website"
-      ? websiteRequest(entry?.origin ?? body.origin, entry?.path ?? body.path)
-      : null
-  if (body.kind === "website" && !website)
+  // Old clients must stop here, before reading a thread or waking a desktop.
+  if (Object.hasOwn(body, "signIn") ||
+      body.kind === "website" || body.kind === "website-action" || body.kind === "sign-in")
     return Response.json(
-      {
-        error:
-          "Use a public HTTPS site and a plain login path such as /login, without a query or fragment.",
-      },
+      { error: "Use the thread screen for website sign-in. Never send credentials.", code: "invalid_question" },
       { status: 400 },
     )
   const session = body.session
-  // The request body is the cron marker's JSON with the session beside it;
-  // the parser ignores what it does not read and bounds everything it does.
-  const site =
-    body.kind === "sign-in"
-      ? sites().find((s) => s.origin === body.origin)
-      : undefined
-  if (
-    body.kind === "sign-in" &&
-    (!site ||
-      Object.keys(body).some((k) => !["session", "kind", "origin"].includes(k)))
-  )
-    return Response.json(
-      { error: "This private report is unavailable. Stop without asking for credentials." },
-      { status: 400 },
-    )
-  const spec =
-    website?.spec ??
-    (site
-      ? signInSpec(site)
-      : body.kind === "ui"
-        ? uiQuestion(body)
-        : body.kind === "help-mode"
-          ? helpModeQuestion(body)
-          : parseQuestion(`${ASK_MARKER}${JSON.stringify(body)}`))
-  const ttlMs = spec?.signIn ? 15 * 60_000 : questionTtlMs(body.ttl)
+  const spec = body.kind === "ui"
+    ? uiQuestion(body)
+    : body.kind === "help-mode"
+      ? helpModeQuestion(body)
+      : parseQuestion(`${ASK_MARKER}${JSON.stringify(body)}`)
+  const ttlMs = questionTtlMs(body.ttl)
   if (
     typeof session !== "string" ||
     !SESSION_ID.test(session) ||
@@ -221,9 +157,7 @@ async function fileQuestion(
   if (!ctx)
     return Response.json(
       {
-        error: website
-          ? "Desktop unavailable. Stop without asking for credentials."
-          : "Desktop unavailable. Ask in chat and stop.",
+        error: "Desktop unavailable. Ask in chat and stop.",
         code: "desktop_unavailable",
       },
       { status: 503 },
@@ -235,7 +169,7 @@ async function fileQuestion(
   if (
     !info ||
     /^cron-run:/.test(title) ||
-    ((spec.signIn || spec.helpMode) &&
+    (spec.helpMode &&
       (thread !== session ||
         WORKER_TITLE.test(title) ||
         Boolean(db.councilMemberBySession?.(userId, thread))))
@@ -260,7 +194,7 @@ async function fileQuestion(
     fetchJson(
       ctx.base,
       ctx.headers,
-      `${path}/message?limit=${website ? TAIL_MESSAGES : 1}`,
+      `${path}/message?limit=1`,
     ),
     fetchSessionStatusMap(ctx.base, ctx.headers),
   ])
@@ -278,143 +212,70 @@ async function fileQuestion(
   if (!step || !running || running.type === "idle")
     return Response.json(
       {
-        error: website
-          ? "Sign-in requires an active turn. Stop."
-          : "Not a thread running a turn. Ask in chat and stop.",
+        error: "Not a thread running a turn. Ask in chat and stop.",
         code: "thread_not_askable",
       },
       { status: 409 },
     )
-  const publish = (verified?: Verified) => {
-    const createdAt = Date.now()
-    if (waitingForAnswer(db.threadQuestion(userId, thread)?.state))
-      return Response.json({ error: "Already waiting" }, { status: 409 })
-    const display = spec.ui?.displayOnly
-    // Views don't reserve the next prompt. Bound accumulating views per account.
-    if (
-      spec.ui &&
-      db.questionInbox(userId, false).questions.filter((q) => q.spec.ui)
-        .length >= 16
+  const createdAt = Date.now()
+  if (waitingForAnswer(db.threadQuestion(userId, thread)?.state))
+    return Response.json({ error: "Already waiting" }, { status: 409 })
+  const display = spec.ui?.displayOnly
+  // Views don't reserve the next prompt. Bound accumulating views per account.
+  if (
+    spec.ui &&
+    db.questionInbox(userId, false).questions.filter((q) => q.spec.ui)
+      .length >= 16
+  )
+    return Response.json(
+      { error: "Too many pending dialogs" },
+      { status: 429 },
     )
-      return Response.json(
-        { error: "Too many pending dialogs" },
-        { status: 429 },
-      )
-    const register =
-      website && verified
-        ? prepareWebsite(
-            userId,
-            verified.loginPath ?? website.loginPath,
-            verified,
-          )
-        : undefined
-    const row = db.createAgentQuestion({
-      id: crypto.randomUUID(),
-      userId,
-      source: display ? "display" : THREAD_QUESTION,
-      runId: `${userId}:${thread}`,
-      messageId: step,
-      label: askerLabel(db, userId, thread, title),
-      threadId: thread,
-      spec,
-      createdAt,
-      expiresAt: createdAt + ttlMs,
-    })
-    if (!row)
-      return Response.json(
-        {
-          error: "Already requested in this step. End the turn.",
-          code: "already_requested",
-        },
-        { status: 409 },
-      )
-    register?.(row)
-    if (spec.signIn?.desktop)
-      registerDesktopLogin(db, hub, row, () => loginTaskReady(db, row))
-    if (site) registerSignIn(row, site)
-    const coordinator = withCoordinators(db, userId, [row])[0]?.coordinator
-    hub.emit(userId, {
-      type: "questions.changed",
-      // Views update the inbox without sending an answer-required alert.
-      properties: display
-        ? {}
-        : {
-            created: {
-              id: row.id,
-              title: row.spec.title,
-              threadId: row.threadId,
-              ...(coordinator ? { coordinator } : {}),
-            },
-          },
-    })
+  const row = db.createAgentQuestion({
+    id: crypto.randomUUID(),
+    userId,
+    source: display ? "display" : THREAD_QUESTION,
+    runId: `${userId}:${thread}`,
+    messageId: step,
+    label: askerLabel(db, userId, thread, title),
+    threadId: thread,
+    spec,
+    createdAt,
+    expiresAt: createdAt + ttlMs,
+  })
+  if (!row)
     return Response.json(
       {
-        waiting: !display,
-        question: row.id,
-        thread,
-        next: display
-          ? "View posted. Continue without waiting."
-          : "End your turn now. The answer arrives as this thread's next prompt.",
+        error: "Already requested in this step. End the turn.",
+        code: "already_requested",
       },
-      { status: 201 },
-    )
-  }
-  if (!website) return publish()
-  const anchor = (tail: unknown) => {
-    if (!Array.isArray(tail)) return
-    const last = tail.at(-1)?.info
-    const user = tail
-      .slice()
-      .reverse()
-      .find(
-        (m) => m?.info?.role === "user" && !isNonConversationalUserMessage(m),
-      )?.info?.id
-    if (
-      last?.id === step &&
-      last.role === "assistant" &&
-      typeof user === "string" &&
-      (!last.parentID || last.parentID === user)
-    )
-      return user
-  }
-  const turn = anchor(messages)
-  if (!turn)
-    return Response.json(
-      { error: "Cannot verify the calling turn." },
       { status: 409 },
     )
-  const live = async () => {
-    const [tail, current, root] = await Promise.all([
-      fetchJson(
-        ctx.base,
-        ctx.headers,
-        `${path}/message?limit=${TAIL_MESSAGES}`,
-      ),
-      fetchSessionStatusMap(ctx.base, ctx.headers),
-      rootSession(ctx, session),
-    ])
-    const owner = db.userById(userId)
-    return (
-      !!owner &&
-      !owner.mustChangePassword &&
-      !owner.disabled &&
-      root?.id === thread &&
-      !!current?.[thread] &&
-      current[thread].type !== "idle" &&
-      anchor(tail) === turn &&
-      !waitingForAnswer(db.threadQuestion(userId, thread)?.state)
-    )
-  }
-  return discoverWebsite(
-    userId,
-    thread,
-    turn,
-    { origin: website.spec.signIn!.origin, path: website.loginPath },
-    body,
-    (origin) => websiteOccupancy(userId, origin),
-    live,
-    publish,
-    () => publish(),
+  const coordinator = withCoordinators(db, userId, [row])[0]?.coordinator
+  hub.emit(userId, {
+    type: "questions.changed",
+    // Views update the inbox without sending an answer-required alert.
+    properties: display
+      ? {}
+      : {
+          created: {
+            id: row.id,
+            title: row.spec.title,
+            threadId: row.threadId,
+            ...(coordinator ? { coordinator } : {}),
+          },
+        },
+  })
+  return Response.json(
+    {
+      waiting: !display,
+      question: row.id,
+      thread,
+      next: display
+        ? "View posted. Continue without waiting."
+        : "End your turn now. The answer arrives as this thread's next prompt.",
+    },
+    { status: 201 },
   )
 }
 
@@ -429,7 +290,6 @@ async function sendAnswer(
   ctx: { base: string; headers: Record<string, string>; password: string },
   threadId: string,
   text: string,
-  permit?: () => boolean,
 ): Promise<boolean> {
   const info = (await fetchJson(
     ctx.base,
@@ -438,25 +298,10 @@ async function sendAnswer(
   )) as SessionInfo
   // A thread that cannot be read is not one to post into blind.
   if (typeof info?.id !== "string" || info.id !== threadId) return false
-  if (
-    permit &&
-    (info.parentID || WORKER_TITLE.test(String(info.title)) || !permit())
-  )
-    return false
   if (WORKER_TITLE.test(typeof info.title === "string" ? info.title : ""))
     return postThreadPrompt(db, user.id, ctx.base, ctx.headers, threadId, text)
   const body = { parts: [{ type: "text", text }] }
-  return permit
-    ? sendDashboardPrompt(
-        db,
-        user,
-        ctx.password,
-        ctx.base,
-        threadId,
-        body,
-        permit,
-      )
-    : sendDashboardPrompt(db, user, ctx.password, ctx.base, threadId, body)
+  return sendDashboardPrompt(db, user, ctx.password, ctx.base, threadId, body)
 }
 
 /**
@@ -504,31 +349,6 @@ export function resumeVerdict(
   return "ok"
 }
 
-// A profile change can close tabs. Check the original task before touching
-// Chrome, independently of the delivery-time check after owner approval.
-async function loginTaskReady(db: Db, q: AgentQuestion) {
-  const ctx = await opencodeContext(db, q.userId)
-  if (!ctx) return false
-  const [root, status, tail] = await Promise.all([
-    rootSession(ctx, q.threadId),
-    fetchSessionStatusMap(ctx.base, ctx.headers),
-    fetchJson(
-      ctx.base,
-      ctx.headers,
-      `/session/${encodeURIComponent(q.threadId)}/message?limit=${TAIL_MESSAGES}`,
-    ),
-  ])
-  const running = status?.[q.threadId]
-  return (
-    root?.id === q.threadId &&
-    !!status &&
-    (!running || running.type === "idle") &&
-    resumeVerdict(tail, q.createdAt) === "ok" &&
-    Array.isArray(tail) &&
-    tail.some((m) => m?.info?.role === "assistant" && m.info.id === q.messageId)
-  )
-}
-
 const resuming = new Set<string>()
 
 /**
@@ -568,7 +388,7 @@ export async function resumeThread(
       if (
         !user ||
         user.disabled ||
-        (q.spec.signIn && !reserved && !canDeliverReport(db, q)) ||
+        Object.hasOwn(q.spec, "signIn") ||
         Date.now() - (q.answeredAt ?? 0) > ANSWER_TTL_MS
       )
         return settle(false)
@@ -609,17 +429,6 @@ export async function resumeThread(
         return
       }
       if (resumeVerdict(tail, q.createdAt) !== "ok") return settle(false)
-      const permit = q.spec.signIn ? () => canDeliverReport(db, q) : undefined
-      if (permit && !permit()) return settle(false)
-      if (
-        q.spec.signIn &&
-        (Date.now() >= q.expiresAt ||
-          !Array.isArray(tail) ||
-          !tail.some(
-            (m) => m?.info?.role === "assistant" && m.info.id === q.messageId,
-          ))
-      )
-        return settle(false)
       if (!db.transitionQuestion(q.id, "answered", "sending")) return
       reserved = true
       const sent = await sendAnswer(
@@ -628,7 +437,6 @@ export async function resumeThread(
         ctx,
         threadId,
         threadContinuation(q),
-        permit,
       )
       if (sent) settle(true)
     })
@@ -687,7 +495,7 @@ export function remindPendingQuestions(
   const live = new Map<string, number>()
   for (const q of db.pendingThreadQuestions()) {
     if (q.expiresAt <= now) continue
-    if (q.spec.signIn?.chrome && !hasWebsiteBrowser(q.id)) {
+    if (Object.hasOwn(q.spec, "signIn")) {
       // Private browser state cannot survive a control restart.
       if (db.answerQuestion(q.id, q.userId, null))
         hub.emit(q.userId, { type: "questions.changed" })

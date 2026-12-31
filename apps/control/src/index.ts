@@ -101,7 +101,6 @@ import {
   cleanupOpenAiBrokerForUser,
   pushTeamOpencodeAuth,
 } from "./team-apply"
-import { recoverDesktopLogins } from "./desktop-login"
 import { remindPendingQuestions, resumeThreadAnswers } from "./thread-questions"
 import {
   dispatchThreadQueueFlush,
@@ -126,6 +125,9 @@ if (!loaded.default) {
 const ai = defineAi(loaded.default as AiConfigInput)
 
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
+// A retired website request must never appear as a generic question or
+// deliver an old private answer after an upgrade or restore.
+db.retireWebsiteQuestions()
 if (restoredControl)
   db.atomic(() => {
     for (const owner of db.listUsers()) pauseRestoredProfiles(db, owner.id)
@@ -366,8 +368,6 @@ setFileWatchSink((userId, properties) => {
 })
 sites = await configuredSites(db)
 if (exiting) await exiting
-// Restore the viewer fences before accepting any desktop connections.
-recoverDesktopLogins(db, hub)
 recoverChromeProfiles(db)
 servers = bindHosts.flatMap((host) => {
   try {

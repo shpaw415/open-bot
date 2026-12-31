@@ -1,7 +1,6 @@
 import type { Db } from "@open-bot/db"
 import { enabled, refuse } from "./chrome-binding"
 import { changeProfile, profileList } from "./chrome-profiles"
-import { profileLoginOwner } from "./desktop-login"
 import type { EventHub } from "./events"
 import { screenSessionId } from "./screens"
 
@@ -30,10 +29,6 @@ export async function chromeProfileRequest(
     )
   }
   const post = req.method === "POST"
-  const management =
-    /^\/api\/desktop\/chrome-profiles\/([0-9a-f-]{36})\/website$/.exec(
-      url.pathname,
-    )?.[1]
   if (
     !valid() ||
     req.headers.has("authorization") ||
@@ -49,23 +44,18 @@ export async function chromeProfileRequest(
           Number(req.headers.get("content-length")) > 0 &&
           Number(req.headers.get("content-length")) <= 8192
         ) ||
-        (management
-          ? req.headers.get("x-open-bot-sign-in") !== "1" ||
-            req.headers.get("x-open-bot-desktop-login") !== "1"
-          : req.headers.get("x-open-bot-chrome-profiles") !== "1")))
+        req.headers.get("x-open-bot-chrome-profiles") !== "1"))
   )
     return respond({ state: "forbidden", code: "forbidden" }, 403)
-  if (!post && (req.method !== "GET" || management))
+  if (!post && req.method !== "GET")
     return respond({ code: "invalid" }, 405)
-  if (!enabled(owner) && !management)
+  if (!enabled(owner))
     return post
       ? respond({ code: "update_required" }, 409)
       : respond({ enabled: false })
   const input = post ? await read() : {}
   if (!input || Array.isArray(input) || typeof input !== "object" || !valid())
     refuse()
-  if (management)
-    return profileLoginOwner(db, management, owner, browser, input)
   const id = post ? input.sessionId : url.searchParams.get("sessionId")
   if (
     typeof id !== "string" ||
