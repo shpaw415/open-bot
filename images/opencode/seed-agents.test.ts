@@ -31,7 +31,7 @@ test("screen handoff replaces the website login tools in all agent guidance", ()
   const read = (name: string) =>
     readFileSync(join(seedDir, "skills", name, "SKILL.md"), "utf8")
   for (const text of [
-    agents, ...["desktop", "secret", "apps", "providers", "ui", "ui-control",
+    agents, ...["desktop", "passwords", "secret", "apps", "providers", "ui", "ui-control",
       "cron", "council", "thread", "research"].map(read),
   ]) {
     expect(text).not.toMatch(/ob-chrome(?: --session \S+)? (?:login|sign-in|vault)\b|ob-ask (website|sign-in)|connection modal|temporary vault Chrome|login status OPERATION_ID|Connect to \[site\]/i)
@@ -52,6 +52,41 @@ test("screen handoff replaces the website login tools in all agent guidance", ()
     expect(read(name)).toContain("original foreground conversation")
     expect(read(name)).toContain("coordinator")
   }
+})
+
+test("Passwords is discoverable in everyday skills and teaches the shipped CLI contract", () => {
+  const read = (name: string) =>
+    readFileSync(join(seedDir, "skills", name, "SKILL.md"), "utf8")
+  const everyday = buildIndex().split("### Team, admin & developer")[0]!
+  const entry = everyday.split("\n").find(line => line.startsWith("- `passwords` —"))
+  expect(entry).toContain("ob-password")
+  expect(entry).toContain("explicitly asks")
+  for (const name of ["desktop", "secret", "research", "ui"])
+    expect(read(name)).toContain("`passwords`")
+  for (const name of ["cron", "thread", "council"])
+    expect(read(name)).toContain("Never run `ob-password`")
+
+  // Compare the example with actual CLI help without a desktop token or a request.
+  const help = Bun.spawnSync(
+    [process.execPath, "--no-env-file", join(import.meta.dir, "../../scripts/ob-password.ts"), "--help"],
+    { env: {}, stdout: "pipe", stderr: "pipe" },
+  )
+  expect(help.exitCode).toBe(0)
+  expect(help.stderr.toString()).toBe("")
+  const usage = help.stdout.toString()
+  const command = usage.split("\n")[0]!
+  expect(command).toMatch(/^ob-password request --session SESSION --origin https:\/\//)
+  const guide = read("passwords")
+  expect(guide).toContain("`" + command + "`")
+  for (const text of [guide, usage]) {
+    for (const term of ["foreground", "trusted consumer", "270 seconds", "four minutes", "username", "password", "VNC"])
+      expect(text).toContain(term)
+  }
+  expect(guide).toContain("Never retry")
+  expect(guide).toContain("tool history")
+  expect(guide).toContain("`ob-secret`")
+  expect(guide).toContain("Bitwarden")
+  expect(guide).toContain("1Password")
 })
 
 test("plugin setup goes straight to configuration and creation ends with an offer", () => {
@@ -132,6 +167,8 @@ test("Team mode advertises the team skill on boot and live switches only", () =>
     expect(team).toContain("- `team` — Team mode is enabled. Load")
     expect(team).toContain("Team Packs")
     expect(team).toContain("- `ui` —")
+    for (const installed of [personal, team])
+      expect(installed.match(/^- `passwords` — .*ob-password/gm)).toHaveLength(1)
     appendFileSync(path, "\nExtra instructions\n")
     expect(render("personal")).toBe(personal + "\nExtra instructions\n")
     expect(render("team")).toBe(team + "\nExtra instructions\n")

@@ -13,7 +13,7 @@ Use a dialog when the person asks for one, when several related answers belong t
 - For a one-time form, choose **JSON**. For a custom interactive view, default to **React**. Use **HTML** for a self-contained inline document. Add `--display-only` when the user only needs to explore a result and no answer is needed.
 - To drive an existing dashboard, load `ui-control`. To build a reusable app or a modal inside a plugin, load `plugin-creator`. To serve a page in chat with live reload, load `preview`.
 - Keep approvals separate. Use `ob-ask confirm` for an exact action requiring confirmation and the dedicated consent flows for permissions. Use `secret` for API keys. Never ask for passwords, keys, payment details or verification codes in generated UI.
-- Never embed a login page or collect credentials in a dialog. The user signs in on the site through VNC.
+- Never embed a login page or collect credentials in a dialog. Use VNC for manual sign-in. If the owner expressly asks to share a website login, load `passwords`. Only the dashboard can present the protected approval.
 
 ## Create one view
 

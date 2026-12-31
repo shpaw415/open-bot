@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { type Db, openDatabase, type User } from "@open-bot/db"
+import { RESUME_PROMPT, SCREEN_DONE_PROMPT } from "../../../packages/message-sync"
 import * as docker from "./docker"
 import * as personas from "./personas"
 import { prepareDashboardPrompt, sendDashboardPrompt } from "./prompt-send"
@@ -56,7 +57,7 @@ const prepare = () =>
     parts: [{ type: "text", text: "continue" }],
   })
 
-test("only interactive prompts invite a help preference, never answers, wakes, tours, or members", async () => {
+test("only interactive foreground prompts offer Passwords and help-mode guidance", async () => {
   setup()
   const system = async (text: string) => {
     const body = await prepareDashboardPrompt(
@@ -71,6 +72,18 @@ test("only interactive prompts invite a help preference, never answers, wakes, t
       },
     )
     return String(body.system)
+  }
+  const login = await system("Use my Bitwarden login for https://example.com")
+  expect(login.match(/ob-password request --session branch --origin HTTPS_ORIGIN/g)).toHaveLength(1)
+  expect(login).toContain("load the passwords skill")
+  const continuations = [
+    await system("  " + SCREEN_DONE_PROMPT + "\n"),
+    await system(RESUME_PROMPT),
+  ]
+  expect(continuations.map(line => line.includes("ob-password request"))).toEqual([false, false])
+  for (const continuation of continuations) {
+    expect(continuation).toContain("ob-ask help-mode --session branch")
+    expect(continuation).toContain("inline ![screen](open-bot://screen)")
   }
   const setupPrompt = await system("Set up an account and configure the plugin for me")
   expect(setupPrompt).toContain("only the original foreground conversation hands over VNC")
@@ -88,6 +101,7 @@ test("only interactive prompts invite a help preference, never answers, wakes, t
     "   ",
     "[ob-answer:q1] Show me how",
     "  [ob-answer:q1] Show me how",
+    "[secret request] sr_a1: accepted",
     "[teammate] Teammate ses_1 finished its current work.",
     "[council: review] All 1 member finished their work.",
     "[tour: personal.weekly] completed",
@@ -95,6 +109,7 @@ test("only interactive prompts invite a help preference, never answers, wakes, t
   ]) {
     const out = await system(text)
     expect(out).not.toContain("ob-ask help-mode")
+    expect(out).not.toContain("ob-password request")
     // Foreground continuations still stay in foreground chat mode (inline screen
     // handovers, no background-worker `ob-ask attention` or silent-turn rule).
     expect(out).toContain("inline ![screen](open-bot://screen)")
@@ -110,6 +125,7 @@ test("only interactive prompts invite a help preference, never answers, wakes, t
   })
   const memberOut = await system("How do I set a reminder?")
   expect(memberOut).not.toContain("ob-ask help-mode")
+  expect(memberOut).not.toContain("ob-password request")
   expect(memberOut).toContain("confirm|attention")
   expect(memberOut).toContain("Workers and council members report the blocker to the coordinator")
   expect(memberOut).toContain("ordinary non-secret VNC handover, never website sign-in")

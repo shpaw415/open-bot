@@ -5,7 +5,7 @@ description: Inspect and drive the user's live OpenBot dashboard tab (navigate, 
 
 # Dashboard UI Control (`ob-ui`)
 
-Never use `ob-ui` to inspect or enter passwords, verification codes or other secrets.
+Never use `ob-ui` to inspect or enter passwords, verification codes or other secrets. The owner alone operates the Passwords dialog, including approval or denial of an `ob-password` request.
 
 For a new one-time form, modal or interactive choice, load `ui` and use `ob-ask ui`. Agent dialogs are protected. Never use dashboard automation to answer them.
 

@@ -129,13 +129,7 @@ In the original foreground conversation, handle signup for one user-owned accoun
 
 Use the correct existing session when authorized. If you already know the credentials and have explicit authority to use them for this site, check the exact HTTPS origin and account first. Use existing safe input or autofill without reading its contents. Keep passwords out of command arguments, scripts, logs, recordings and chat. Never extract saved credentials, cookies or verification codes, guess a password or retry a rejected login.
 
-When the owner explicitly asks to share a saved login through **Passwords**, only the original foreground conversation may request one for the exact authorized HTTPS origin. Verify the site first. Only proceed if a trusted consumer can accept the pair safely. Warn that the agent, model provider and tool history can retain the selected username and password. Tell the owner to review the dashboard request. Use a shell timeout of at least 270 seconds.
-
-```sh
-ob-password request --session SESSION --origin https://example.com
-```
-
-Replace SESSION and the example origin. The command waits up to four minutes. It writes one JSON object with `username` and `password` to standard output on approval. Prefer a direct pipe to the authorized consumer. Never echo, record, paste into chat, pass in arguments, cache or retry. Never request a master password, a pairing code, an export, or a manager session. Only the owner runs the live helper on their own device. A denial ends the request. Do not ask again.
+Only if the owner explicitly asks to share one website login through Passwords, Bitwarden or 1Password, load [`passwords`](../passwords/SKILL.md) before using `ob-password request`. The original foreground chat must verify the exact HTTPS origin and have a trusted consumer for the JSON pair. Explain the disclosure first. The command blocks for dashboard approval (shell timeout at least 270 seconds). Do not run it standalone, send the pair to a single field, or retry after denial, expiry or uncertain delivery.
 
 If you cannot sign in safely, or a human check, MFA, phone approval or passkey is required, open the official site in this thread’s Chrome. Tell the user this desktop is shared and other apps may see the screen or use the signed-in session. Ask them to stop Live Assist and Teach, take control in VNC, finish on the site and give control back. End the foreground turn with `![screen](open-bot://screen)`. Never ask for secrets, screenshots or codes in chat, cards, plugins or custom dialogs.
 
@@ -215,7 +209,7 @@ producer-of-text | ob-vnc --session SESSION paste --stdin
 ob-vnc --session SESSION key ctrl-l
 ```
 
-`paste --stdin` reads the text on stdin instead of an argument — use it when the text is confidential (a value from another command) so it never appears in a process listing or shell history; pipe it from the producing command like `type-secret`, and never echo or log it.
+`paste --stdin` reads the text on stdin instead of an argument — use it when the text is confidential (a value from another command) so it never appears in a process listing or shell history; never echo or log it. Keep website credentials off the clipboard. Neither `paste --stdin` nor `type-secret` accepts a Passwords JSON pair as a login.
 
 `key` accepts common names like `Return`, `Escape`, `Backspace`, `PageDown` — they are normalized for you. `ctrl-plus` works too (it sends the Ctrl+equal zoom chord). Chords keep their modifiers (`shift-Tab` tabs backwards). Keyboard focus is the usual trap: Tab past the page's last focusable element leaves the page for the browser chrome, and from there keys land nowhere even though every command exits 0 — if keys stop having any effect, check `document.hasFocus()` with `ob-chrome eval`, and restore page focus by clicking an element (`ob-page click ID` or `ob-vnc move/click`) before sending more keys. Changing the emulated viewport does not move keyboard focus by itself; a lost focus after a viewport switch is the same trap, fixed the same way. Drag with `ob-vnc --session SESSION drag X1 Y1 X2 Y2` (or `drag X2 Y2` from the current pointer). A `WxH` capture needs width 640..3840 and height 480..2400 — for narrow 320/390 CSS checks, capture 640 wide at 200% browser zoom and read the printed `dpr`. For file inputs on web pages, prefer `ob-page upload ID /home/agent/path` (DOM assignment, no native window). Native dialogs (file choosers) are separate X windows and key input follows X focus: `ob-vnc --session SESSION windows` lists them and `ob-vnc --session SESSION focus WINDOW_ID` focuses the dialog before typing a path into it, or `file-dialog PATH` commits a path into it in one call with a receipt (below).
 

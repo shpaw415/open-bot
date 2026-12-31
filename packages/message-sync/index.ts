@@ -10,6 +10,13 @@ export type SyncRequest = {
   limit?: number
 }
 
+// Dashboard continuations arrive as ordinary user messages. Keep their
+// agent-facing text shared so control can recognize a handback or resume.
+export const SCREEN_DONE_PROMPT =
+  "Done on the screen. You have the desktop again."
+export const RESUME_PROMPT =
+  "The connection dropped mid-reply and the response was cut off. Please continue from where you left off."
+
 export type ScreenOutcomeKind = "done" | "later"
 
 export type ScreenOutcomeSync = {

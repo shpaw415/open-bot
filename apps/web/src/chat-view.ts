@@ -223,13 +223,7 @@ export function screenCardState(input: {
   return "live"
 }
 
-/**
- * Posted to the thread when the user hands the screen back with
- * « C'est fait, à toi ». Agent-facing canned prompts stay in English
- * (like the resume prompt) even though the buttons are French.
- */
-export const SCREEN_DONE_PROMPT =
-  "Done on the screen. You have the desktop again."
+export { RESUME_PROMPT, SCREEN_DONE_PROMPT } from "../../../packages/message-sync"
 
 export type ScreenOutcomeKind = "done" | "later"
 

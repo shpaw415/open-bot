@@ -12,7 +12,7 @@ Use the source ladder for public pages only. A failed fetch is never evidence of
 ## When a site asks for sign-in
 
 - For public research, use another public source. Never request account access just to work around a blocked fetch.
-- If an authorized task requires an account, use an existing session or already known, authorized credentials for the intended site. If the user is needed, hand over the original thread’s VNC screen and wait for control to return.
+- If an authorized task requires an account, use an existing session or already known, authorized credentials for the intended site. Only if the owner explicitly requests sharing a login for this site, follow `passwords` in the original foreground conversation. For manual sign-in, follow `desktop` to hand over VNC and wait for control to return.
 - Stop public retries at a login page or account restriction. Never switch tools to bypass a restriction. Workers report the blocker to the coordinator.
 
 ## Source ladder

@@ -10,12 +10,15 @@ import {
 } from "../apps/control/src/password-manager/protocol"
 
 const usage = `ob-password request --session SESSION --origin https://example.com
-Wait up to four minutes for the dashboard owner to unlock Passwords and
-approve one account. Set the calling tool timeout to at least 270 seconds.
-Success writes one JSON username/password pair to stdout. Route it directly
-to the authorized consumer. Tool history may retain the output.
-Never request master passwords, codes or keys. Do not retry. Use VNC for
-verification or if credentials cannot be used safely.`
+Load the passwords skill first. Only use in the original foreground chat
+when the owner explicitly asks to share a website login. Replace SESSION
+with this chat's ID and use the verified HTTPS origin without a path.
+Warn that the agent and tool history may retain the selected pair.
+Pipe stdout directly to a trusted consumer of one JSON object with username
+and password. Never print, log or store it. Use VNC for unsafe input or MFA.
+The dashboard waits up to four minutes for unlock and approval. Set the
+shell timeout to at least 270 seconds (270000 ms). Stop on a nonzero exit.
+Do not retry, poll or ask for master passwords, codes or keys.`
 
 async function main(args: string[]) {
   if (args.length === 1 && ["-h", "--help"].includes(args[0]!)) {

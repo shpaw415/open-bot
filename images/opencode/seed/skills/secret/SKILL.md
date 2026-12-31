@@ -5,12 +5,12 @@ description: Request Open-bot provider keys for STT, TTS, chat and media with ob
 
 # Protected secrets (`ob-secret`)
 
-Protected credentials live in the control-plane secret vault and never enter chat history or agent-readable files. **Never ask for tokens, API keys, or passwords in chat.** If the person pastes a secret into chat unprompted, never echo or save it:
+Keys managed by `ob-secret` live in the control-plane secret vault and never enter chat history or agent-readable files. **Never ask for tokens, API keys, or passwords in chat.** If the person pastes a secret into chat unprompted, never echo or save it:
 - For a protected API key, GitHub/Cloudflare token, or `vaultCreate` plugin secret: never pass it to any CLI — advise rotating the exposed key first and pasting the **new** key into the secure approval card (`ob-secret`), noting the card stays open for **10 minutes** (or offer to send a fresh card once rotated).
 - For an Open-bot provider, advise rotating the exposed key. Request only the replacement through the provider card below. For plugin `vaultRead`, direct the owner to **Settings (Paramètres) → Extensions**.
 - If unsure what a pasted key is for: advise rotating it and ask which service they want to connect.
 
-For a website account, use VNC or the owner-authorized blocking Passwords command described in the desktop skill. It returns the selected pair to the agent. Keep it separate from `ob-secret` and never request a master password.
+For website sign-in, follow `desktop` for VNC. If the owner explicitly asks to share one login through Open-bot Passwords, Bitwarden or 1Password, load [`passwords`](../passwords/SKILL.md) for `ob-password`. The waiting command receives the approved username and password. Never use `ob-secret` to request or check that pair, or ask for a master password.
 
 ## Open-bot provider keys
 

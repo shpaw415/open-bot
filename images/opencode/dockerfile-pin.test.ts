@@ -16,7 +16,7 @@ const installer = readFileSync(
 // As the shell reads it: line continuations joined.
 const joined = dockerfile.replace(/\\\n\s*/g, " ")
 
-test("the desktop builder stages all Theme Studio web imports before bundling", async () => {
+test("the desktop builder stages Theme Studio web and workspace imports before bundling", async () => {
   const root = resolve(import.meta.dir, "../..")
   const entry = "apps/web/src/theme-studio/index.tsx"
   const build = await Bun.build({
@@ -28,7 +28,9 @@ test("the desktop builder stages all Theme Studio web imports before bundling", 
   })
   const inputs = Object.keys(build.metafile!.inputs)
     .map((path) => relative(root, resolve(path)))
-    .filter((path) => path.startsWith("apps/web/src/"))
+    .filter(
+      (path) => path.startsWith("apps/web/src/") || path.startsWith("packages/"),
+    )
   expect(inputs).toContain(entry)
 
   const stage = joined.split(" AS plugin-dev-build\n")[1]
@@ -37,7 +39,9 @@ test("the desktop builder stages all Theme Studio web imports before bundling", 
   const sources = stage
     .slice(0, command)
     .split("\n")
-    .filter((line) => line.startsWith("COPY apps/web/src/"))
+    .filter(
+      (line) => line.startsWith("COPY apps/web/src/") || line.startsWith("COPY packages/"),
+    )
     .flatMap((line) => line.split(/\s+/).slice(1, -1))
   const missing = inputs.filter(
     (path) =>

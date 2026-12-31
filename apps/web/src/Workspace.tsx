@@ -119,6 +119,7 @@ import {
   readScreenOutcome,
   removeScreenOutcome,
   resolveScreenOutcome,
+  RESUME_PROMPT,
   SCREEN_DONE_PROMPT,
   saveScreenOutcome,
   type ScreenOutcomeKind,
@@ -2098,11 +2099,8 @@ const MAX_RECORD_MS = 180_000
 const RECORDER_STOP_MS = 5_000
 const BATCH_TRANSCRIPTION_MS = 120_000
 
-// Sent as a normal user turn when a reply died with a provider connection
-// error (internet blip). One auto-retry per dead turn; further retries are
-// manual via the banner's Resume button.
-const RESUME_PROMPT =
-  "The connection dropped mid-reply and the response was cut off. Please continue from where you left off."
+// After a provider disconnect, auto-resume once per interrupted turn.
+// Further retries use the banner's Resume button.
 const RESUME_BLOCK_MS = 3 * 60_000
 const RESUME_DELAY_MS = 6_000
 
