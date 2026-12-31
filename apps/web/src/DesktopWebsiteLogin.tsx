@@ -15,7 +15,7 @@ import {
 import "./chrome-profiles.css"
 import { vncFrameSrc } from "./chat-view"
 import { useOverlayA11y } from "./dialog-a11y"
-import { CloseIcon, KeyIcon, LockIcon } from "./icons"
+import { ChevronDownIcon, KeyIcon, LockIcon } from "./icons"
 import { observeFrame } from "./mobile-vnc/bridge"
 import { useVisibleArea } from "./mobile-vnc/MobileScreenStage"
 import { foreground, PrivateChromeView } from "./PrivateChromeView"
@@ -439,9 +439,10 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
       (reason && Object.hasOwn(errors, reason))) &&
     viewerPathMatches(path, item.threadId, item.id)
   const open = requested && live
+  const cancelling = busy === "cancel"
   // Chat and the request center share receipts. Only the copy that the
   // owner opened can mount any viewer, including the two-failure fallback.
-  const expanded = !!(open && !entering && desktop && showSite)
+  const expanded = !!(open && !entering && !cancelling && desktop && showSite)
   useLayoutEffect(() => {
     if (review) setShowSite(false)
   }, [review])
@@ -531,8 +532,8 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
         : reason === "device" || reason === "aiInbox"
           ? approvalMessage
           : t(
-              `Vérification de la connexion à ${site}…`,
-              `Checking your ${site} sign-in…`,
+              `Vérification de la connexion à ${site}… Vos informations ne seront pas renvoyées.`,
+              `Checking your ${site} sign-in… We won’t resend your details.`,
             ),
     loading: t("Vérification en cours…", "Checking sign-in…"),
     otherDevice: t(
@@ -700,11 +701,35 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
         "Le site a remplacé le formulaire. Annulez et demandez une nouvelle connexion.",
         "The site replaced the sign-in form. Cancel and request a new sign-in.",
       )
-    if (state === "unsupported" && reason === "timeout")
+    if (state === "unsupported" && reason === "unconfirmed")
       return t(
-        "La vérification a pris trop de temps.",
-        "The sign-in check timed out.",
+        `Impossible de confirmer la connexion à ${site}. Annulez cette demande, puis demandez une nouvelle connexion.`,
+        `We couldn’t confirm your ${site} sign-in. Cancel this request and ask for a new sign-in.`,
       )
+    if (uncertain) {
+      const detail =
+        reason === "changed"
+          ? t(
+              `Le formulaire de ${site} a changé.`,
+              `The sign-in form on ${site} changed.`,
+            )
+          : reason === "timeout"
+            ? t(
+                `Le délai de réponse de ${site} est écoulé.`,
+                `We timed out waiting for ${site}.`,
+              )
+            : t(
+                `Impossible de confirmer la connexion à ${site}.`,
+                `We can’t confirm your ${site} sign-in yet.`,
+              )
+      return (
+        detail +
+        t(
+          " Vérifiez l’état une dernière fois sans renvoyer vos informations.",
+          " Check the status one last time without resending your details.",
+        )
+      )
+    }
     if (state === "unsupported" && reason === "unavailable")
       return t(
         "Les champs de connexion sont indisponibles.",
@@ -758,32 +783,61 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
       }
   }
   const choice = signInChoice()
+  const uncertain =
+    state === "unsupported" &&
+    ["changed", "timeout", "unknown"].includes(reason ?? "")
   const issue = problem()
+  const minimize = t("Réduire", "Minimize")
+  function stepLabel() {
+    if (entering || start || blocked || cancelling) return
+    if (review) return t("Vérification du compte", "Account review")
+    if (desktop) return t("Site complet", "Full site")
+    if (rejected) return t("Nouvel essai", "New attempt")
+    if (guided) {
+      if (refusal) return t("Correction", "Correct your details")
+      if (stage === "code")
+        return t("Code de vérification", "Verification code")
+      if (stage === "password") return t("Mot de passe", "Password")
+      if (stage === "username") return t("Identifiant", "Account identifier")
+      return t("Identifiants", "Sign-in details")
+    }
+    if (choice) return t("Mode de connexion", "Sign-in method")
+    if (state === "persistence") return t("Préférences", "Preferences")
+    if (reason === "aiInbox")
+      return t("Confirmation par courriel", "Email approval")
+    if (reason === "device")
+      return t("Confirmation sur votre appareil", "Device approval")
+    return t("État de la connexion", "Sign-in status")
+  }
+  const step = stepLabel()
   const checkAgain = (
     <button
       type="button"
+      className={uncertain ? "ob-private-primary" : undefined}
       disabled={!!busy}
       onClick={(event) => {
         if (event.isTrusted && foreground(event.currentTarget))
           void send(state === "unsupported" ? "refresh" : "status", revision)
       }}
     >
-      {t("Vérifier à nouveau", "Check again")}
+      {uncertain
+        ? busy === "refresh"
+          ? t("Vérification…", "Checking…")
+          : t("Vérifier l’état", "Check status")
+        : t("Vérifier à nouveau", "Check again")}
     </button>
   )
   const cancel = canCancel && (
     <button
       type="button"
       className="ob-connect-cancel"
-      disabled={busy === "cancel" || busy === "finish"}
+      disabled={cancelling || busy === "finish"}
       onClick={(event) => {
         if (!event.isTrusted || !foreground(event.currentTarget)) return
         void send("cancel")
       }}
     >
-      {busy === "cancel"
-        ? t("Annulation…", "Cancelling…")
-        : t("Annuler", "Cancel")}
+      {cancelling ? t("Annulation…", "Cancelling…") : t("Annuler", "Cancel")}
     </button>
   )
   const address = (
@@ -816,9 +870,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
   const retryLabel = t("Réessayer", "Try again")
   const connect = t(`Se connecter à ${site}`, `Connect to ${site}`)
   const resume = t("Reprendre la connexion", "Resume sign-in")
-  const refreshable =
-    state !== "unsupported" ||
-    ["changed", "timeout", "unknown"].includes(reason ?? "")
+  const refreshable = state !== "unsupported" || uncertain
   return (
     <article
       className="ob-question ob-private ob-web-login ob-private-login ob-connect"
@@ -980,13 +1032,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
             </span>
             <div>
               <h3 ref={heading} id={name + "-title"} tabIndex={-1}>
-                {!start && !blocked && !entering && (
-                  <span className="ob-connect-step">
-                    {review
-                      ? t("Étape 2 sur 2", "Step 2 of 2")
-                      : t("Étape 1 sur 2", "Step 1 of 2")}
-                  </span>
-                )}
+                {step && <span className="ob-connect-step">{step}</span>}
                 {review ? t(`Compte ${site}`, `${site} account`) : title}
               </h3>
               {address}
@@ -995,13 +1041,18 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
             <button
               type="button"
               className="ob-connect-close"
-              aria-label={t("Fermer", "Close")}
+              aria-label={minimize}
+              title={minimize}
               onClick={close}
             >
-              <CloseIcon width={20} height={20} />
+              <ChevronDownIcon width={22} height={22} />
             </button>
           </header>
-          {expanded && path ? (
+          {cancelling ? (
+            <output className="ob-connect-wait">
+              {t("Annulation de la demande…", "Cancelling sign-in request…")}
+            </output>
+          ) : expanded && path ? (
             <>
               <p>
                 {t(
@@ -1112,7 +1163,12 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
           ) : (
             <>
               {issue && (
-                <p className="ob-private-error" role="alert">
+                <p
+                  className={
+                    uncertain ? "ob-connect-status" : "ob-private-error"
+                  }
+                  role={uncertain ? "status" : "alert"}
+                >
                   {issue}
                   {(rejected || guided) && attemptsUsed === 1 && (
                     <strong>
@@ -1222,7 +1278,7 @@ export function DesktopWebsiteLogin(props: WebsiteLoginProps) {
               )}
             </>
           )}
-          {!expanded && (
+          {!expanded && !cancelling && (
             <div className="ob-connect-end">
               {cancel}
               <time>

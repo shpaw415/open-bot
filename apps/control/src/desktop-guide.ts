@@ -72,8 +72,16 @@ const stopReasons = new Set([
   "denied",
   "recovery",
   "timeout",
+  "unconfirmed",
   "unavailable",
 ])
+
+function canCheckStatus(step: Step) {
+  return (
+    step.state === "unsupported" &&
+    ["unknown", "changed", "timeout"].includes(step.reason ?? "")
+  )
+}
 
 // The owner can request a submit, never declare its outcome. Only a fresh
 // negative response following that submit consumes one of the two attempts.
@@ -83,6 +91,7 @@ export class DesktopSteps {
   private viewer?: WebsiteViewer
   private submitted?: string
   private deadline = Date.now() + 30000
+  private awaitingApproval = false
   private failures = 0
   private aiChoices = new Set<string>()
   private stamp?: string
@@ -165,6 +174,8 @@ export class DesktopSteps {
     this.chrome.close()
   }
   private set(step: Step) {
+    if (step.state !== "checking" && step.state !== "unsupported")
+      this.awaitingApproval = false
     if (step.state !== "checking") this.confirmAgain = false
     this.viewer?.close(true)
     this.revision = crypto.randomUUID()
@@ -238,9 +249,14 @@ export class DesktopSteps {
     const approval =
       view.phase === "device" || (this.ai && view.phase === "aiInbox")
     if (view.phase === "checking" || approval) {
+      // A last look can discover a new approval step, but cannot renew a
+      // pending one, even after a timeout or a transient loading screen.
+      if (command.finalCheck && (!approval || this.awaitingApproval))
+        return this.stop("unconfirmed")
       if (approval) {
         this.submitted = undefined
-        if (this.step.reason !== view.phase) this.deadline = Date.now() + 120000
+        if (!this.awaitingApproval) this.deadline = Date.now() + 120000
+        this.awaitingApproval = true
       }
       // A slow response is inconclusive. Refresh can still observe the one
       // outstanding submission without sending it again.
@@ -309,16 +325,12 @@ export class DesktopSteps {
       if (this.step.state === "checking") return this.run({ action: "inspect" })
       return this.result
     }
-    if (
-      action === "recheck" ||
-      (action === "refresh" &&
-        input.revision === this.revision &&
-        (this.step.state === "review" ||
-          (this.step.state === "unsupported" &&
-            ["unknown", "changed", "timeout"].includes(
-              this.step.reason ?? "",
-            ))))
-    ) {
+    const refresh = action === "refresh" && input.revision === this.revision
+    if (refresh && canCheckStatus(this.step)) {
+      const result = await this.run({ action: "inspect", finalCheck: true })
+      return canCheckStatus(result) ? this.stop("unconfirmed") : result
+    }
+    if (action === "recheck" || (refresh && this.step.state === "review")) {
       // Keep a failed confirmation distinct from a voluntary preview
       // refresh, even if the updated account page is still loading.
       this.confirmAgain = action === "recheck"

@@ -125,10 +125,10 @@ export function PrivateChromeView(props: ViewerProps) {
   const [controls, setControls] = useState<Control[]>([])
   const [ready, setReady] = useState(false)
   const [keyboard, setKeyboard] = useState(false)
+  const touchField = useRef<HTMLButtonElement | null>(null)
   const [zoom, setZoom] = useState(false)
   const [waiting, setWaiting] = useState(false)
   const [switching, setSwitching] = useState(false)
-  const [options, setOptions] = useState(false)
   const width = manual ? 960 : 480,
     height = manual ? 720 : 216
 
@@ -183,7 +183,6 @@ export function PrivateChromeView(props: ViewerProps) {
       close()
       setControls([])
       setKeyboard(false)
-      setOptions(false)
       setSwitching(false)
       setReady(false)
       setWaiting(false)
@@ -535,6 +534,13 @@ export function PrivateChromeView(props: ViewerProps) {
         ? t("Continuer", "Continue")
         : t("Se connecter", "Sign in")
   const disabled = busy || waiting
+  const checking =
+    connection && disabled
+      ? t(
+          `Vérification de la connexion à ${site}…`,
+          `Checking your ${site} sign-in…`,
+        )
+      : undefined
   const pending = notice === "opening" || notice === "restoring"
   const key = (key: string) => input({ type: "key", key })
   const commit = (
@@ -553,11 +559,16 @@ export function PrivateChromeView(props: ViewerProps) {
         if (e.isTrusted) void submit()
       }}
     >
-      {commitLabel}
+      {connection ? (
+        <span aria-live="polite">{checking ?? commitLabel}</span>
+      ) : (
+        commitLabel
+      )}
     </button>
   )
   return (
     <div ref={viewer} className="ob-private-viewer">
+      {!ready && checking && <output>{checking}</output>}
       {notice && !busy && (
         <output className={pending ? "" : "ob-private-error"}>
           {notes[notice]}
@@ -581,7 +592,7 @@ export function PrivateChromeView(props: ViewerProps) {
           {t("J’ai vérifié le champ", "I checked the field")}
         </button>
       )}
-      {!ready && !pending && (
+      {!ready && !pending && !checking && (
         <button
           type="button"
           disabled={busy}
@@ -633,13 +644,20 @@ export function PrivateChromeView(props: ViewerProps) {
                   if (e.isTrusted && field && !field.focused)
                     input({ type: "focus", id: field.id })
                 }}
-                onPointerUp={(e) => {
-                  if (e.isTrusted && e.pointerType === "touch")
-                    setKeyboard(true)
+                onPointerDown={(e) => {
+                  touchField.current =
+                    e.isTrusted && e.pointerType === "touch"
+                      ? e.currentTarget
+                      : null
                 }}
                 onClick={(e) => {
-                  if (e.isTrusted)
-                    e.currentTarget.focus({ preventScroll: true })
+                  if (!e.isTrusted) return
+                  // Wait for click. Opening on pointerup recenters the dialog
+                  // and can land the same tap on a different control.
+                  if (e.detail && touchField.current === e.currentTarget)
+                    setKeyboard(true)
+                  touchField.current = null
+                  e.currentTarget.focus({ preventScroll: true })
                 }}
                 onKeyDown={keyDown}
                 onPaste={(e) => {
@@ -746,58 +764,60 @@ export function PrivateChromeView(props: ViewerProps) {
               ))}
             </div>
           )}
-          {(!connection || options) && (
-            <div className="ob-login-tools">
-              {!readOnly && (
-                <>
-                  <button
-                    type="button"
-                    disabled={!active || disabled || switching || pasting}
-                    onClick={(e) => {
-                      if (e.isTrusted) void pasteOnce()
-                    }}
-                  >
-                    {t("Coller", "Paste")}
-                  </button>
-                  <button
-                    type="button"
-                    aria-expanded={keyboard}
-                    disabled={!active || disabled || switching}
-                    onClick={(e) => {
-                      if (e.isTrusted) setKeyboard(!keyboard)
-                    }}
-                  >
-                    {t("Clavier", "Keyboard")}
-                  </button>
-                </>
-              )}
-              <button type="button" onClick={() => setZoom(!zoom)}>
-                {zoom ? t("Ajuster", "Fit") : t("Agrandir", "Zoom")}
-              </button>
-              {manual && !readOnly && (
-                <>
-                  <button
-                    type="button"
-                    disabled={disabled}
-                    onClick={(e) => {
-                      if (e.isTrusted) input({ type: "scroll", dy: -460 })
-                    }}
-                  >
-                    ↑ {t("Haut", "Up")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={disabled}
-                    onClick={(e) => {
-                      if (e.isTrusted) input({ type: "scroll", dy: 460 })
-                    }}
-                  >
-                    ↓ {t("Bas", "Down")}
-                  </button>
-                </>
-              )}
-            </div>
-          )}
+          <div className="ob-login-tools">
+            {!readOnly && (
+              <>
+                <button
+                  type="button"
+                  disabled={!active || disabled || switching || pasting}
+                  onClick={(e) => {
+                    if (e.isTrusted) void pasteOnce()
+                  }}
+                >
+                  {t("Coller", "Paste")}
+                </button>
+                <button
+                  type="button"
+                  aria-expanded={keyboard}
+                  disabled={!active || disabled || switching}
+                  onClick={(e) => {
+                    if (e.isTrusted) setKeyboard(!keyboard)
+                  }}
+                >
+                  {t("Clavier", "Keyboard")}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              aria-pressed={connection ? zoom : undefined}
+              onClick={() => setZoom(!zoom)}
+            >
+              {zoom ? t("Ajuster", "Fit") : t("Agrandir", "Zoom")}
+            </button>
+            {manual && !readOnly && (
+              <>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={(e) => {
+                    if (e.isTrusted) input({ type: "scroll", dy: -460 })
+                  }}
+                >
+                  ↑ {t("Haut", "Up")}
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={(e) => {
+                    if (e.isTrusted) input({ type: "scroll", dy: 460 })
+                  }}
+                >
+                  ↓ {t("Bas", "Down")}
+                </button>
+              </>
+            )}
+          </div>
           {!readOnly && keyboard && active && (
             <TouchKeyboard
               en={en}
@@ -819,21 +839,7 @@ export function PrivateChromeView(props: ViewerProps) {
               {t("Continuer ici", "Continue here")}
             </button>
           )}
-          {connection ? (
-            <div className="ob-private-actions">
-              <button
-                type="button"
-                data-private-action="options"
-                aria-expanded={options}
-                onClick={() => setOptions(!options)}
-              >
-                {t("Plus d’options", "More options")}
-              </button>
-              {commit}
-            </div>
-          ) : (
-            commit
-          )}
+          {commit}
         </>
       )}
     </div>

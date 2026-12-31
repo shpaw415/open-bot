@@ -59,6 +59,7 @@ type Action = {
   steamSubmitted?: boolean
   aiSubmitted?: boolean
   pendingPhase?: string
+  pendingTarget?: string
   codeNotified?: boolean
   recovery?: ReturnType<typeof recoveryPolicy>
   followLogin?: boolean
@@ -694,11 +695,19 @@ async function provider(
       : { phase: "checking" }
   }
   const trackRefusal = profile?.steam || profile?.ai
+  const phase = code.length
+    ? "code"
+    : pass.length
+      ? user.length
+        ? "credentials"
+        : "password"
+      : "username"
+  // Only a read of the submitted document can observe disabled controls.
+  // Verify the complete live binding below before treating them as busy.
   const watchingSubmission =
     command.action === "inspect" &&
-    ((profile?.steam && command.steamSubmitted) ||
-      (profile?.ai &&
-        command.pendingPhase === (code.length ? "code" : "username")))
+    command.pendingPhase === phase &&
+    !!command.pendingTarget
   if (
     !login ||
     user.length > 1 ||
@@ -715,13 +724,6 @@ async function provider(
     )
   )
     return changed
-  const phase = code.length
-    ? "code"
-    : pass.length
-      ? user.length
-        ? "credentials"
-        : "password"
-      : "username"
   const button = profile
     ? code.length
       ? profile.verify
@@ -796,8 +798,10 @@ async function provider(
         loginLabel.test(el.getAttribute("aria-label")?.trim() ?? ""),
     )
     if (actions.length) {
-      const blocked =
-        "[hidden],[inert],[aria-hidden=true i],[aria-disabled=true i],:disabled"
+      const blocked = (el: HTMLElement) =>
+        el.closest("[hidden],[inert],[aria-hidden=true i]") ||
+        el.parentElement?.closest("[aria-disabled=true i],:disabled") ||
+        (!watchingSubmission && el.matches("[aria-disabled=true i],:disabled"))
       if (
         buttons.length ||
         actions.length !== 1 ||
@@ -809,7 +813,7 @@ async function provider(
           (el) =>
             el.closest("form") !== form ||
             el.hasAttribute("form") ||
-            el.closest(blocked),
+            blocked(el),
         )
       )
         return changed
@@ -829,7 +833,7 @@ async function provider(
         box.left >= innerWidth ||
         box.bottom + scrollY <= 0 ||
         getComputedStyle(action).pointerEvents === "none" ||
-        action.closest(blocked) ||
+        blocked(action) ||
         action.matches(
           `${overrides},[disabled],[aria-labelledby],[aria-haspopup],[popovertarget],[commandfor]`,
         ) ||
@@ -1011,8 +1015,27 @@ async function provider(
   }
   if (
     watchingSubmission &&
-    (formBusy() || fields.some((field) => field.disabled))
+    (submit.disabled ||
+      submit.matches("[aria-disabled=true i]") ||
+      facebookAction?.matches("[aria-disabled=true i]") ||
+      fields.some((field) => field.matches(":disabled,[aria-disabled=true i]")))
   ) {
+    if (
+      command.pendingTarget !== target ||
+      [...fields, facebookAction ?? submit].some((el) => {
+        if (
+          el.parentElement?.closest("[inert],[aria-disabled=true i],:disabled")
+        )
+          return true
+        const rect = el.getBoundingClientRect()
+        const top = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        )
+        return !el.contains(top)
+      })
+    )
+      return changed
     return {
       phase: "checking",
       stamp: target,
@@ -1191,17 +1214,61 @@ async function provider(
       right = Math.max(...rects.map((r) => r.right))
     const top = Math.min(...rects.map((r) => r.top)),
       bottom = Math.max(...rects.map((r) => r.bottom))
-    const unit = Math.ceil(
-      Math.max((right - left + 12) / 480, (bottom - top + 12) / 216),
+    // Both dimensions are multiples of 24. Integer clip dimensions keep the
+    // decoded image exactly 480 × 216 without halving a slightly wide field.
+    const units = Math.ceil(
+      Math.max(24, (right - left + 12) / 20, (bottom - top + 12) / 9),
     )
+    // Chrome truncates fractional pixels after converting to float. Round
+    // the factor upward so e.g. 234 × (24 / 26) doesn't decode as 215px.
+    const scale = Math.min(1, (24 / units) * 1.000001)
     const clip = {
-      x: Math.max(0, Math.round(scrollX + (left + right - 480 * unit) / 2)),
-      y: Math.max(0, Math.round(scrollY + (top + bottom - 216 * unit) / 2)),
-      width: 480 * unit,
-      height: 216 * unit,
-      scale: 1 / unit,
+      x: Math.max(0, Math.round(scrollX + (left + right - 20 * units) / 2)),
+      y: Math.max(0, Math.round(scrollY + (top + bottom - 9 * units) / 2)),
+      width: 20 * units,
+      height: 9 * units,
+      scale,
     }
-    const controls = rects.map((r, i) => ({
+    // A floating label can sit in the extra top padding. Only remove that
+    // space for a single line of known height, never the line or its edges.
+    // Leave overlapping boxes intact for the viewer's rejection checks.
+    const [a, b] = rects
+    const overlap =
+      b &&
+      a.left < b.right &&
+      b.left < a.right &&
+      a.top < b.bottom &&
+      b.top < a.bottom
+    const lineBox = (r: DOMRect, i: number) => {
+      const el = fields[i]
+      const css = getComputedStyle(el)
+      const top = parseFloat(css.paddingTop)
+      const bottom = parseFloat(css.paddingBottom)
+      const line = Math.max(
+        parseFloat(css.lineHeight),
+        parseFloat(css.fontSize) * 1.25,
+      )
+      const space =
+        r.height -
+        top -
+        bottom -
+        parseFloat(css.borderTopWidth) -
+        parseFloat(css.borderBottomWidth)
+      if (
+        !overlap &&
+        css.writingMode === "horizontal-tb" &&
+        css.transform === "none" &&
+        Math.abs(el.offsetHeight - r.height) < 1 &&
+        top - bottom >= 10 &&
+        bottom >= 4 &&
+        space >= line
+      ) {
+        const trim = top - bottom
+        return new DOMRect(r.x, r.y + trim, r.width, r.height - trim)
+      }
+      return r
+    }
+    const controls = rects.map(lineBox).map((r, i) => ({
       id: roles[i],
       role: roles[i],
       label:
@@ -1219,10 +1286,10 @@ async function provider(
                     ? "Phone"
                     : "Email or phone",
       focused: document.activeElement === fields[i],
-      x: (scrollX + r.x - clip.x) / unit,
-      y: (scrollY + r.y - clip.y) / unit,
-      width: r.width / unit,
-      height: r.height / unit,
+      x: (scrollX + r.x - clip.x) * scale,
+      y: (scrollY + r.y - clip.y) * scale,
+      width: r.width * scale,
+      height: r.height * scale,
     }))
     return { clip, controls }
   }
@@ -1462,12 +1529,22 @@ export class DesktopGuide {
         profile: this.site.fields,
         formAllowed,
         recovery,
-        followLogin: this.canFollowLogin && !this.pending && !this.correction,
+        followLogin:
+          !cmd.finalCheck &&
+          this.canFollowLogin &&
+          !this.pending &&
+          !this.correction,
         identifierSubmitted: this.identifierSubmitted,
         recoveredTarget: !inspect ? this.recovered?.target : undefined,
         steamSubmitted: this.steamSubmitted,
         aiSubmitted: this.aiSubmitted,
         pendingPhase: this.pending?.phase,
+        pendingTarget:
+          cmd.action === "inspect" &&
+          this.pending?.loader === frame.loaderId &&
+          this.pending.url === frame.url
+            ? this.pending.target
+            : undefined,
         outlook: this.site.id === "outlook" || this.site.id === "outlook-work",
       }
       const last = this.displayed
