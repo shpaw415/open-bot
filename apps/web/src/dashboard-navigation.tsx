@@ -57,6 +57,7 @@ export const dashboardSettings = {
   language: "language",
   providers: null,
   keys: null,
+  passwords: null,
   chat: null,
   memory: null,
   nav: null,

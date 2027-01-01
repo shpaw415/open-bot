@@ -166,6 +166,11 @@ export function searchNavEntries(role: "admin" | "user", canCreateShared = false
   return entries
 }
 
+export const passwordKeywords = [
+  "password manager", "passwords", "saved logins", "vault", "bitwarden", "1password",
+  "gestionnaire de mots de passe", "mot de passe", "identifiants", "coffre-fort",
+]
+
 export const webSearchKeywords = [
   "web search", "recherche web", "ob-web-search", "brave", "cloudflare", "tavily", "exa",
 ]
@@ -174,6 +179,7 @@ export const webSearchKeywords = [
 const CONFIG_TAB_KEYWORDS: Record<string, string[]> = {
   appearance: ["appearance", "theme", "themes", "colors", "couleurs", "palette", "mascot", "mascotte"],
   providers: ["services ia", "fournisseurs", "modeles", "providers", ...webSearchKeywords],
+  passwords: passwordKeywords,
   keys: ["cles", "api", "secrets", "coffre", "vault"],
   chat: ["modele", "reflexion", "effort", "model", "thinking"],
   memory: ["memoire", "viking", "embeddings"],

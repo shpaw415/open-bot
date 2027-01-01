@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { PluginTab } from "./plugin-tabs"
 import {
   CONFIG_GROUPS,
+  CONFIG_TABS,
   type ConfigTab,
   chatDraftPath,
   chatThreadPath,
@@ -155,7 +156,7 @@ describe("config tab helpers", () => {
       for (const entry of group.tabs) expect(isConfigTab(entry)).toBe(true)
     }
   })
-  test("the six groups cover the 25 sections and one shortcut once", () => {
+  test("the six groups cover each section and the automation shortcut once", () => {
     expect(CONFIG_GROUPS.map((group) => group.key)).toEqual([
       "account",
       "assistant",
@@ -167,8 +168,12 @@ describe("config tab helpers", () => {
     const flat = CONFIG_GROUPS.flatMap((group) =>
       group.tabs.filter((entry): entry is ConfigTab => entry !== "cron"),
     )
-    expect(new Set(flat).size).toBe(25)
-    expect(flat).toHaveLength(25)
+    expect([...flat].sort()).toEqual([...CONFIG_TABS].sort())
+    expect(CONFIG_GROUPS[0]?.tabs.slice(0, 2)).toEqual(["account", "passwords"])
+    expect(parseRoute(configPath("passwords"), tabs).route).toEqual({
+      view: "config",
+      tab: "passwords",
+    })
     expect(parseRoute("/config/appearance", tabs).route).toEqual({ view: "config", tab: "appearance" })
     const extensions = flat.indexOf("plugins")
     expect(flat.slice(extensions, extensions + 3)).toEqual(["plugins", "workers", "endpoints"])

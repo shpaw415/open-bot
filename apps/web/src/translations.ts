@@ -1,6 +1,10 @@
 // Messages are keyed by the original UI literal. Only translated display sites
 // call tr(). Arguments are inserted once, after translation, as plain text.
 export const english = {
+  "Ajoutez vos identifiants au coffre personnel ou importez-les depuis Bitwarden ou 1Password. Si vous approuvez une demande de partage, l’agent reçoit le nom d’utilisateur et le mot de passe et peut les conserver. Ne les collez jamais dans la conversation.": "Add logins to your personal vault or import them from Bitwarden or 1Password. If you approve a sharing request, the agent receives the username and password and may keep them. Never paste them into chat.",
+  "Enregistrez vos identifiants de sites web ou importez-les depuis Bitwarden ou 1Password.": "Save website logins or import them from Bitwarden or 1Password.",
+  "Gérer les mots de passe de sites web": "Manage website passwords",
+  "Ouvrir le gestionnaire de mots de passe": "Open password manager",
   "\nAccès ou déploiement modifiés.": "\nAccess or deployment changed.",
   " (estimation)": " (estimate)",
   " (réinit. {0})": " (resets {0})",

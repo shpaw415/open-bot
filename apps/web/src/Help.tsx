@@ -2,7 +2,7 @@ import { sourceText, type Translate } from "./translate"
 import { useDashboardText } from "./dashboard-language"
 import { useRef, useState } from "react"
 import { MicIcon } from "./icons"
-import { normalizeSearchText } from "./search"
+import { normalizeSearchText, passwordKeywords } from "./search"
 import "./admin-help.css"
 
 type Guide = {
@@ -11,6 +11,7 @@ type Guide = {
   tags: string
   path: string
   action: string
+  protected?: boolean
 }
 function helpSections(tr: Translate): { title: string; guides: Guide[]; admin?: boolean }[] {
   return [
@@ -40,6 +41,15 @@ function helpSections(tr: Translate): { title: string; guides: Guide[]; admin?: 
         tags: "thinking effort default",
         path: "/config/chat",
         action: tr("Choisir le modèle par défaut"),
+      },
+      {
+        title: tr("Gérer les mots de passe de sites web"),
+        answer:
+          tr("Ajoutez vos identifiants au coffre personnel ou importez-les depuis Bitwarden ou 1Password. Si vous approuvez une demande de partage, l’agent reçoit le nom d’utilisateur et le mot de passe et peut les conserver. Ne les collez jamais dans la conversation."),
+        tags: passwordKeywords.join(" "),
+        path: "/config/passwords",
+        action: tr("Ouvrir le gestionnaire de mots de passe"),
+        protected: true,
       },
       {
         title: tr("Joindre un fichier ou citer un projet"),
@@ -273,9 +283,12 @@ export function Help({
                 <p>{g.answer}</p>
                 <button
                   type="button"
-                  onClick={() =>
-                    g.path === "/chat" ? onNewThread() : go(g.path)
-                  }
+                  data-ob-ui-protected={g.protected ? "true" : undefined}
+                  onClick={(event) => {
+                    if (g.protected && !event.isTrusted) return
+                    if (g.path === "/chat") onNewThread()
+                    else go(g.path)
+                  }}
                 >
                   {g.action} <span aria-hidden="true">→</span>
                 </button>

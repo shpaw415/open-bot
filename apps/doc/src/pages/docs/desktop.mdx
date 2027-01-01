@@ -30,7 +30,7 @@ The screen state machine lives in `screens.ts` (control plane) and `screen-up.sh
 
 ## Sharing a saved login
 
-In **Settings → API Keys → Manage passwords**, create a personal vault with a separate Open-bot master password. Add a login or import selected HTTPS accounts from a local Bitwarden JSON or CSV file or 1Password CSV. Keep plaintext exports private and remove them after import. The master password cannot be recovered.
+In **Settings → Password manager → Manage passwords**, create a personal vault with a separate Open-bot master password. Add a login or import selected HTTPS accounts from a local Bitwarden JSON or CSV file or 1Password CSV. Keep plaintext exports private and remove them after import. The master password cannot be recovered.
 
 If you ask the agent to use Passwords, choose **Review** in the conversation and verify the requested site and chat. Unlock the vault, select one matching account and confirm or deny. The request expires in four minutes. **The requesting agent receives the username and password.** Its tools, model provider and history may retain or reuse them. The caller specifies the site and conversation. You can sign in yourself over VNC instead.
 

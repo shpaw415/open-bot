@@ -76,6 +76,8 @@ describe("@open-bot/nav-dom privacy & receipts", () => {
       "/chat/%2e%2e/admin",
       "/config/chat/../account",
       // What reaches the user's screen is the user's decision, never the agent's.
+      "/config/passwords",
+      "/config?tab=passwords",
       "/config/notifications",
       "/config/workers",
       "/config?tab=workers",

@@ -10,6 +10,7 @@ export type WorkspaceTab = "chat" | "desktop" | "projects" | "media"
 export type ConfigTab =
   | "providers"
   | "keys"
+  | "passwords"
   | "chat"
   | "memory"
   | "nav"
@@ -85,6 +86,7 @@ export const WORKSPACE_TABS: WorkspaceTab[] = [
 export const CONFIG_TABS: ConfigTab[] = [
   "providers",
   "keys",
+  "passwords",
   "chat",
   "memory",
   "nav",
@@ -119,6 +121,7 @@ export type ConfigGroup = {
 export function configLabels(tr: Translate) {
   const CONFIG_TAB_LABELS: Record<AnyConfigTab, string> = {
     providers: tr.fr ? "Services IA" : "AI services",
+    passwords: tr.fr ? "Gestionnaire de mots de passe" : "Password manager",
     keys: tr.fr ? "Clés API" : "API keys",
     chat: tr.fr ? "Modèle et réflexion" : "Model and reasoning",
     memory: tr.fr ? "Mémoire" : "Memory",
@@ -151,7 +154,7 @@ export function configLabels(tr: Translate) {
     {
       key: "account",
       label: tr.fr ? "Compte et préférences" : "Account and preferences",
-      tabs: ["account", "notifications", "language", "appearance"],
+      tabs: ["account", "passwords", "notifications", "language", "appearance"],
     },
     {
       key: "assistant",
