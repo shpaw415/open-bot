@@ -32,6 +32,10 @@ The screen state machine lives in `screens.ts` (control plane) and `screen-up.sh
 
 In **Settings → Password manager → Manage passwords**, create a personal vault with a separate Open-bot master password. Add a login or import selected HTTPS accounts from a local Bitwarden JSON or CSV file or 1Password CSV. Keep plaintext exports private and remove them after import. The master password cannot be recovered.
 
+Choose **Add another login** beside a website to save another username there. The first saved login is the default. Choose **Make default** on a secondary account to put it first. Removing the default promotes the next account. Each subdomain and port has its own list.
+
+The default appears first when you review a request. You can choose any secondary for that request without changing the default.
+
 If you ask the agent to use Passwords, choose **Review** in the conversation and verify the requested site and chat. Unlock the vault, select one matching account and confirm or deny. The request expires in four minutes. **The requesting agent receives the username and password.** Its tools, model provider and history may retain or reuse them. The caller specifies the site and conversation. You can sign in yourself over VNC instead.
 
 To use a live entry, download the helper from the request. On your own device, unlock the official Bitwarden or 1Password CLI, choose the manager in the dashboard, and run the displayed Node.js 22+ command. At the hidden prompts enter your own pairing code and the exact item ID. Review the account in the dashboard before sharing. Never send a master password or pairing code to the agent. The helper reads one entry without saving it to Open-bot.

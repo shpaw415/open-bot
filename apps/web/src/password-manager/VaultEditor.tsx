@@ -3,9 +3,15 @@ import {
   siteOrigin,
   validPair,
 } from "../../../control/src/password-manager/protocol"
-import { api, prepareSave, type Entry, type Unlocked } from "./vault"
-import { readLogins, importLimit } from "./imports"
+import {
+  accountsBySite,
+  makeDefault,
+  matchesAccount,
+  saveAccount,
+} from "./accounts"
+import { importLimit, readLogins } from "./imports"
 import type { Text } from "./PasswordManager"
+import { api, type Entry, prepareSave, type Unlocked } from "./vault"
 
 type Props = {
   vault: Unlocked
@@ -18,6 +24,25 @@ type Props = {
 }
 type Mode = "list" | "edit" | "delete" | "import" | "rotate"
 
+export function AccountLabel({
+  username,
+  isDefault,
+  t,
+}: {
+  username: string
+  isDefault: boolean
+  t: Text
+}) {
+  return (
+    <span className="ob-pw-identity">
+      <bdi>{username}</bdi>
+      <span className={isDefault ? "ob-pw-default" : "ob-pw-secondary"}>
+        {isDefault ? t("Default", "Par défaut") : t("Secondary", "Secondaire")}
+      </span>
+    </span>
+  )
+}
+
 export function VaultEditor({
   vault,
   setVault,
@@ -29,6 +54,7 @@ export function VaultEditor({
 }: Props) {
   const [mode, view] = useState<Mode>("list")
   const [idx, index] = useState(-1)
+  const [addSite, setAddSite] = useState<string>()
   const [filter, search] = useState("")
   const [busy, wait] = useState(false)
   const [message, note] = useState("")
@@ -41,9 +67,10 @@ export function VaultEditor({
   const confirm = useRef<HTMLInputElement>(null)
   const { entries } = vault
   const current = entries[idx]
-  function reset(mode: Mode = "list", i = -1) {
+  function reset(mode: Mode = "list", i = -1, website?: string) {
     note("")
     index(i)
+    setAddSite(website)
     view(mode)
     show([])
     select(new Set())
@@ -80,8 +107,12 @@ export function VaultEditor({
       if (life.signal.aborted || Date.now() >= expires) return
       await api("vault", prepared.payload, life.signal)
       setVault(prepared.vault)
-      reset()
-      note(t("Saved.", "Enregistré."))
+      if (mode !== "list") reset()
+      note(
+        mode === "list"
+          ? t("Default account updated.", "Compte par défaut mis à jour.")
+          : t("Saved.", "Enregistré."),
+      )
       done?.()
     } catch {
       note(
@@ -127,9 +158,7 @@ export function VaultEditor({
       )
       return
     }
-    const next = entries.slice()
-    next[idx < 0 ? entries.length : idx] = { origin: target, ...item }
-    void save(next)
+    void save(saveAccount(entries, idx, { origin: target, ...item }))
   }
   async function read(file: File) {
     note("")
@@ -158,15 +187,14 @@ export function VaultEditor({
     }
   }
   const list = mode === "import" ? candidates : entries
-  const matches = list
+  const sites = accountsBySite(entries, origin, filter)
+  const deleting =
+    mode === "delete" && current ? sites.get(current.origin) : undefined
+  const successor =
+    deleting?.[0]?.index === idx ? deleting[1]?.entry : undefined
+  const imports = candidates
     .map((entry, i) => ({ entry, i }))
-    .filter(
-      ({ entry }) =>
-        (!origin || entry.origin === origin) &&
-        (entry.origin + " " + entry.username)
-          .toLowerCase()
-          .includes(filter.trim().toLowerCase()),
-    )
+    .filter(({ entry }) => matchesAccount(entry, filter))
   return (
     <>
       {message && <output>{message}</output>}
@@ -175,15 +203,20 @@ export function VaultEditor({
           <button
             type="button"
             className="ob-pw-main"
+            disabled={busy}
             onClick={() => reset("edit")}
           >
             {t("Add login", "Ajouter un compte")}
           </button>
-          <button type="button" onClick={() => reset("import")}>
+          <button type="button" disabled={busy} onClick={() => reset("import")}>
             {t("Import", "Importer")}
           </button>
           {!origin && (
-            <button type="button" onClick={() => reset("rotate")}>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => reset("rotate")}
+            >
               {t("Change master password", "Changer le mot de passe principal")}
             </button>
           )}
@@ -215,59 +248,118 @@ export function VaultEditor({
       )}
       {(mode === "list" || mode === "import") && (
         <>
+          {mode === "list" && !!entries.length && (
+            <p>
+              {t(
+                "The default appears first. You choose which account to share each time.",
+                "Le compte par défaut apparaît en premier. Vous choisissez le compte à partager à chaque demande.",
+              )}
+            </p>
+          )}
           {list.length > 3 && (
             <label>
               {t("Find an account", "Rechercher un compte")}
               <input
                 type="search"
                 autoComplete="off"
+                disabled={busy}
                 value={filter}
                 onChange={(e) => search(e.currentTarget.value)}
               />
             </label>
           )}
-          {!matches.length && mode === "list" && (
+          {!sites.size && mode === "list" && (
             <p>{t("No matching logins yet.", "Aucun compte correspondant.")}</p>
           )}
-          {!!matches.length && (
+          {mode === "list" && !!sites.size && (
             <div className="ob-pw-list">
-              {matches.map(({ entry, i }) => {
-                const label = (
-                  <span key={i}>
+              {Array.from(sites, ([website, accounts]) => (
+                <section
+                  className="ob-pw-site"
+                  key={website}
+                  aria-label={website}
+                >
+                  <div className="ob-pw-head">
+                    <div>
+                      <strong>
+                        <bdi>{website}</bdi>
+                      </strong>
+                    </div>
+                    {!origin && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => reset("edit", -1, website)}
+                      >
+                        {t("Add another login", "Ajouter un autre compte")}
+                      </button>
+                    )}
+                  </div>
+                  {accounts.map(({ entry, index: i, isDefault }) => (
+                    <fieldset
+                      className="ob-pw-account"
+                      key={entry.username}
+                      disabled={busy}
+                    >
+                      <legend>
+                        <AccountLabel
+                          username={entry.username}
+                          isDefault={isDefault}
+                          t={t}
+                        />
+                      </legend>
+                      <div className="ob-pw-actions">
+                        {!isDefault && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              if (e.isTrusted)
+                                void save(makeDefault(entries, i))
+                            }}
+                          >
+                            {t("Make default", "Définir par défaut")}
+                          </button>
+                        )}
+                        <button type="button" onClick={() => reset("edit", i)}>
+                          {t("Edit", "Modifier")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => reset("delete", i)}
+                        >
+                          {t("Delete", "Supprimer")}
+                        </button>
+                      </div>
+                    </fieldset>
+                  ))}
+                </section>
+              ))}
+            </div>
+          )}
+          {mode === "import" && !!imports.length && (
+            <div className="ob-pw-list">
+              {imports.map(({ entry, i }) => (
+                <label key={i} className="ob-pw-row">
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={chosen.has(i)}
+                    onChange={(e) => {
+                      const next = new Set(chosen)
+                      if (e.currentTarget.checked) next.add(i)
+                      else next.delete(i)
+                      select(next)
+                    }}
+                  />
+                  <span>
                     <strong>
                       <bdi>{entry.origin}</bdi>
                     </strong>
                     <br />
                     <bdi>{entry.username}</bdi>
                   </span>
-                )
-                return mode === "import" ? (
-                  <label key={i} className="ob-pw-row">
-                    <input
-                      type="checkbox"
-                      disabled={busy}
-                      checked={chosen.has(i)}
-                      onChange={(e) => {
-                        const next = new Set(chosen)
-                        if (e.currentTarget.checked) next.add(i)
-                        else next.delete(i)
-                        select(next)
-                      }}
-                    />
-                    {label}
-                  </label>
-                ) : (
-                  <div className="ob-pw-row" key={i}>
-                    {label}
-                    <button type="button" onClick={() => reset("edit", i)}>
-                      {t("Edit", "Modifier")}
-                    </button>
-                    <button type="button" onClick={() => reset("delete", i)}>
-                      {t("Delete", "Supprimer")}
-                    </button>
-                  </div>
-                )
-              })}
+                </label>
+              ))}
             </div>
           )}
           {mode === "import" && (
@@ -296,6 +388,12 @@ export function VaultEditor({
           <p>
             <bdi>{current.origin}</bdi> · <bdi>{current.username}</bdi>
           </p>
+          {successor && (
+            <p>
+              <bdi>{successor.username}</bdi>{" "}
+              {t("will become the default.", "deviendra le compte par défaut.")}
+            </p>
+          )}
           <button
             type="button"
             disabled={busy}
@@ -324,7 +422,7 @@ export function VaultEditor({
                   type="url"
                   autoComplete="off"
                   placeholder="https://example.com"
-                  defaultValue={origin ?? current?.origin}
+                  defaultValue={origin ?? current?.origin ?? addSite}
                   readOnly={!!origin}
                 />
               </label>
