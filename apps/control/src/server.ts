@@ -414,6 +414,7 @@ import {
   sessionBusy,
 } from "./thread-queue"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
+import { recordReviewRequest } from "./plugin-review-progress"
 import { splitThread } from "./thread-split"
 import {
   cleanupDeletedThread,
@@ -7805,6 +7806,7 @@ async function api(
         )
         let response: Response | undefined
         try {
+          const sentAt = Date.now()
           response = await proxy(
             req,
             base,
@@ -7812,6 +7814,8 @@ async function api(
             auth,
             JSON.stringify(outbound),
           )
+          if (response.ok && text.trim())
+            recordReviewRequest(db, user.id, promptedId, sentAt)
           return response
         } finally {
           if (deliveredText !== undefined)

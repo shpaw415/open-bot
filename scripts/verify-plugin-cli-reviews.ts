@@ -203,9 +203,9 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
   let invalidCheckpoint = true
   let retryUiPage = true
   const blocker =
-    "high: layout: src0.ts, missing label, inaccessible, add a label"
-  const pageBlocker = "high: navigation: missing keyboard handler, add one"
-  const laterBlocker = "high: focus: extra.ts, focus lost, restore focus"
+    "[label] src0.ts, missing label, inaccessible, add a label | why: missed: previous pass skipped the label"
+  const pageBlocker = "[keys] src0.ts, missing keyboard handler, add one | why: missed: checked pointer only"
+  const laterBlocker = "[focus] extra.ts, focus lost, restore focus | why: missed: checked only initial focus"
   const calls: { claude: boolean; body: string; tools: unknown }[] = []
   const models = Bun.serve({
     hostname: "127.0.0.1",

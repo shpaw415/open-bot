@@ -27,6 +27,13 @@ import { resolveDesktopDaemon } from "./desktop-daemon"
 import { opencodeExec } from "./docker"
 import { stepLimitReached, turnSteps } from "./effort"
 import { HttpError } from "./http-error"
+import {
+  findingInstructions,
+  nextReviewPolicy,
+  recordReviewAttempt,
+  type ReviewPolicy,
+  reviewProgress,
+} from "./plugin-review-progress"
 import type { ScopeRule } from "./personas"
 import {
   discardSnapshot,
@@ -145,6 +152,7 @@ type Round = {
   })[]
 }
 export type Review = {
+  policy?: ReviewPolicy
   effort?: ReviewEffort
   path: string
   revision: string
@@ -172,6 +180,8 @@ function reviews(db: Db, userId: string): Review[] {
 }
 function save(db: Db, userId: string, row: Review) {
   const kept = reviews(db, userId).filter((r) => r.path !== row.path)
+  if (row.policy && !db.getSetting(`plugin_review_requests:${userId}`))
+    db.setSetting(`plugin_review_requests:${userId}`, "[]")
   db.setSetting(key(userId), JSON.stringify([...kept, row].slice(-64)))
 }
 
@@ -609,6 +619,9 @@ export async function approvedSource(
         `First run ob-thread council close ${row.name}`,
         "review_open",
       )
+    const progress = row && reviewProgress(row)
+    if (progress?.stop)
+      throw new HttpError(409, progress.message!, "plugin_review_required", { progress })
     refusal("No closed, approved council for this revision")
   }
   return { ...source, ...(row.creatorId ? { creatorId: row.creatorId } : {}) }
@@ -877,6 +890,7 @@ async function start(
   callerSessionId: string,
   daemon: Daemon,
   effort: ReviewEffort,
+  newRequest: boolean,
 ) {
   const { base, headers } = daemon
   const resolved = await resolveDelegationCreator(base, headers, from, {
@@ -898,6 +912,7 @@ async function start(
     refusal(
       `Review already open: ${previous.name}; inspect its status before starting another`,
     )
+  const policy = nextReviewPolicy(db, user.id, creatorId, previous, newRequest)
   if (previous?.viewDir) await discardReviewView(user.id, previous.viewDir)
   const prior = historyRound(previous)
   const history = [
@@ -908,10 +923,14 @@ async function start(
   const changed = [
     ...new Set([...before.keys(), ...source.files.keys()]),
   ].filter((path) => before.get(path) !== source.files.get(path))
-  const focus =
-    prior && before.size && JSON.stringify(changed).length < 4000
-      ? JSON.stringify({ changed, prior })
-      : "Full review required"
+  const compare = !newRequest && prior && before.size && JSON.stringify(changed).length < 4000
+  // Pin instructions with this start. Existing signed briefs reconstruct from
+  // their own stored focus, including on a partial resume after an upgrade.
+  const focus = findingInstructions + " " + JSON.stringify({
+    scope: compare ? "Follow-up" : "Full review required",
+    ...(compare ? { changed } : {}),
+    ...(newRequest ? {} : { prior, previousRequired: policy.baseline?.required, previousChanges: policy.baseline?.changes }),
+  })
   const nonce = crypto.randomUUID()
   const name = `review-${source.manifest.id.slice(0, 26).replace(/-+$/, "").replace(/-+/g, "-")}-${nonce.slice(0, 8)}`
   const council = {
@@ -960,6 +979,7 @@ async function start(
       recordDelegation(db, user.id, "council", creatorId, sessionId, council.id)
     }
     const row: Review = {
+      policy,
       effort,
       history,
       focus,
@@ -996,10 +1016,11 @@ async function start(
       // viewDir intact so live reviewers can read it and council close /
       // finish --resume can reconcile cleanly.
       if (sent.some((result) => result.status === "fulfilled")) {
+        policy.dispatchFailures = members.filter((_, i) => sent[i].status === "rejected").map(m => m.sessionId)
         save(db, user.id, row)
         throw new HttpError(
           502,
-          `Review start incomplete. Inspect ob-thread council status ${name}, close it and start a fresh review`,
+          `Review start incomplete. Inspect ob-thread council status ${name}, then finish and recover missing reviewers once when idle.`,
           "review_start",
         )
       }
@@ -1016,18 +1037,30 @@ async function start(
       path: source.path,
       ...(viewDir ? { viewDir } : {}),
       previousRounds: history.length,
-      changed: focus === "Full review required" ? null : changed,
+      progress: reviewProgress(row),
+      changed: compare ? changed : null,
       ...(resolved.warning ? { warning: resolved.warning } : {}),
     }
   } catch (caught) {
-    if (caught instanceof HttpError) throw caught
+    if (caught instanceof HttpError && caught.code === "review_start") throw caught
+    discardUnsent(db, user.id, members, council.id)
     await discardReviewView(user.id, viewDir)
+    if (caught instanceof HttpError) throw caught
     throw new HttpError(
       502,
-      `Review start incomplete. Inspect ob-thread council status ${name}, close it and start a fresh review`,
+      "No reviewers started. Resolve the dispatch error before retrying.",
       "review_start",
     )
   }
+}
+
+function discardUnsent(db: Db, userId: string, members: Member[], newCouncil?: string) {
+  for (const member of members) {
+    db.deleteDelegationWatches(userId, member.sessionId)
+    db.clearThreadModel(userId, member.sessionId)
+    db.clearCouncilMember(userId, member.sessionId)
+  }
+  if (newCouncil) db.deleteCouncil(newCouncil, userId)
 }
 
 export type ReviewReportInspection =
@@ -1555,6 +1588,14 @@ async function resumeMissingRoles(
   daemon: Daemon,
   options?: FinishOptions,
 ) {
+  const progress = reviewProgress(row)
+  if (progress && !progress.canResume)
+    throw new HttpError(
+      409,
+      progress.message ?? "Recovery already dispatched for this revision. Inspect its status and finish it. Do not launch another retry.",
+      progress.stop ? "review_paused" : "review_recovery_used",
+      { progress, diagnostics: row.lastAttempt?.diagnostics },
+    )
   const { base, headers } = daemon
   const from = options?.from?.trim() || row.creatorId || ""
   const callerSessionId = options?.callerSessionId?.trim() || ""
@@ -1583,12 +1624,6 @@ async function resumeMissingRoles(
   if (!existingCouncil) {
     name = `review-${source.manifest.id.slice(0, 26).replace(/-+$/, "").replace(/-+/g, "-")}-${councilNonce.slice(0, 8)}`
     councilId = `plugin-review:${councilNonce}`
-    db.createCouncil({
-      id: councilId,
-      name,
-      userId: user.id,
-      createdAt: Date.now(),
-    })
   }
   const canUsePaginatedView =
     row.focus !== undefined &&
@@ -1627,7 +1662,10 @@ async function resumeMissingRoles(
     }
   }
   const created: Member[] = []
+  let failures: string[] = []
   try {
+    if (!existingCouncil)
+      db.createCouncil({ id: councilId, name, userId: user.id, createdAt: Date.now() })
     for (const role of rolesToRun) {
       const sessionId = await createSession(
         base,
@@ -1677,13 +1715,15 @@ async function resumeMissingRoles(
         ),
       ),
     )
-    if (sent.some((r) => r.status === "rejected"))
+    failures = created.filter((_, i) => sent[i].status === "rejected").map(m => m.sessionId)
+    if (failures.length === created.length)
       throw new HttpError(
         502,
-        `Review resume incomplete. Inspect ob-thread council status ${name}`,
+        "No replacement reviewer started. Resolve the dispatch error before retrying.",
         "review_resume",
       )
   } catch (error) {
+    discardUnsent(db, user.id, created, existingCouncil ? undefined : councilId)
     if (createdNewView) await discardReviewView(user.id, nextViewDir)
     throw error
   }
@@ -1696,6 +1736,11 @@ async function resumeMissingRoles(
   row.councilId = councilId
   row.name = name
   row.members = nextMembers
+  if (row.policy) {
+    row.policy.resumed = true
+    row.policy.dispatchFailures = failures
+    delete row.policy.completedAt
+  }
   if (nextViewDir) row.viewDir = nextViewDir
   else delete row.viewDir
   if (nextInventoryPages !== undefined) row.inventoryPages = nextInventoryPages
@@ -1704,11 +1749,21 @@ async function resumeMissingRoles(
   delete row.approvedAt
   // Saved reports remain available, but this roster has no outcome yet.
   delete row.outcome
+  // Old diagnostics refer to superseded sessions, not this roster.
+  delete row.lastAttempt
   save(db, user.id, row)
   if (oldViewDir && oldViewDir !== nextViewDir)
     await discardReviewView(user.id, oldViewDir)
+  if (failures.length)
+    throw new HttpError(
+      502,
+      `Some replacement reviewers failed to start. Wait for idle, run finish and close ${name}. Do not retry.`,
+      "review_resume",
+      { progress: reviewProgress(row) },
+    )
   return {
     resumed: true,
+    progress: reviewProgress(row),
     name: row.name,
     councilId: row.councilId,
     revision: row.revision,
@@ -1796,6 +1851,7 @@ async function finish(
         path: row.path,
         source: "receipt",
         diagnostics,
+        progress: reviewProgress(row),
       }
     }
     if (options?.resume) {
@@ -1853,12 +1909,20 @@ async function finish(
       revision: source.revision,
       diagnostics,
     }
+    recordReviewAttempt(row)
     save(db, user.id, row)
+    const progress = reviewProgress(row)
+    if (progress?.stop)
+      throw new HttpError(409, progress.message!, "review_paused", { progress, diagnostics })
     throw new HttpError(
       409,
-      `Review council ${row.name} is already closed without complete recorded approvals (${formatDiagnosticSummary(diagnostics)}). Run ob-plugin council finish ${row.path} --resume to rerun only missing roles.`,
+      `Review council ${row.name} is already closed without complete recorded approvals (${formatDiagnosticSummary(diagnostics)}). ` +
+        (progress?.canResume === false
+          ? "Recovery already used. Inspect council history before editing."
+          : `Run ob-plugin council finish ${row.path} --resume to rerun only missing roles.`),
       "review_membership_changed",
       {
+        progress,
         revision: row.revision,
         council: row.name,
         diagnostics,
@@ -2091,6 +2155,33 @@ async function finish(
       resume,
     )
     if (obs.running !== false) canResume = false
+    // Once the replacement's grace period has elapsed there is no further
+    // dispatch. Record the quiet failure so the idle council can be closed.
+    if (
+      row.policy?.resumed &&
+      map &&
+      obs.running === false &&
+      (obs.state === "stalled" || obs.state === "never_started")
+    ) {
+      diagnostics.push({
+        role: m.role,
+        sessionId: m.sessionId,
+        status: "invalid_report",
+        reason: `session_${obs.state}`,
+        detail: "The replacement reviewer did not complete its turn.",
+      })
+      continue
+    }
+    if (map && obs.state === "never_started" && row.policy?.dispatchFailures?.includes(m.sessionId)) {
+      diagnostics.push({
+        role: m.role,
+        sessionId: m.sessionId,
+        status: "invalid_report",
+        reason: "review_bridge_failed",
+        detail: "Reviewer dispatch failed and the session never started.",
+      })
+      continue
+    }
     if (!map || obs.state !== "idle") {
       diagnostics.push({
         role: m.role,
@@ -2238,9 +2329,18 @@ async function finish(
     delete row.outcome
     delete row.approvedAt
   }
+  recordReviewAttempt(row)
+  const progress = reviewProgress(row)
   save(db, user.id, row)
 
   if (missingRoles.length) {
+    if (progress?.stop)
+      throw new HttpError(409, progress.message!, "review_paused", {
+        revision: row.revision,
+        council: row.name,
+        progress,
+        diagnostics,
+      })
     if (options?.resume && canResume) {
       return resumeMissingRoles(
         db,
@@ -2259,6 +2359,7 @@ async function finish(
         `Review membership changed (${summary}). Run ob-plugin council finish ${row.path} --resume to rerun only missing roles, or --rebind ROLE=SESSION.`,
         "review_membership_changed",
         {
+          progress,
           revision: row.revision,
           council: row.name,
           diagnostics,
@@ -2269,6 +2370,7 @@ async function finish(
       `Missing clean approval from ${missingRoles.join(", ")} (${summary}); inspect ob-plugin council show ${row.path} or ob-thread council status ${row.name}`,
       "review_incomplete",
       {
+        progress,
         revision: row.revision,
         council: row.name,
         diagnostics,
@@ -2284,6 +2386,7 @@ async function finish(
     approvedAt: row.approvedAt,
     path: row.path,
     ...(usedReceipt ? { source: "receipt" } : {}),
+    progress,
     diagnostics,
   }
 }
@@ -2369,7 +2472,28 @@ function reportSummary(r: CurrentReport) {
 
 // Two concurrent resume requests must never dispatch competing replacements
 // while the first is still registering sessions under the same council ID.
-const finishingReviews = new Set<string>()
+const changingReviews = new Set<string>()
+
+// Each command checks confinement and gets its own throwaway copy. Nothing
+// written by a test can affect the compiler or the reviewed snapshot.
+async function offlineCheck(userId: string, snapshot: string, command: string[]) {
+  const result = await opencodeExec(
+    userId,
+    [
+      "sh", "-ec",
+      `cd "$1"
+       shift
+       /usr/bin/ob-sandbox check
+       exec /usr/bin/ob-sandbox run --timeout 30 --copy -- "$@"`,
+      "test", snapshot, ...command,
+    ],
+    45_000,
+  )
+  return {
+    code: result.code,
+    output: redactSecrets(`${result.stdout}\n${result.stderr}`).slice(-3000),
+  }
+}
 
 export async function pluginCouncil(
   db: Db,
@@ -2377,6 +2501,9 @@ export async function pluginCouncil(
   body: Record<string, unknown>,
 ) {
   const path = String(body.path ?? "")
+  if (body.newRequest !== undefined &&
+      (body.action !== "start" || typeof body.newRequest !== "boolean"))
+    throw new HttpError(400, "Only start accepts a new request", "review_request")
   if (
     body.effort !== undefined &&
     (body.action !== "start" || !isReviewEffort(body.effort))
@@ -2390,6 +2517,7 @@ export async function pluginCouncil(
     const row = reviews(db, user.id).find((r) => r.path === path)
     const latest = historyRound(row)
     return {
+      progress: row && reviewProgress(row),
       summary: row ? currentReports(row).map(reportSummary) : [],
       rounds: [...(row?.history ?? []), ...(latest ? [latest] : [])],
     }
@@ -2410,6 +2538,7 @@ export async function pluginCouncil(
       )
     return {
       found: true,
+      progress: reviewProgress(row),
       effort: row.effort,
       path: row.path,
       revision: row.revision,
@@ -2449,26 +2578,23 @@ export async function pluginCouncil(
       refusal("Stale test review")
     }
     try {
-      const result = await opencodeExec(
-        user.id,
-        [
-          "sh",
-          "-ec",
-          `cd "$1"
-        /usr/bin/ob-sandbox check
-        exec /usr/bin/ob-sandbox run --timeout 30 --copy -- bun test`,
-          "test",
-          frozen.snapshot,
-        ],
-        45000,
-      )
+      const types = frozen.files.has("tsconfig.json")
+        ? await offlineCheck(user.id, frozen.snapshot, [
+            "/opt/open-bot/ts/node_modules/.bin/tsc", "--noEmit", "-p", "tsconfig.json",
+          ])
+        : null
+      const tests = await offlineCheck(user.id, frozen.snapshot, [
+        "/usr/local/bin/bun", "--install=disable", "--no-env-file",
+        "--config=/opt/open-bot/empty-bunfig.toml",
+        "--tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json", "test",
+      ])
       return {
         revision: frozen.revision,
         offlineOnly: true,
-        code: result.code,
-        output: redactSecrets(`${result.stdout}\n${result.stderr}`).slice(
-          -6000,
-        ),
+        code: types && types.code !== 0 ? types.code : tests.code,
+        typecheckCode: types?.code ?? null,
+        testCode: tests.code,
+        output: `TypeScript (${types?.code ?? "no tsconfig.json"})\n${types?.output ?? ""}\nBun tests (${tests.code})\n${tests.output}`,
       }
     } finally {
       await discardSnapshot(user.id, frozen.snapshot)
@@ -2484,19 +2610,7 @@ export async function pluginCouncil(
   const daemon = await resolveDesktopDaemon(db, user)
   if (!daemon.ready)
     throw new HttpError(daemon.status, daemon.error, "review_desktop")
-  if (body.action === "start")
-    return start(
-      db,
-      user,
-      source,
-      String(body.from ?? "").trim(),
-      typeof body.callerSessionId === "string"
-        ? body.callerSessionId.trim()
-        : "",
-      daemon,
-      isReviewEffort(body.effort) ? body.effort : "high",
-    )
-  if (body.action === "finish" || body.action === "resume") {
+  if (body.action === "start" || body.action === "finish" || body.action === "resume") {
     const rawRebind =
       body.rebind &&
       typeof body.rebind === "object" &&
@@ -2512,14 +2626,23 @@ export async function pluginCouncil(
         )
       : undefined
     const lock = `${user.id}\0${source.path}`
-    if (finishingReviews.has(lock))
+    if (changingReviews.has(lock))
       throw new HttpError(
         409,
-        "Review finalization already in progress",
+        "A review operation is already in progress",
         "review_in_progress",
       )
-    finishingReviews.add(lock)
+    changingReviews.add(lock)
     try {
+      if (body.action === "start")
+        return await start(
+          db, user, source,
+          String(body.from ?? "").trim(),
+          typeof body.callerSessionId === "string" ? body.callerSessionId.trim() : "",
+          daemon,
+          isReviewEffort(body.effort) ? body.effort : "high",
+          body.newRequest === true,
+        )
       return await finish(db, user, source, daemon, {
         rebind,
         resume: body.action === "resume" || body.resume === true,
@@ -2530,7 +2653,7 @@ export async function pluginCouncil(
             : undefined,
       })
     } finally {
-      finishingReviews.delete(lock)
+      changingReviews.delete(lock)
     }
   }
   throw new HttpError(

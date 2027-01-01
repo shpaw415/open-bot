@@ -1054,6 +1054,8 @@ describe("built-in roster", () => {
     expect(instruction).toContain("Good practices")
     expect(instruction).toContain("UI/UX for any dashboard or textbox")
     expect(instruction).toContain("Before executing any plugin code")
+    expect(instruction).toContain("Stop if paused")
+    expect(instruction).toContain("Defer polish at target")
     expect(instruction.length).toBeLessThan(2000)
   })
 

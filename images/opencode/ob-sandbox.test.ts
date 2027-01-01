@@ -196,6 +196,24 @@ test("private scratch", () => {
 TEST
 ob-sandbox check
 ob-plugin doctor .
+# The council diagnostic must resolve the desktop module even in a project
+# without path aliases. Bun can run a passing test with a type error.
+mkdir diagnostic
+(
+  cd diagnostic
+  echo '{"compilerOptions":{"noEmit":true,"types":[],"skipLibCheck":true},"files":["bad.ts"]}' >tsconfig.json
+  echo 'const value: number = "wrong"' >bad.ts
+  cat > module.test.ts <<'TEST'
+import { expect, test } from "bun:test"
+import { verifyPluginServer } from "@open-bot/plugin-server"
+test("framework import", () => expect(typeof verifyPluginServer).toBe("function"))
+TEST
+  status=0
+  /usr/bin/ob-sandbox run --timeout 30 --copy -- /opt/open-bot/ts/node_modules/.bin/tsc --noEmit -p tsconfig.json >types.log || status=$?
+  test "$status" != 0
+  grep 'TS2322' types.log
+  /usr/bin/ob-sandbox run --timeout 30 --copy -- /usr/local/bin/bun --install=disable --no-env-file --config=/opt/open-bot/empty-bunfig.toml --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json test
+)
 test "$(cat /tmp/opencode/sentinel)" = desktop
 test "$(stat -c %U:%a /tmp/opencode)" = agent:755
 ob-sandbox run --mem 64 -- sh -ec '

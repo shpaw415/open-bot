@@ -4132,6 +4132,36 @@ test("council history leads with each verdict and show selects a role (#391)", a
   }
 })
 
+test("council displays the stop reason and finding IDs, including on a failed finish", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-review-progress-"))
+  try {
+    const progress = {
+      corrections: 2, remaining: 4, stalled: 2, stop: "stalled", message: "Stop editing.",
+      findings: { added: ["UI/UX/menu"], remaining: [], resolved: ["Security/page"], unjustified: [], truncated: false },
+    }
+    const receipt = { error: progress.message, code: "review_paused", progress }
+    const bin = fakeCurl(home, JSON.stringify(receipt))
+    const args = ["council", "finish", home]
+    const failed = await run(home, args, bin)
+    expect(failed.code).toBe(1)
+    expect(failed.stderr).toContain("Stop editing.")
+    expect(failed.stderr).toContain("remaining 4")
+    expect(failed.stderr).toContain("resolved: Security/page")
+    const json = await run(home, [...args, "--json"], bin)
+    expect(json.code).toBe(1)
+    expect(JSON.parse(json.stdout)).toEqual(receipt)
+    fakeCurl(home, JSON.stringify({ found: true, name: "review", revision: "abc", reports: [], rounds: [], progress }))
+    for (const action of ["history", "show"]) {
+      const shown = await run(home, ["council", action, home], bin)
+      expect(shown.code, shown.stderr).toBe(0)
+      expect(shown.stdout).toContain("Stop editing.")
+      expect(shown.stdout).toContain("added: UI/UX/menu")
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin council start forwards OPEN_BOT_SESSION_ID and surfaces warnings", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-council-"))
   try {
@@ -4166,6 +4196,10 @@ test("ob-plugin council start forwards OPEN_BOT_SESSION_ID and surfaces warnings
       from: "ses_orig",
       callerSessionId: "ses_fork",
     })
+    const fresh = ["council", "start", dir, "--new-request", "--from", "ses_orig"]
+    expect((await run(home, fresh, bin)).code).toBe(0)
+    expect(JSON.parse(readFileSync(join(home, "curl.body"), "utf8")).newRequest).toBe(true)
+    expect((await run(home, [...fresh, "--new-request"], bin)).code).toBe(2)
     for (const effort of ["minimal", "medium", "high"]) {
       const args = [
         "council",

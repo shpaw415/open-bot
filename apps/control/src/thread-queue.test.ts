@@ -811,6 +811,30 @@ describe("Send Now", () => {
     })
   }
 
+  test("only delivered user messages signal a new review request, never queued system notices", async () => {
+    const { db, hub, send, phase } = fixture()
+    const key = "plugin_review_requests:wake"
+    db.setSetting(key, "[]")
+    phase.mockResolvedValue("running")
+    const flush = () => flushThreadQueue(db, hub, "wake", "s")
+    send.mockResolvedValueOnce(false)
+    await flush()
+    expect(db.getSetting(key)).toBe("[]")
+    for (const id of ["other", "selected"]) db.deleteThreadQueueItem("wake", id)
+    db.enqueueThreadMessage({
+      id: "notice", userId: "wake", sessionId: "s", text: "automatic notice", files: "[]",
+      createdAt: 1, meta: JSON.stringify({ kind: "notice" }),
+    })
+    await flush()
+    expect(db.getSetting(key)).toBe("[]")
+    db.enqueueThreadMessage({
+      id: "personal", userId: "wake", sessionId: "s", text: "new task", files: "[]", createdAt: 2,
+    })
+    await flush()
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(JSON.parse(db.getSetting(key)!)).toEqual([{ sessionId: "s", at: expect.any(Number) }])
+  })
+
   test("only an explicit send wakes; the ready drain cannot double-send", async () => {
     const { db, hub, wake, send, daemon, now } = fixture()
     await flushThreadQueue(db, hub, "wake", "s")

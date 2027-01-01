@@ -974,6 +974,9 @@ describe("dispatchDelegationWakes", () => {
 
     expect(store.queue[0]?.text).toContain("preliminary inspection")
     expect(store.queue[0]?.text).toContain("one targeted --resume")
+    expect(store.queue[0]?.text).toContain("Never use --new-request on a wake")
+    expect(store.queue[0]?.text).toContain("ob-plugin council test DIR")
+    expect(store.queue[0]?.text).toContain("If paused, stop")
     expect(store.queue[0]?.text).toContain("ob-plugin validate DIR")
     store.watches.pop() // closing the review removes its reviewer watch
     await idle("author")

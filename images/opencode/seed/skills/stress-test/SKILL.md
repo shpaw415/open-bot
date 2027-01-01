@@ -46,7 +46,7 @@ Anything broken — an error, a wrong result, confusing output, a step you had t
 
 ## 4. Iterate until satisfactory
 
-For each round, stop previews, fix the checkout and set the intended version first. **Before any test, reinstall or dev publish**, get a fresh council for the changed files (`plugin-creator/review.md`): `ob-plugin council start DIR --from SESSION --effort LEVEL` using the same effort recorded in `DIRECTIVE.md`, inspect every score and requested change on wake, `ob-plugin council finish DIR`, then `ob-thread council close NAME`. Repeat the isolated test ladder on that exact revision. Reinstall with `ob-plugin install --path ~/plugins-create/NAME` and verify the installed snapshot.
+Before any edit check `ob-plugin council history DIR`. Stress fixes share the original correction budget. If paused or out of rounds, stop and report the remaining failures. Otherwise stop previews, batch the fixes and set the intended version first. **Before any test, reinstall or dev publish**, get a fresh council for the changed files (`plugin-creator/review.md`): `ob-plugin council start DIR --from SESSION --effort LEVEL` using the same effort recorded in `DIRECTIVE.md`, inspect every score and requested change on wake, `ob-plugin council finish DIR`, then `ob-thread council close NAME`. Repeat the isolated test ladder on that exact revision. Reinstall with `ob-plugin install --path ~/plugins-create/NAME` and verify the installed snapshot.
 
 Then re-run the case that failed **and** the whole plan again (regression). Cap at 3 rounds. If cases still fail, report them. A version bump also needs fresh approval. Verify the revision again before hand-over and summarize each role's verdict, fixes and remaining unverified checks.
 
