@@ -98,6 +98,24 @@ describe("sandbox profile validation", () => {
 })
 
 describe("generated opencode config", () => {
+  test("both sandbox profiles require typed source in the prompt and installed instructions", () => {
+    for (const profile of [LOCKED_SANDBOX_PROFILE, CODE_SANDBOX_PROFILE]) {
+      const config = configFor(profile)
+      expect(config.instructions).toContain("/home/sandbox/.config/opencode/AGENTS.md")
+      for (const text of [config.agent.sandbox.prompt, sandboxAgentsMd(profile)]) {
+        expect(text).toContain(
+          "In every persona, always write code and scripts in a statically typed language",
+        )
+        expect(text).toContain("inline snippets and one-offs")
+        expect(text).toContain("strict TypeScript")
+        expect(text).toContain("Compile JavaScript from TypeScript")
+        expect(text).toContain("Rust or Blood for compiled programs")
+        expect(text).toContain("Never fall back to untyped source")
+        expect(text).toContain("run the type checker when available and permitted")
+      }
+    }
+  })
+
   test("locked profile: no bash, no skill tool, workspace-only writes", () => {
     const config = configFor()
     const agent = config.agent.sandbox

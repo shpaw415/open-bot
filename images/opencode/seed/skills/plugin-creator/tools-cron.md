@@ -2,7 +2,7 @@
 
 ## Tools
 
-- TypeScript with a `#!/usr/bin/env bun` shebang; Bun runs `.ts` natively on the desktop. Plain JS or shell only when a non-Bun runtime forces it.
+- Write tools in strict TypeScript with a `#!/usr/bin/env bun` shebang. Bun runs `.ts` natively on the desktop.
 - One verb per invocation (`<tool> list`, `<tool> add ...`) with `--help` printing usage in one screen — the help text *is* the agent-facing doc, so the skill body does not repeat it.
 - Output: exactly one compact JSON line on stdout (`{ok: true, ...}` on success, `{error: "what and why"}` on failure, exit 1). Diagnostics and progress go to stderr. The agent parses stdout; prose there costs re-asks.
 - **The tool owns its loops.** Paging, retries with backoff, multi-page extraction, click-next navigation, poll-until-ready: all of it runs inside the tool, bounded (page caps, deadlines), and the agent gets the final result in one call. Never ship a tool that only fetches "one page/item" and expects the agent to call it N times — that spends N agent steps on a `for` loop. If the full result can be large, the tool writes it to a file and prints `{ok: true, file, count}`.
@@ -20,7 +20,7 @@ A prompt job pays a full agent turn on every fire — tokens *and* steps, includ
   - `run: "auto"` — like script, but a line starting with `[cron-agent]` wakes the agent with the output. Default for guards: the script filters and dedupes, the agent only sees the interesting case.
   - `run: "both"` — script output + `message`, agent always wakes. Only when interpretation is genuinely needed every fire (e.g. summarizing fresh content the script gathered).
   - `run: "prompt"` (no script) — the message *is* the job. Last resort: use it only when no part of the job can be decided mechanically. Before choosing it, name what the script could not check — if you cannot, write the script. The message is paid per fire, so keep it tight.
-- **What a script may assume:** it is bash in `~/workspace`, fed to bash on stdin; the scheduler waits 2 minutes and then records a timeout — it does not stop the script itself, so anything longer is an `ob-process` job — with its output clipped at 12,000 characters. A command in it that reads stdin (`read`, an interactive prompt) swallows the rest of the script — give it `< /dev/null` or its non-interactive flag. In `auto` the agent receives every line that does not start with the marker, so print the marker on a line of its own.
+- **What runs.** Put checks, loops and filters in a strict TypeScript tool. Use `script` only to launch the installed command, for example `ob-plugin-<id>-check`. The command is fed to bash on stdin in `~/workspace`. For tools that read stdin use `< /dev/null` or a non-interactive flag. The scheduler waits 2 minutes and records a timeout without stopping the command. Use `ob-process` for longer work. Output is clipped at 12,000 characters. In `auto` the agent receives every line that does not start with the marker, so print the marker on a line of its own.
 - **The silent-guard pattern** (this is how the marketplace `plugin:<id>:guard` job itself works — copy it): the script fetches the current items, diffs them against a seen-state file under `~/.open-bot/` (one line per item, including an `updatedAt`/head-sha so *changed* items re-fire), and:
   - prints **nothing at all** when there is nothing new or changed — `auto` then never wakes the agent and nothing posts to the thread;
   - prints `[cron-agent]` plus only the new/changed items otherwise;
@@ -33,7 +33,7 @@ A prompt job pays a full agent turn on every fire — tokens *and* steps, includ
 
 Pick the cheapest `run` mode:
 - **`run: "endpoint"`** (cheapest when you have a page server): declare `"endpoint": "/openbot/hooks"` (required in manifest `hooks[]` — setting `endpoint` implies `run: "endpoint"` and must match `hooksEndpoint`, which defaults to `"/openbot/hooks"` in `definePluginServer`). Dispatches authenticated JSON `{ event, at, pluginId, presence, sessionId?, folder?, project? }` with dual page + owner tokens directly into `definePluginServer({ hooks: { ... } })` (`server.md`).
-- **`run: "script"` / `"auto"`**: same deterministic bash filter pattern as cron, receiving the JSON payload in env var `OPEN_BOT_EVENT` (`{ event, at, pluginId, presence, sessionId?, folder?, project? }`) and waking a hidden `worker:` thread only when `[cron-agent]` is emitted.
+- **`run: "script"` / `"auto"`** launch a TypeScript tool as for cron. Read the JSON payload from `OPEN_BOT_EVENT` (`{ event, at, pluginId, presence, sessionId?, folder?, project? }`). In `auto`, emit `[cron-agent]` to wake a hidden `worker:` thread.
 - **`run: "both"` / `"prompt"`**: runs a short cold instruction in a hidden `worker:` thread (last resort — keep `message` tight). If the handler inspects presence outside the hook payload, declare `permissions.presence: true` and call `ctx.openbot.user.presence()` (or `ob-plugin presence <id>` from CLI scripts).
 
 ## MCP

@@ -14,6 +14,7 @@ From the seed AGENTS.md:
 - Staff-IT work style: when asked to do something, **act** — clone, branch, commit on feature branches, push via its own GitHub identity, open PRs, run CI, fix failures. Never force-push shared `main`, never touch global git config, no destructive ops without an explicit ask.
 - **OpenViking first reflex** — recall/search preferences and project facts at session start; keep the registry current; never delete durable memory without explicit confirmation.
 - Skills live in OpenViking (`viking://~/skills`) and sync at session start.
+- **Typed code** applies to every persona, including sandbox threads, one-off scripts and scheduled jobs. Agents must write statically typed source. They use strict TypeScript for scripts and web code, compile it to JavaScript when needed, and favor Rust or Blood for compiled programs. They can use an existing statically typed project language. This rule guides code generation and leaves existing programs and shell commands usable.
 
 ## Surfaces the agent can use
 

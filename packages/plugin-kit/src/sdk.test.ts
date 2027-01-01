@@ -31,11 +31,12 @@ test("the plugin-creator Desktop Mode example handles discovery, refusal and cle
   const card = await Bun.file(new URL(
     "../../../images/opencode/seed/skills/plugin-creator/desktop-mode.md", import.meta.url,
   )).text()
-  const source = /```js\n([\s\S]*?)\n```/.exec(card)?.[1]
+  const source = /```ts\n([\s\S]*?)\n```/.exec(card)?.[1]
   if (!source) throw new Error("Missing desktop-mode.md example")
   const button = Object.assign(new EventTarget(), { hidden: false, disabled: false })
   const message = { textContent: "" }
-  const bindSnap = new Function(source + "\nreturn bindSnap")() as (
+  const compiled = new Bun.Transpiler({ loader: "ts" }).transformSync(source)
+  const bindSnap = new Function(compiled + "\nreturn bindSnap")() as (
     api: OpenBot | undefined, element: typeof button, status: typeof message,
   ) => Promise<() => void>
   const { frame, send, requests, inject } = bridgeFixture()
