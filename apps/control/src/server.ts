@@ -1844,6 +1844,7 @@ async function applyVaultChange(
           auth.viking,
           auth.chatKeys,
           auth.teamOpencodeAuth,
+          db,
         )
       } catch (error) {
         const message = error instanceof Error ? error.message : ""
@@ -2044,6 +2045,7 @@ async function ensure(user: User, db: Db) {
     resolveDesktopSharedVikingMode(db),
     resolveUserSharedProjectMounts(db, user.id),
     auth.mode,
+    db,
   )
   await ensureEssentialPacks(db, user.id)
   opencodeBases.delete(user.id)
@@ -4411,6 +4413,7 @@ async function api(
         resolveDesktopSharedVikingMode(db),
         resolveUserSharedProjectMounts(db, user.id),
         auth.mode,
+        db,
       ).catch(() => {})
       db.touchDesktop(user.id)
     }
@@ -5412,6 +5415,7 @@ async function api(
           auth.viking,
           auth.chatKeys,
           auth.teamOpencodeAuth,
+          db,
         )
       } catch (error) {
         applied = false

@@ -24,6 +24,7 @@ import {
   withDesktopDestroyed,
   withDesktopStopped,
 } from "./docker"
+import { requireUnmanagedStorage } from "./disk-policy"
 import { dataDir } from "./env"
 import type { EventHub } from "./events"
 import { resolveDesktopProviders } from "./key-vault"
@@ -122,6 +123,7 @@ export async function resetDesktop(
   hub?: EventHub,
 ): Promise<string> {
   db.assertLocalBackup()
+  await requireUnmanagedStorage(db, [userId])
   if (options.backup) {
     await createBackup({
       db,
@@ -171,6 +173,7 @@ export async function resetDesktop(
           resolveDesktopSharedVikingMode(db),
           resolveUserSharedProjectMounts(db, userId),
           auth.mode,
+          db,
         )
       } catch (error) {
         const msg = error instanceof Error ? error.message : "restart failed"
@@ -215,6 +218,7 @@ export async function restoreDesktopVolumes(
         includeControlDb: false,
       })
     }
+    await requireUnmanagedStorage(db, [userId])
     const passphrase =
       options.passphrase ?? loadBackupConfig(db).encryptionPassphrase ?? null
     const wasRunning = (await desktopPhase(userId)) === "running"
@@ -262,6 +266,7 @@ export async function restoreDesktopVolumes(
             resolveDesktopSharedVikingMode(db),
             resolveUserSharedProjectMounts(db, userId),
             auth.mode,
+            db,
           )
           // If personal OpenViking was restored after a desktop reset rotated
           // vikingKey, re-seed the desktop/agent user key so OpenCode doesn't 401.
@@ -395,6 +400,7 @@ export function startSharedProjectRestore(
                 resolveDesktopSharedVikingMode(db),
                 resolveUserSharedProjectMounts(db, userId),
                 auth.mode,
+                db,
               )
             } catch (err) {
               restartErrors.push(
@@ -420,8 +426,14 @@ export function startSharedProjectRestore(
  * sqlite database, and exit. Compose restarts the container, which re-seeds
  * the default admin. Backups under /data/backups are kept.
  */
-export async function factoryResetControl(db: Db): Promise<string> {
+export async function factoryResetControl(
+  db: Db,
+  onStart?: () => void,
+): Promise<string> {
   db.assertLocalBackup()
+  await requireUnmanagedStorage(db, db.desktopUserIds())
+  db.assertLocalBackup()
+  onStart?.()
   const errors: string[] = []
   for (const userId of db.desktopUserIds()) {
     db.assertLocalBackup()
@@ -507,8 +519,9 @@ export function startFactoryReset(
       })
     }
     db.assertLocalBackup()
-    resetStarted = true
-    await factoryResetControl(db)
+    await factoryResetControl(db, () => {
+      resetStarted = true
+    })
     return "factory reset complete"
   }).finally(() => {
     if (!resetStarted) return

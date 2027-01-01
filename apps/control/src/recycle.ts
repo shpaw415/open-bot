@@ -1,3 +1,4 @@
+import { verifyRunningDisks } from "./disk-policy"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
@@ -46,6 +47,7 @@ if (!existsSync("/.dockerenv") && process.env.OPEN_BOT_IN_DOCKER !== "1") {
 }
 
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
+await verifyRunningDisks(db)
 ensureTeamVikingOverlay(db)
 for (const admin of db
   .listUsers()
@@ -157,6 +159,7 @@ for (const userId of db.desktopUserIds()) {
       resolveDesktopSharedVikingMode(db),
       resolveUserSharedProjectMounts(db, userId),
       auth.mode,
+      db,
     )
     await pushTeamOpencodeAuth(db, userId).catch(() => null)
     db.touchDesktop(userId)

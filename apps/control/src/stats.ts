@@ -1,6 +1,8 @@
 import { cpus } from "node:os"
 import type { Db } from "@open-bot/db"
-import { desktopExec, desktopPhase } from "./docker"
+import { diskLimit, type DiskPolicy } from "./disk-policy"
+import { GIB, inspectDisk } from "./disk-storage"
+import { desktopExec, desktopPhase, parseSharedProjectMounts } from "./docker"
 import { names } from "./env"
 import type { EventHub } from "./events"
 import {
@@ -10,8 +12,7 @@ import {
 } from "./maintenance"
 import { sh } from "./shell"
 
-export const DISK_CAP_KEY = "desktop_disk_max_gb"
-export const MAX_DISK_CAP_GB = 1_000_000
+export { effectiveDiskMaxGb } from "./disk-policy"
 
 // The desktop's RAM is a cgroup cap; Chromium renderers start dying
 // ("Aw Snap") as usage closes on it, with no other signal. The sampler
@@ -25,6 +26,8 @@ export type DesktopSample = {
   at: number
   diskUsed: number
   diskTotal: number
+  hardGb?: number
+  diskFull?: boolean
   memUsed: number
   memMax: number
   cpuPercent: number
@@ -35,6 +38,7 @@ export type HardwareStats = {
   phase: Awaited<ReturnType<typeof desktopPhase>>
   cached: boolean
   sample: DesktopSample | null
+  diskPolicy: DiskPolicy
   diskMaxBytes: number | null
   history: DesktopSample[]
 }
@@ -84,27 +88,6 @@ async function sweepTabs(userId: string): Promise<void> {
   ).catch(() => undefined)
 }
 
-export function desktopDiskMaxGb(db: Db) {
-  const raw = db.getSetting(DISK_CAP_KEY)
-  const value = raw === null ? 0 : Number(raw)
-  if (!Number.isFinite(value) || value <= 0) return 0
-  return Math.min(Math.floor(value), MAX_DISK_CAP_GB)
-}
-
-/**
- * The Hardware-view disk cap for one user: the admin-set per-user cap wins
- * over the host-wide "Desktop disk max"; 0 on both means full disk
- * (diskMaxBytes null). Caps are display-only — nothing is enforced or pruned.
- */
-export function effectiveDiskMaxGb(
-  userGb: number | null | undefined,
-  hostGb: number,
-) {
-  const user = userGb != null && userGb > 0 ? Math.floor(userGb) : 0
-  if (user > 0) return Math.min(user, MAX_DISK_CAP_GB)
-  return hostGb
-}
-
 const BYTE_UNITS: Record<string, number> = {
   b: 1,
   kb: 1000,
@@ -149,28 +132,16 @@ function probe(args: string[]) {
   return sh(args, undefined, PROBE_TIMEOUT_MS)
 }
 
-async function readDesktopSample(
-  userId: string,
-): Promise<DesktopSample | null> {
+async function diskUsage(userId: string, hard: number, inspection: string) {
+  if (hard) {
+    const { capacity, used, full } = await inspectDisk(userId, hard)
+    return { diskTotal: capacity, diskUsed: used, diskFull: full, hardGb: hard }
+  }
+  // An unmounted folder under workspace/shared still consumes private space.
+  const projects = parseSharedProjectMounts(inspection.split("\n")[1] ?? "[]")
+  if (!projects) return null
   const n = names(userId)
-  const [stats, inspect, disk, size, usage] = await Promise.all([
-    probe([
-      "docker",
-      "stats",
-      "--no-stream",
-      "--format",
-      "{{json .}}",
-      n.opencode,
-    ]),
-    probe([
-      "docker",
-      "inspect",
-      "-f",
-      "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}",
-      n.opencode,
-    ]),
-    // df sees the host drive through the overlay; the desktop's own footprint
-    // is its writable layer plus the volumes it writes to.
+  const [disk, size, usage] = await Promise.all([
     desktopExec(userId, "opencode", ["df", "-PB1", "/"], PROBE_TIMEOUT_MS),
     probe([
       "docker",
@@ -181,32 +152,60 @@ async function readDesktopSample(
       "--format",
       "{{.Size}}",
     ]),
+    // Team mounts can share the same device as the personal home.
     probe([
       "docker",
       "exec",
       "-u",
       "root",
       n.opencode,
-      // Killing the host Docker client alone would leave du walking the disk.
       "timeout",
       "-k",
       "1s",
       "12s",
       "du",
-      "-sb",
+      "-sbx",
+      ...projects.map(({ mountPath }) => `--exclude=${mountPath}`),
       "/home/agent",
       "/usr/local",
     ]),
   ])
-  if (
-    stats.code !== 0 ||
-    inspect.code !== 0 ||
-    disk.code !== 0 ||
-    size.code !== 0 ||
-    usage.code === 124 ||
-    usage.code === 137
+  if (disk.code || size.code || usage.code) return null
+  const diskTotal = Number(
+    disk.stdout.trim().split("\n").at(-1)?.split(/\s+/)[1],
   )
-    return null
+  const layer = parseBytes(size.stdout.trim().split("(")[0] ?? "")
+  const volumes = parseDuTotal(usage.stdout)
+  if (!(diskTotal > 0) || layer === null || !volumes) return null
+  return { diskTotal, diskUsed: layer + volumes }
+}
+
+async function readDesktopSample(
+  userId: string,
+  hard: number,
+): Promise<DesktopSample | null> {
+  const n = names(userId)
+  const statsRequest = probe([
+    "docker",
+    "stats",
+    "--no-stream",
+    "--format",
+    "{{json .}}",
+    n.opencode,
+  ])
+  const inspection = probe([
+    "docker",
+    "inspect",
+    "-f",
+    "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}\n{{json .Mounts}}",
+    n.opencode,
+  ])
+  const [stats, inspect, disk] = await Promise.all([
+    statsRequest,
+    inspection,
+    inspection.then(({ stdout }) => diskUsage(userId, hard, stdout)),
+  ])
+  if (stats.code !== 0 || inspect.code !== 0 || !disk) return null
   let memUsed: number | null
   let memLimit = 0
   let cpuPercent = 0
@@ -228,17 +227,10 @@ async function readDesktopSample(
   const nanoCpus = Number(nanoCpusRaw)
   const memMax = memoryMax > 0 ? memoryMax : memLimit
   const cpuCores = nanoCpus > 0 ? nanoCpus / 1e9 : Math.max(1, cpus().length)
-  const cols = (disk.stdout.trim().split("\n").at(-1) ?? "").split(/\s+/)
-  const diskTotal = Number(cols[1])
-  const diskUsed =
-    parseSize(
-      (size.stdout.trim().split("\n").at(-1) ?? "").split("(")[0] ?? "",
-    ) + (usage.code === 0 ? parseDuTotal(usage.stdout) : 0)
-  if (!(memMax > 0) || !(diskTotal > 0)) return null
+  if (!(memMax > 0)) return null
   return {
     at: Date.now(),
-    diskUsed,
-    diskTotal,
+    ...disk,
     memUsed,
     memMax,
     cpuPercent,
@@ -248,32 +240,89 @@ async function readDesktopSample(
 
 // Dashboard refreshes and the sampler share the expensive stats/du probes.
 // A failed or timed-out probe falls back to the last successful sample.
-const sampleDesktop = singleFlight((userId: string) =>
-  readDesktopSample(userId).catch(() => null),
-)
-
-function lastSample(userId: string) {
-  const rows = history.get(userId)
-  return rows && rows.length > 0 ? (rows[rows.length - 1] ?? null) : null
-}
+const sampleDesktop = singleFlight((key: string) => {
+  const [id, hard] = JSON.parse(key) as [string, number]
+  return readDesktopSample(id, hard).catch(() => null)
+})
 
 export async function hardwareStats(
   userId: string,
   db: Db,
 ): Promise<HardwareStats> {
   const phase = await desktopPhase(userId)
-  const live = phase === "running" ? await sampleDesktop(userId) : null
-  const sample = live ?? lastSample(userId)
-  const maxGb = effectiveDiskMaxGb(
-    db.desktop(userId)?.diskGb ?? null,
-    desktopDiskMaxGb(db),
+  const { policy, gb, hard } = diskLimit(db, userId)
+  const live =
+    phase === "running"
+      ? await sampleDesktop(JSON.stringify([userId, hard]))
+      : null
+  const rows = (history.get(userId) ?? []).filter(
+    (row) => (row.hardGb ?? 0) === hard,
   )
   return {
     phase,
-    cached: !live && !!sample,
-    sample,
-    diskMaxBytes: maxGb > 0 ? maxGb * 1024 ** 3 : null,
-    history: history.get(userId) ?? [],
+    cached: !live && rows.length > 0,
+    sample: live ?? rows.at(-1) ?? null,
+    diskPolicy: policy,
+    diskMaxBytes: gb ? gb * GIB : null,
+    history: rows,
+  }
+}
+
+const diskEpisodes = new Map<string, { key: string; stage: number }>()
+
+export function diskPressureDecision(
+  userId: string,
+  sample: DesktopSample,
+  limit: ReturnType<typeof diskLimit>,
+) {
+  const { policy, gb, hard } = limit
+  const max = hard ? sample.diskTotal : gb * GIB
+  const ratio = sample.diskFull ? 1 : sample.diskUsed / max
+  if (policy === "monitor" || !gb || ratio < 0.75) {
+    diskEpisodes.delete(userId)
+    return null
+  }
+  if (!Number.isFinite(ratio) || max <= 0) return null
+  const key = policy + gb
+  const prior = diskEpisodes.get(userId)
+  const stage = ratio >= 1 ? 2 : ratio >= 0.85 ? 1 : 0
+  if (!stage || (prior?.key === key && stage <= prior.stage)) return null
+  diskEpisodes.set(userId, { key, stage })
+  return { full: stage === 2, percent: Math.floor(ratio * 100) }
+}
+
+function diskNotices(
+  db: Db,
+  hub: EventHub,
+  id: string,
+  sample: DesktopSample,
+  limit: ReturnType<typeof diskLimit>,
+) {
+  const warning = diskPressureDecision(id, sample, limit)
+  if (!warning) return
+  const { full, percent } = warning
+  const title = full ? "Desktop disk limit reached" : "Desktop disk nearly full"
+  const body = limit.hard
+    ? "Free space on the private desktop disk. Writes fail when it fills."
+    : "Free space on the desktop or ask an administrator to raise the disk reference. Writes are still allowed."
+  hub.emit(id, {
+    type: "hardware.notice",
+    properties: { title, body, percent },
+  })
+  const owner = db.userById(id)
+  for (const admin of db.listUsers()) {
+    if (admin.role !== "admin" || admin.disabled || admin.id === id) continue
+    hub.emit(admin.id, {
+      type: "hardware.notice",
+      properties: {
+        title,
+        ownerId: id,
+        owner: owner?.email ?? id,
+        body,
+        percent,
+        admin: true,
+      },
+    })
   }
 }
 
@@ -290,17 +339,22 @@ export function startStatsSampler(
     for (const userId of memoryLatched) {
       if (!active.has(userId)) memoryLatched.delete(userId)
     }
+    for (const userId of diskEpisodes.keys()) {
+      if (!active.has(userId)) diskEpisodes.delete(userId)
+    }
     if (!active.size) return
     const state = await backgroundInventory()
     for (const userId of active) {
       if (state(userId) !== "running") continue
       if ((await desktopPhase(userId).catch(() => null)) !== "running") continue
-      const sample = await sampleDesktop(userId)
+      const limit = diskLimit(db, userId)
+      const sample = await sampleDesktop(JSON.stringify([userId, limit.hard]))
       if (!sample) continue
       const rows = history.get(userId) ?? []
       rows.push(sample)
       while (rows.length > MAX_SAMPLES) rows.shift()
       history.set(userId, rows)
+      if (hub) diskNotices(db, hub, userId, sample, limit)
       const ratio = memoryRatio(sample)
       if (ratio === null) continue
       const decision = memoryPressureDecision(userId, ratio)

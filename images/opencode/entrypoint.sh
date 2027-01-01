@@ -23,7 +23,7 @@ fi
 # with "installed binary is missing". Runs after the /usr/local restore
 # above so the symlink wins over any stale regular file it restored.
 /opt/open-bot/seed-muse.sh || true
-if [ -e /opt/google/chrome/chrome-sandbox ]; then
+if [ "${OPEN_BOT_DISK_BLOCK:-0}" != 1 ] && [ -e /opt/google/chrome/chrome-sandbox ]; then
   chown root:root /opt/google/chrome/chrome-sandbox
   chmod 4755 /opt/google/chrome/chrome-sandbox
 fi
@@ -35,9 +35,11 @@ if [ ! -s "$idfile" ]; then
     tr -d '-' </proc/sys/kernel/random/uuid >"$idfile"
   fi
 fi
-cp "$idfile" /etc/machine-id
-mkdir -p /var/lib/dbus
-cp "$idfile" /var/lib/dbus/machine-id
+if [ "${OPEN_BOT_DISK_BLOCK:-0}" != 1 ]; then
+  cp "$idfile" /etc/machine-id
+  mkdir -p /var/lib/dbus
+  cp "$idfile" /var/lib/dbus/machine-id
+fi
 sh /opt/open-bot/seed/apply-agents.sh "${OPEN_BOT_BOOT_MODE:-personal}" boot
 for skill_dir in /opt/open-bot/seed/skills/*/; do
   skill=$(basename "$skill_dir")
@@ -195,16 +197,21 @@ fi
 # Package restore can download for minutes on a slow mirror; run it in the
 # background so the desktop reports ready first. The delay lets plugin setup
 # commands grab the dpkg lock first; restore-apt waits for the lock too.
-rm -f /home/agent/.open-bot/apt-restore.done
-(
-  sleep 90
-  if /opt/open-bot/restore-apt.sh >>/home/agent/.open-bot/apt-restore.log 2>&1; then
-    touch /home/agent/.open-bot/apt-restore.done
-  else
-    echo "apt restore failed" >&2
-  fi
-  chown agent:agent /home/agent/.open-bot/apt-restore.log /home/agent/.open-bot/apt-restore.done 2>/dev/null || true
-) &
+if [ "${OPEN_BOT_DISK_BLOCK:-0}" = 1 ]; then
+  # Block uses an immutable system layer. Signal that boot has no APT work.
+  touch /home/agent/.open-bot/apt-restore.done
+else
+  rm -f /home/agent/.open-bot/apt-restore.done
+  (
+    sleep 90
+    if /opt/open-bot/restore-apt.sh >>/home/agent/.open-bot/apt-restore.log 2>&1; then
+      touch /home/agent/.open-bot/apt-restore.done
+    else
+      echo "apt restore failed" >&2
+    fi
+    chown agent:agent /home/agent/.open-bot/apt-restore.log /home/agent/.open-bot/apt-restore.done 2>/dev/null || true
+  ) &
+fi
 # Daily disk housekeeping: stale thread browser profiles and package caches.
 # First pass 30 minutes after boot, then once a day. The script writes its
 # own JSON summary to ~/.open-bot/cleanup.log.

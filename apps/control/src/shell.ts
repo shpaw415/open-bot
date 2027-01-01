@@ -1,4 +1,8 @@
-export async function sh(args: string[], input?: string, timeoutMs?: number) {
+export async function sh(
+  args: string[],
+  input?: string | Uint8Array,
+  timeoutMs?: number,
+) {
   const proc = Bun.spawn(args, {
     stdout: "pipe",
     stderr: "pipe",

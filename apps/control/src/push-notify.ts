@@ -2,6 +2,7 @@ import type { Db } from "@open-bot/db"
 import { hasScreenHandoff, visibleTextParts } from "../../../packages/message-sync/chat-text"
 import { isKeyReply, keyApprovalIds } from "../../../packages/message-sync/plugin-key"
 import type { NotifyChannel } from "../../../packages/notify-policy"
+import { hardwareNotice } from "../../../packages/notify-policy/hardware"
 import type { HubEvent, Upstream } from "./events"
 import { nativeNotificationAllowed } from "./notify-policy"
 import { redactSecrets } from "./watchdog-rules"
@@ -305,27 +306,17 @@ function buildPushPayload(
   }
 
   if (event.type === "hardware.notice") {
-    const headingKey = rawHeading(props?.title, "hardware notice")
-    const safeHeading = preview(headingKey, 120) || "hardware notice"
-    const detail =
-      typeof props?.body === "string" && props.body.trim()
-        ? preview(props.body, 300)
-        : ""
-    const percent = Number(props?.percent)
-    const pctKey = Number.isFinite(percent) ? Math.round(percent) : "x"
-    const dedupeKey = `hardware:${headingKey}:${pctKey}`
+    const notice = hardwareNotice(props, lang)
     return {
       urgency: "normal",
       payload: {
-        id: dedupeKey,
-        tag: `ob-${dedupeKey}`,
+        id: notice.dedupeKey,
+        tag: `ob-${notice.dedupeKey}`,
         kind: "hardware",
-        title: Number.isFinite(percent)
-          ? `${safeHeading} (${Math.round(percent)}%)`
-          : safeHeading,
-        body: detail,
-        href: "/config/hardware",
-        url: "/config/hardware",
+        title: preview(notice.title, 380) || "hardware notice",
+        body: preview(notice.body, 300),
+        href: notice.href,
+        url: notice.href,
         at: now,
       },
     }

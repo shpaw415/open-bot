@@ -487,8 +487,7 @@ export type Desktop = {
 // Per-user desktop resource limits (Admin page). RAM caps the opencode
 // container live via docker update; CPU caps its cores the same way (null =
 // the 2-core default, host core count = takes every core the host has);
-// disk is the display cap on the Hardware view, overriding the host-wide
-// desktop_disk_max_gb per user.
+// positive disk values override desktop_disk_max_gb for the active disk policy.
 export const MEMORY_MIN_MB = 512
 export const MEMORY_MAX_MB = 65_536
 export const DISK_MAX_GB = 100_000

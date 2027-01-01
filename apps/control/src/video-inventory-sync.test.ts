@@ -38,6 +38,7 @@ test("gen-video models receives only fresh personal video IDs, including on wake
   const exec = spyOn(shell, "sh").mockImplementation(async (args, stdin) => {
     expect(args.slice(0, 3)).toEqual(["docker", "exec", "-i"])
     expect(stdin).not.toContain(apiKey)
+    if (typeof stdin !== "string") throw Error("Expected JSON input")
     run(args.slice(-3), stdin)
     return { code: 0, stderr: "", stdout: "" }
   })

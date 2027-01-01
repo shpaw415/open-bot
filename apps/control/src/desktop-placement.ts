@@ -17,7 +17,7 @@ type DesktopStorage = {
   personalMemory: string | null
   pinnedNode: string | null
   region: string
-  // Explicit scheduler reservation. Desktop.diskGb is only a display cap.
+  // Explicit scheduler reservation. Independent of the single-host disk policy.
   diskMiB: number
 }
 

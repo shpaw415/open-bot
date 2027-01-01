@@ -11,7 +11,10 @@ function fixture(script: string) {
       join(dir, "docker"),
       `#!/bin/sh
 case "$1 $2" in
+  'volume ls')
+    if [ -f "$DATA_DIR/managed" ]; then echo ob-home-test; fi ;;
   'volume inspect')
+    if [ -f "$DATA_DIR/managed" ]; then echo '[{"Driver":"local","Options":{"o":"bind"}}]'; exit 0; fi
     if [ -f "$DATA_DIR/fail" ]; then echo unavailable >&2; exit 1; fi ;;
   'run --rm')
     if [ "$3" = -i ]; then /bin/cat >> "$DATA_DIR/restored"; else echo archive; fi ;;
@@ -34,7 +37,7 @@ esac`,
         assertLocalBackup() {},
         clearThreadDeletion(id) {assert.equal(id, "test"); cancelled++},
         atomic(fn) { return fn() }, workers: {pause(id) {assert.equal(id,"test"); paused++}},
-        getSetting: () => JSON.stringify({keepLocal:1}), setSetting() {},
+        getSetting: key => key === 'desktop_disk_policy' ? null : JSON.stringify({keepLocal:1}), setSetting() {},
         userById: () => ({email:'test@example.org'}), desktopUserIds: () => ['test'],
         close() {throw Error('unexpected close')}
       }
@@ -136,5 +139,20 @@ test("overlapping control DB restore fails fast without wiping already-staged me
     assert.equal(opState(op.id)?.state, "failed")
     assert.match(opState(op.id)?.error ?? "", /already pending/i)
     assert.equal(existsSync(dir + "/media-vault.restore/keep.bin"), true)
+  `)
+})
+
+test("managed storage blocks desktop reset, factory reset and restore before any writes", () => {
+  fixture(`
+    const {factoryResetControl}=await import('./reset')
+    await createBackup({...opts,id:source})
+    await Bun.write(dir+'/managed','yes')
+    await assert.rejects(resetDesktop(db,"test",{backup:false}), /managed storage/)
+    await assert.rejects(factoryResetControl(db), /managed storage/)
+    await assert.rejects(restoreDesktopVolumes(db,"test",source,{backup:false}), /managed storage/)
+    assert.equal(cancelled,0)
+    assert.equal(paused,0)
+    assert(!existsSync(dir+'/actions'))
+    assert(!existsSync(dir+'/restored'))
   `)
 })

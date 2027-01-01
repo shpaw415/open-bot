@@ -45,7 +45,17 @@ The Admin Team tab's **Per-user limits** table also sets real container caps:
 | --- | --- | --- |
 | `memoryMb` | 512 MB – 64 GB | Real cgroup memory cap on the desktop container (NULL = 4 GB default). Applied live via `docker update` — lowering below current usage can OOM-kill the desktop, which the crash-restart sweep recovers. |
 | `cpuCores` | 0.5 – host cores | Real CPU allotment (`docker update --cpus`, NULL = 2-core default). Setting it to the host core count takes every core the host has. |
-| `diskGb` | — | **Display-only** cap for the [Hardware](/docs/dashboard) view, overriding the host-wide `desktop_disk_max_gb`; nothing is pruned or enforced. |
+| `diskGb` | 0–100,000 whole GiB | A positive value overrides the host default. Zero or blank inherits it. |
+
+## Disk policy
+
+In **Admin → Team → Host storage**, set a default and choose **Monitor**, **Warn** or **Block**. A zero default caps only desktops with a positive override. This includes admins.
+
+- **Monitor** shows estimated usage in Hardware and is the default.
+- **Warn** also sends live notices to the owner and admins at 85% and 100%. Alerts reset below 75%.
+- **Block** adds a dedicated filesystem for each capped desktop. At capacity, new allocations fail. Delete unneeded files to free space. Hardware reports usable space after filesystem overhead. Home, local tools and personal memory share the cap. Team projects and shared memory are separate.
+
+Block requires a single Linux Docker host. Back up and stop affected desktops, then have the host operator prepare the exact disk sizes using `scripts/desktop-disk.sh` and the repository guide `docs/desktop-disk-limits.md`. The system layer becomes read-only. Chrome requires user namespaces. Plugin authoring checks that need system administration privileges can become unavailable. Each new capped account also needs a prepared disk. Changing policy never resizes an attached disk or deletes files.
 
 ## Admin routes
 
@@ -55,6 +65,7 @@ The Admin Team tab's **Per-user limits** table also sets real container caps:
 | `PUT /api/admin/team` | Save config (providers merge per field; blank secret inputs never wipe a stored key) |
 | `PUT /api/admin/team/keys` | Shared key writes (blank fields keep stored values) |
 | `POST /api/admin/team/import` | Copy the admin's personal keys into the shared config and flip to team mode |
+| `GET/PUT /api/admin/settings` | Host storage, including `desktopDiskMaxGb` and `desktopDiskPolicy` |
 | `GET/PUT /api/admin/team/quotas` | Quota + resource-cap rows (`hostCores` included) |
 
 <Callout type="note">

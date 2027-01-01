@@ -255,3 +255,11 @@ describe("notices — event mapping", () => {
     expect(withoutThread.sessionId).toBeUndefined()
   })
 })
+
+test("disk notices for administrators identify the owner and open Team settings", () => {
+  const notice = noticeFromHardwareEvent({
+    title: "Desktop disk limit reached", percent: 100, owner: "user@example.org", admin: true,
+  }, "disk")
+  expect(notice.title).toBe("Desktop disk limit reached · user@example.org (100%)")
+  expect(notice.href).toBe("/admin?tab=team")
+})

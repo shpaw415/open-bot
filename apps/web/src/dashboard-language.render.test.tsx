@@ -308,6 +308,29 @@ test("language changes update Hardware labels without issuing a desktop wake", a
   expect(calls).toEqual(["/api/hardware"])
 })
 
+test("Hardware shows usable space and the configured cap separately on a full private disk", async () => {
+  const host = mount()
+  Object.assign(globalThis, {
+    fetch: async () => Response.json({
+      phase: "running",
+      diskPolicy: "block",
+      diskMaxBytes: 1024 ** 3,
+      sample: {
+        at: Date.now(), diskUsed: 900 * 1024 ** 2, diskTotal: 900 * 1024 ** 2,
+        diskFull: true, memUsed: 1024, memMax: 4096, cpuPercent: 0, cpuMaxPercent: 100,
+      },
+      history: [],
+    }),
+  })
+  await act(async () => root.render(
+    <DashboardTextProvider base="en" pack={null}><Hardware /></DashboardTextProvider>,
+  ))
+  expect(host.textContent).toContain("Disk full")
+  expect(host.textContent).toContain("usable")
+  expect(host.textContent).toContain("hard limit")
+  expect(host.textContent).not.toContain("configured reference")
+})
+
 test("relative times follow the built-in language", () => {
   const now = Date.now()
   expect(formatAgo(now, now, true)).toBe("à l’instant")
@@ -460,9 +483,9 @@ test("French instructions use the same destinations as the controls", () => {
   ).toContain("mode Équipe")
   expect(
     fr(
-      "Blank values inherit defaults. Use 0 for unlimited tokens or full disk. Disk changes only the Hardware display. RAM (0.5–64 GB) and CPU (0.5–",
+      "Blank values inherit defaults. Zero means unlimited tokens or the host disk default. Set disk policy in Host storage. RAM (0.5–64 GB) and CPU (0.5–",
     ),
-  ).toContain(fr("Hardware"))
+  ).toContain("politique du disque")
   expect(
     fr(
       "One real one-result search — the path openviking_find and openviking_search take",

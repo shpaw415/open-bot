@@ -133,9 +133,17 @@ case "$mem_max" in
 esac
 
 start_chromium() {
+  chrome_sandbox=--disable-namespace-sandbox
+  chromium_sandbox=--no-sandbox
+  if [ "${OPEN_BOT_DISK_BLOCK:-0}" = 1 ]; then
+    # The setuid helper requires SYS_ADMIN. Use the user-namespace sandbox
+    # for both browsers and refuse startup if the host does not support it.
+    chrome_sandbox=--disable-setuid-sandbox
+    chromium_sandbox=--disable-setuid-sandbox
+  fi
   if [ -x /opt/google/chrome/google-chrome ]; then
     start_group chromium /opt/google/chrome/google-chrome \
-      --disable-namespace-sandbox \
+      "$chrome_sandbox" \
       --disable-dev-shm-usage \
       --enable-unsafe-swiftshader \
       --ozone-platform=x11 \
@@ -154,7 +162,7 @@ start_chromium() {
       about:blank
   else
     start_group chromium chromium \
-      --no-sandbox \
+      "$chromium_sandbox" \
       --disable-dev-shm-usage \
       --enable-unsafe-swiftshader \
       --ozone-platform=x11 \

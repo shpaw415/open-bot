@@ -1207,3 +1207,31 @@ describe("delivery lifecycle", () => {
     expect(db.getSetting("web_push_vapid")).toBeNull()
   })
 })
+
+test("hardware push and dashboard agree on each owner's tag and destination across languages", async () => {
+  const { noticeFromHardwareEvent } = await import("../../web/src/notices")
+  const { nativeNoticeTag } = await import("../../web/src/notify")
+  const { translator } = await import("../../web/src/translate")
+  const tags = new Set<string>()
+  for (const ownerId of ["one", "two"]) {
+    const owner = ownerId + "@example.org"
+    const properties = { title: "Desktop disk limit reached", percent: 100, admin: true, ownerId, owner }
+    for (const lang of ["fr", "en"] as const) {
+      const notice = noticeFromHardwareEvent(properties, "fixture", translator(lang))
+      const push = pushPayloadFromEvent({ type:"hardware.notice", properties }, 1000, lang)!.payload
+      expect(push.title).toBe(notice.title)
+      expect(push.title).toContain(owner)
+      if (lang === "fr") expect(push.title).toContain("Limite de disque")
+      expect(push.href).toBe("/admin?tab=team")
+      expect(push.url).toBe(notice.href)
+      expect(push.tag).toBe(nativeNoticeTag(notice))
+      expect(push.tag).not.toContain(owner)
+      tags.add(push.tag)
+    }
+  }
+  expect(tags.size).toBe(2)
+  const properties = {title:"Desktop memory pressure", percent:92}
+  const ram = pushPayloadFromEvent({type:"hardware.notice", properties})!.payload
+  expect(ram.tag).toBe("ob-hardware:Desktop memory pressure:92")
+  expect(ram.href).toBe("/config/hardware")
+})
