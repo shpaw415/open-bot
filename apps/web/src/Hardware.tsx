@@ -16,6 +16,7 @@ import { useChartColors } from "./use-tool-palette"
 type DesktopSample = {
   at: number
   diskUsed: number
+  diskFull?: boolean
   diskTotal: number
   memUsed: number
   memMax: number
@@ -27,6 +28,7 @@ type HardwareStats = {
   phase: "starting" | "running" | "sleeping"
   cached?: boolean
   sample: DesktopSample | null
+  diskPolicy?: "monitor" | "warn" | "block"
   diskMaxBytes: number | null
   history: DesktopSample[]
 }
@@ -99,7 +101,12 @@ function Meter({
   )
 }
 
-function historyOption(history: DesktopSample[], theme: ChartColors, fr: boolean) {
+function historyOption(
+  history: DesktopSample[],
+  theme: ChartColors,
+  fr: boolean,
+  reference?: number | null,
+) {
   const labels = history.map((sample) => formatClock(sample.at))
   const axis = {
     axisLabel: { color: theme.text },
@@ -127,7 +134,7 @@ function historyOption(history: DesktopSample[], theme: ChartColors, fr: boolean
     yAxis: { type: "value", max: 100, ...axis },
     series: [
       series(fr ? "Disque %" : "Disk %", (sample) => {
-        const max = sample.diskTotal || 1
+        const max = reference || sample.diskTotal || 1
         return Math.min(100, (sample.diskUsed / max) * 100)
       }),
       series("RAM %", (sample) => {
@@ -185,7 +192,9 @@ export function Hardware() {
   }, [])
 
   const sample = stats?.sample ?? null
-  const diskMax = stats?.diskMaxBytes ?? sample?.diskTotal ?? 0
+  const hard = stats?.diskPolicy === "block" && !!stats.diskMaxBytes
+  const reference = hard ? null : stats?.diskMaxBytes
+  const diskMax = reference ?? sample?.diskTotal ?? 0
   const diskPercent =
     sample && diskMax > 0 ? (sample.diskUsed / diskMax) * 100 : 0
   const memPercent =
@@ -211,9 +220,30 @@ export function Hardware() {
         </Stack>
       </div>
       <Typography variant="caption" color="textSecondary">
-        {tr("Disk, memory, and processor usage for this desktop container. Disk is what this desktop wrote: its writable layer plus the /home/agent and /usr/local volumes — not the whole host drive. Sampled every 30 seconds; history resets when the control plane restarts.")}
+        {hard
+          ? tr(
+              "Private disk includes your home, local tools and personal memory. Team storage is separate. The filesystem reserves some space.",
+            )
+          : tr(
+              "Estimated desktop usage includes the writable layer, home and local tools. Team projects are excluded. Samples refresh every 30 seconds.",
+            )}
+        {stats?.diskPolicy === "warn" && stats.diskMaxBytes
+          ? tr(" Alerts at 85% and 100%.")
+          : ""}
         {updated > 0 ? tr(" Last sample {0}.", formatClock(updated)) : ""}
       </Typography>
+      {hard && !stats?.sample && (
+        <Alert severity="info">
+          {tr(
+            "Block is configured. Usable disk capacity is verified when the desktop starts.",
+          )}
+        </Alert>
+      )}
+      {hard && sample?.diskFull && (
+        <Alert severity="warning">
+          {tr("Disk full. Delete unneeded files or ask an admin for space.")}
+        </Alert>
+      )}
       {error ? (
         <Alert severity="error">
           {stats ? tr("Showing previous readings. ") : ""}
@@ -253,9 +283,30 @@ export function Hardware() {
               label={tr("Disk")}
               percent={diskPercent}
               caption={
-                diskMax > 0
-                  ? tr("{0} used · {1} {2} (not an enforced quota)", formatBytes(sample.diskUsed, fr), formatBytes(diskMax, fr), stats.diskMaxBytes ? (fr ? "référence configurée" : "configured reference") : (fr ? "taille du système de fichiers hôte" : "host filesystem size"))
-                  : tr("{0} used by this desktop", formatBytes(sample.diskUsed, fr))
+                hard && stats.diskMaxBytes
+                  ? tr(
+                      "{0} used of {1} usable · {2} hard limit",
+                      formatBytes(sample.diskUsed, fr),
+                      formatBytes(diskMax, fr),
+                      formatBytes(stats.diskMaxBytes, fr),
+                    )
+                  : diskMax > 0
+                    ? tr(
+                        "{0} used · {1} {2} (not an enforced quota)",
+                        formatBytes(sample.diskUsed, fr),
+                        formatBytes(diskMax, fr),
+                        stats.diskMaxBytes
+                          ? fr
+                            ? "référence configurée"
+                            : "configured reference"
+                          : fr
+                            ? "taille du système de fichiers hôte"
+                            : "host filesystem size",
+                      )
+                    : tr(
+                        "{0} used by this desktop",
+                        formatBytes(sample.diskUsed, fr),
+                      )
               }
             />
             <Meter
@@ -277,7 +328,7 @@ export function Hardware() {
               </Typography>
             ) : (
               <ChartView
-                option={historyOption(stats.history, theme, fr)}
+                option={historyOption(stats.history, theme, fr, reference)}
                 height={240}
               />
             )}

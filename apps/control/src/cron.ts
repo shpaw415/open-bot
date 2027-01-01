@@ -1726,6 +1726,7 @@ async function dispatchCronJob(
       resolveDesktopSharedVikingMode(db),
       resolveUserSharedProjectMounts(db, job.userId),
       auth.mode,
+      db,
     )
     checkCurrent()
     db.touchDesktop(job.userId)

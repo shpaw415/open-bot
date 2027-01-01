@@ -44,7 +44,16 @@ import { cancelPendingSwitchesForUser } from "./provider-accounts/service"
 import { destroyUserSandboxes } from "./sandbox"
 import { passwordRequests } from "./password-manager/requests"
 import { secretRequests } from "./secret-requests"
-import { DISK_CAP_KEY, desktopDiskMaxGb, MAX_DISK_CAP_GB } from "./stats"
+import {
+  changeDiskSettings,
+  desktopDiskMaxGb,
+  DISK_CAP_KEY,
+  DISK_POLICY_KEY,
+  diskPolicy,
+  MAX_DISK_CAP_GB,
+  requireUnmanagedStorage,
+  validPolicy,
+} from "./disk-policy"
 import { system1ProviderById, system1ProviderPublic } from "./system1"
 import {
   announceTeamChange,
@@ -360,63 +369,80 @@ export async function handleAdmin(
       mediaVaultCapMb: vaultCapMb(db),
       mediaVaultUsedBytes: db.mediaVaultUsedBytes(),
       desktopDiskMaxGb: desktopDiskMaxGb(db),
+      desktopDiskPolicy: diskPolicy(db),
     })
   }
   if (url.pathname === "/api/admin/settings" && req.method === "PUT") {
     const body = await readJson(req)
-    if ("mediaSnapshotCapMb" in body) {
-      const raw = body.mediaSnapshotCapMb
-      const value =
-        typeof raw === "number" && Number.isInteger(raw) ? raw : Number.NaN
-      if (!Number.isFinite(value) || value < 0 || value > MAX_MEDIA_CAP_MB)
-        return json(
-          {
-            error: `mediaSnapshotCapMb must be an integer between 0 and ${MAX_MEDIA_CAP_MB}`,
-          },
-          400,
-        )
-      db.setSetting(MEDIA_CAP_KEY, String(value))
-      pruneWorkspaceMedia(db)
-    }
-    if ("mediaVaultCapMb" in body) {
-      const raw = body.mediaVaultCapMb
-      const value =
-        typeof raw === "number" && Number.isInteger(raw) ? raw : Number.NaN
-      if (!Number.isFinite(value) || value < 0 || value > MAX_VAULT_CAP_MB)
-        return json(
-          {
-            error: `mediaVaultCapMb must be an integer between 0 and ${MAX_VAULT_CAP_MB}`,
-          },
-          400,
-        )
-      db.setSetting(VAULT_CAP_KEY, String(value))
-      pruneMediaVault(db)
-    }
-    if ("desktopDiskMaxGb" in body) {
-      const raw = body.desktopDiskMaxGb
-      const value =
-        typeof raw === "number" && Number.isInteger(raw) ? raw : Number.NaN
-      if (!Number.isFinite(value) || value < 0 || value > MAX_DISK_CAP_GB)
-        return json(
-          {
-            error: `desktopDiskMaxGb must be an integer between 0 and ${MAX_DISK_CAP_GB}`,
-          },
-          400,
-        )
-      db.setSetting(DISK_CAP_KEY, String(value))
-    }
+    const disk = body.desktopDiskMaxGb
+    const policy = body.desktopDiskPolicy
     if (
-      !("mediaSnapshotCapMb" in body) &&
-      !("mediaVaultCapMb" in body) &&
-      !("desktopDiskMaxGb" in body)
+      disk !== undefined &&
+      (typeof disk !== "number" ||
+        !Number.isInteger(disk) ||
+        disk < 0 ||
+        disk > MAX_DISK_CAP_GB)
     )
+      return json(
+        {
+          error: `desktopDiskMaxGb must be an integer between 0 and ${MAX_DISK_CAP_GB}`,
+        },
+        400,
+      )
+    if (policy !== undefined && !validPolicy(policy))
+      return json(
+        { error: "desktopDiskPolicy must be monitor, warn or block" },
+        400,
+      )
+    const media = [
+      [
+        "mediaSnapshotCapMb",
+        MEDIA_CAP_KEY,
+        MAX_MEDIA_CAP_MB,
+        pruneWorkspaceMedia,
+      ],
+      ["mediaVaultCapMb", VAULT_CAP_KEY, MAX_VAULT_CAP_MB, pruneMediaVault],
+    ] as const
+    for (const [key, , max] of media) {
+      const value = body[key]
+      if (
+        value !== undefined &&
+        (typeof value !== "number" ||
+          !Number.isInteger(value) ||
+          value < 0 ||
+          value > max)
+      )
+        return json(
+          { error: `${key} must be an integer between 0 and ${max}` },
+          400,
+        )
+    }
+    if (disk !== undefined || policy !== undefined) {
+      holdOpen?.()
+      await changeDiskSettings(
+        db,
+        { desktopDiskPolicy: policy, desktopDiskMaxGb: disk },
+        retired,
+        () => {
+          if (disk !== undefined) db.setSetting(DISK_CAP_KEY, String(disk))
+          if (policy !== undefined) db.setSetting(DISK_POLICY_KEY, policy)
+        },
+      )
+    } else if (!media.some(([key]) => key in body))
       return json({ error: "nothing to update" }, 400)
+    if (retired()) return json({ error: "admin only" }, 403)
+    for (const [key, setting, , prune] of media) {
+      if (!(key in body)) continue
+      db.setSetting(setting, String(body[key]))
+      prune(db)
+    }
     return json({
       mediaSnapshotCapMb: mediaCapMb(db),
       mediaSnapshotUsedBytes: db.workspaceMediaUsedBytes(),
       mediaVaultCapMb: vaultCapMb(db),
       mediaVaultUsedBytes: db.mediaVaultUsedBytes(),
       desktopDiskMaxGb: desktopDiskMaxGb(db),
+      desktopDiskPolicy: diskPolicy(db),
     })
   }
   if (url.pathname === "/api/admin/users" && req.method === "GET") {
@@ -874,14 +900,26 @@ export async function handleAdmin(
         )
       }
     }
-    db.setUserQuota(userId, raw as number | null)
-    if ("memoryMb" in body || "diskGb" in body || "cpuCores" in body) {
-      db.updateDesktopLimits(userId, {
-        ...("memoryMb" in body ? { memoryMb: memoryRaw as number | null } : {}),
-        ...("diskGb" in body ? { diskGb: diskRaw as number | null } : {}),
-        ...("cpuCores" in body ? { cpuCores: cpuRaw as number | null } : {}),
-      })
+    const save = () => {
+      db.setUserQuota(userId, raw as number | null)
+      if ("memoryMb" in body || "diskGb" in body || "cpuCores" in body) {
+        db.updateDesktopLimits(userId, {
+          ...("memoryMb" in body
+            ? { memoryMb: memoryRaw as number | null }
+            : {}),
+          ...("diskGb" in body ? { diskGb: diskRaw as number | null } : {}),
+          ...("cpuCores" in body ? { cpuCores: cpuRaw as number | null } : {}),
+        })
+      }
     }
+    if ("diskGb" in body)
+      await changeDiskSettings(
+        db,
+        { userId, diskGb: diskRaw as number | null },
+        retired,
+        save,
+      )
+    else save()
     let memoryApplied: boolean | null = null
     if ("memoryMb" in body) {
       try {
@@ -996,6 +1034,17 @@ export async function handleAdmin(
       db.enabledAdminCount(),
     )
     if (error) return json({ error }, 400)
+    await requireUnmanagedStorage(db, [target.id])
+    if (retired()) return json({ error: "admin only" }, 403)
+    const fresh = db.userById(target.id)
+    if (!fresh) return json({ error: "user not found" }, 404)
+    const conflict = accountActionError(
+      actor.id,
+      fresh,
+      "delete",
+      db.enabledAdminCount(),
+    )
+    if (conflict) return json({ error: conflict }, 400)
     await destroyUserSandboxes(db, target.id)
     await destroyDesktop(target.id)
     await cleanupDepartedEmployeeViking(db, target.id)

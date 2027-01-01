@@ -14,6 +14,8 @@ import {
   vikingProviderReady,
 } from "@open-bot/db"
 import { type PtyOptions, spawnDesktopPty } from "./project-shell"
+import { withDesktopDisk } from "./disk-policy"
+import { blockArgs, restartPolicy } from "./disk-storage"
 import { manualPackages } from "./apt-snapshot"
 import {
   CLI_BRIDGE_KEY,
@@ -618,8 +620,12 @@ export async function desktopSharedProjectMounts(
     15_000,
   )
   if (result.code !== 0) return null
+  return parseSharedProjectMounts(result.stdout)
+}
+
+export function parseSharedProjectMounts(raw: string) {
   try {
-    const parsed = JSON.parse(result.stdout) as unknown
+    const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return null
     const mounts: Array<{
       volume: string
@@ -1323,7 +1329,7 @@ async function runDetached(args: string[]) {
       // Crash/OOM self-heal and come-back-after-host-reboot. Explicit docker
       // stop (sleep) still keeps the container down.
       "--restart",
-      "unless-stopped",
+      restartPolicy(args),
       ...args,
     ],
     undefined,
@@ -1354,8 +1360,10 @@ function vikingContainerArgs(
   desktop: Desktop,
   viking: VikingProvider,
   vlm: ResolvedVikingVlm,
+  hard: number,
 ): string[] {
   return [
+    ...blockArgs("viking", hard),
     "--name",
     n.viking,
     "--network",
@@ -1424,17 +1432,26 @@ async function currentVikingConf(name: string): Promise<string | null> {
   }
 }
 
+function withPersonalLifecycle<T>(
+  db: Db,
+  userId: string,
+  start: (hard: number) => Promise<T>,
+) {
+  return withLifecycle(userId, () => withDesktopDisk(db, userId, start))
+}
+
 export async function syncViking(
   userId: string,
   desktop: Desktop,
   viking: VikingProvider | null,
   chatKeys: ChatKeyEntry[] = [],
   teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null = null,
+  db: Db,
 ): Promise<boolean> {
   if (!vikingProviderReady(viking)) return false
   const n = names(userId)
   if (!(await isRunning(n.viking))) return false
-  return withLifecycle(userId, async () => {
+  return withPersonalLifecycle(db, userId, async (hard) => {
     if (!(await isRunning(n.viking))) return false
     const auth =
       viking.vlmSource === "opencode"
@@ -1465,7 +1482,7 @@ export async function syncViking(
       return false
     }
     await checkVikingDimensionBeforeStart(n.vikingData, viking, "memory")
-    const args = vikingContainerArgs(n, desktop, viking, resolution.vlm)
+    const args = vikingContainerArgs(n, desktop, viking, resolution.vlm, hard)
     await removeAndRunDetached(n.viking, args)
     let ready: { ip: string; healed: boolean }
     try {
@@ -1504,6 +1521,7 @@ export async function rotateAndStartDesktopViking(
   backupTag: string,
   chatKeys: ChatKeyEntry[] = [],
   teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null = null,
+  db: Db,
 ): Promise<{ baseUrl: string; volume: string; backupDir: string | null }> {
   if (!vikingProviderReady(viking)) {
     throw new HttpError(
@@ -1512,7 +1530,7 @@ export async function rotateAndStartDesktopViking(
       "viking_models_missing",
     )
   }
-  return withLifecycle(userId, async () => {
+  return withPersonalLifecycle(db, userId, async (hard) => {
     if (!(await imageReady(vikingImage))) {
       throw new HttpError(
         503,
@@ -1544,9 +1562,9 @@ export async function rotateAndStartDesktopViking(
     await sh(["docker", "stop", "-t", "60", n.viking], undefined, 90_000)
     forgetRunning(n.viking)
     await ensureNetwork(n.network)
-    await ensureVolume(n.vikingData)
+    if (!hard) await ensureVolume(n.vikingData)
     const { backupDir } = await rotateVikingVectorIndex(n.vikingData, backupTag)
-    const args = vikingContainerArgs(n, desktop, viking, resolution.vlm)
+    const args = vikingContainerArgs(n, desktop, viking, resolution.vlm, hard)
     try {
       await removeAndRunDetached(n.viking, args)
       const ready = await waitReadyWithHeal(
@@ -1600,6 +1618,7 @@ export async function startDesktop(
   sharedViking: DesktopSharedVikingMode = null,
   sharedProjectMounts: SharedProjectVolumeMount[] = [],
   mode: TeamMode = "personal",
+  db: Db,
 ) {
   const existing = starting.get(userId)
   if (existing) return existing
@@ -1618,7 +1637,7 @@ export async function startDesktop(
   const seen = seenRunning.get(container)
   if (seen?.value && Date.now() - seen.at < SEEN_RUNNING_TTL_MS)
     startingWarm.add(userId)
-  const job = withLifecycle(userId, async () => {
+  const job = withPersonalLifecycle(db, userId, async (hard) => {
     if (await isRunning(container)) startingWarm.add(userId)
     else startingWarm.delete(userId)
     await startDesktopInner(
@@ -1634,6 +1653,7 @@ export async function startDesktop(
       sharedViking,
       sharedProjectMounts,
       mode,
+      hard,
     )
   })
     .catch((error: unknown) => {
@@ -1750,6 +1770,7 @@ async function startDesktopInner(
   sharedViking: DesktopSharedVikingMode = null,
   sharedProjectMounts: SharedProjectVolumeMount[] = [],
   mode: TeamMode = "personal",
+  hard: number,
 ) {
   const n = names(userId)
   const [agentReady, computerReady, memoryReady] = await Promise.all([
@@ -1794,10 +1815,14 @@ async function startDesktopInner(
   // Keep the lifecycle lock until every Docker mutation settles, even on error.
   const prepared = await Promise.allSettled([
     ensureNetwork(n.network),
-    ensureVolume(n.home),
-    ensureVolume(n.usrLocal),
-    ensureVolume(n.x11),
-    ...(!sharedViking ? [ensureVolume(n.vikingData)] : []),
+    ...(hard
+      ? []
+      : [
+          ensureVolume(n.home),
+          ensureVolume(n.usrLocal),
+          ensureVolume(n.x11),
+          ...(!sharedViking ? [ensureVolume(n.vikingData)] : []),
+        ]),
   ])
   for (const result of prepared) {
     if (result.status === "rejected") throw result.reason
@@ -1844,7 +1869,7 @@ async function startDesktopInner(
           throw new HttpError(503, resolution.error, "viking_vlm_unresolved")
         }
         resolvedVlm.current = resolution.vlm
-        return vikingContainerArgs(n, desktop, viking, resolution.vlm)
+        return vikingContainerArgs(n, desktop, viking, resolution.vlm, hard)
       })()
       return vikingArgsPromise
     }
@@ -1925,10 +1950,9 @@ async function startDesktopInner(
     ),
     "--shm-size",
     "1g",
-    "--security-opt",
-    "apparmor=unconfined",
-    "--cap-add",
-    "SYS_ADMIN",
+    ...(hard
+      ? blockArgs("opencode", hard)
+      : ["--security-opt", "apparmor=unconfined", "--cap-add", "SYS_ADMIN"]),
     "-e",
     "HOME=/home/agent",
     "-e",
@@ -1970,7 +1994,7 @@ async function startDesktopInner(
   if (!(await isRunning(n.opencode))) {
     createdOpencode = true
     startingWarm.delete(userId)
-    await captureAptSnapshot(n.opencode, n.home)
+    if (!hard) await captureAptSnapshot(n.opencode, n.home)
     await removeAndRunDetached(n.opencode, opencodeArgs)
   }
   const auth = `Basic ${Buffer.from(`opencode:${desktop.opencodePassword}`).toString("base64")}`
@@ -2121,6 +2145,7 @@ async function startDesktopInner(
   }
 
   const computerArgs = [
+    ...blockArgs("computer", hard),
     "--name",
     n.computer,
     "--network",
@@ -4745,43 +4770,53 @@ export async function writeAgentUpload(
 ) {
   if (!isUploadPath(path))
     throw new HttpError(400, "invalid upload path", "invalid_upload")
-  const n = names(userId)
-  const dir = mkdtempSync(join(tmpdir(), "ob-join-"))
-  const local = join(dir, "upload")
-  try {
-    writeFileSync(local, bytes)
-    const made = await sh([
+  // Stage on the destination disk as the desktop user. Docker cp can leave
+  // a truncated root-owned attachment behind when a write runs out of space.
+  const result = await sh(
+    [
       "docker",
       "exec",
+      "-i",
       "-u",
       "agent",
-      n.opencode,
-      "mkdir",
-      "-p",
-      "--",
-      "/home/agent/workspace/uploads",
-    ])
-    if (made.code !== 0)
-      throw new HttpError(502, "could not save the file", "upload_failed")
-    const copied = await sh(["docker", "cp", local, `${n.opencode}:${path}`])
-    if (copied.code !== 0)
-      throw new HttpError(502, "could not save the file", "upload_failed")
-    const owned = await sh([
-      "docker",
-      "exec",
-      "-u",
-      "root",
-      n.opencode,
-      "chown",
-      "agent:agent",
-      "--",
+      names(userId).opencode,
+      "/usr/bin/python3",
+      "-IS",
+      "-c",
+      `
+import errno, os, sys, tempfile
+path, length = sys.argv[1:]
+data = sys.stdin.buffer.read()
+if len(data) != int(length):
+    sys.exit(1)
+directory = os.path.dirname(path)
+try:
+    os.makedirs(directory, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as temp:
+        try:
+            temp.write(data)
+            temp.flush()
+            os.fsync(temp.fileno())
+            os.replace(temp.name, path)
+        except BaseException:
+            os.unlink(temp.name)
+            raise
+except OSError as error:
+    sys.exit(73 if error.errno in (errno.ENOSPC, errno.EDQUOT) else 1)
+`,
       path,
-    ])
-    if (owned.code !== 0)
-      throw new HttpError(502, "could not save the file", "upload_failed")
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+      String(bytes.byteLength),
+    ],
+    bytes,
+  )
+  if (result.code === 73)
+    throw new HttpError(
+      507,
+      "Desktop disk full. Free space and try again.",
+      "disk_full",
+    )
+  if (result.code !== 0)
+    throw new HttpError(502, "could not save the file", "upload_failed")
 }
 
 // `timeoutMs` kills the `docker exec` client when it expires: on a desktop

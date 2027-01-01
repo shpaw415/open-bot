@@ -9,6 +9,7 @@ import { configuredSites, type SiteService } from "./sites"
 import { workerSupervisor } from "./workers/supervisor"
 import { applyPendingRestore, startBackupScheduler } from "./backup"
 import { startCronScheduler } from "./cron"
+import { verifyRunningDisks } from "./disk-policy"
 import {
   dispatchDelegationWakes,
   recoverCouncilCompletions,
@@ -133,6 +134,9 @@ if (restoredControl)
     for (const owner of db.listUsers()) pauseRestoredProfiles(db, owner.id)
     db.setSetting("desktop-login-holds-v1", "[]")
   })
+// A failed Docker preflight can abort startup. Complete the one-time restore
+// safeguards first, before the next boot loses the restoredControl flag.
+await verifyRunningDisks(db)
 // Eagerly migrate any legacy plaintext `app_settings.team_openai_oauth` into
 // ProtectedVault before serving HTTP requests or creating control DB backups.
 migrateLegacyTeamOpenAiOauth(db)
@@ -498,6 +502,7 @@ setInterval(() => {
           resolveDesktopSharedVikingMode(db),
           resolveUserSharedProjectMounts(db, row.userId),
           auth.mode,
+          db,
         ).catch((error: unknown) => {
           console.error(
             `desktop restart failed: ${

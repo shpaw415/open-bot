@@ -62,7 +62,8 @@ The proxy holds the private keys. Follow the [proxy contract](/docs/standalone-s
 | `language` | `fr` | Host-wide UI language (`en` \| `fr`); delivered to plugins via config, header, and `?lang=` |
 | `media_snapshot_cap_mb` | `3072` | Chat media snapshot cap; `0` = off |
 | `media_vault_cap_mb` | `3072` | Media vault cap; `0` clears |
-| `desktop_disk_max_gb` | unset | Display-only Hardware disk max; `0` = full disk |
+| `desktop_disk_max_gb` | unset | Default private disk limit in whole GiB. Zero leaves desktops without a positive override uncapped. |
+| `desktop_disk_policy` | `monitor` | [Disk policy](/docs/team#disk-policy) for both modes. Choose `monitor`, `warn` or `block`. |
 | `plugin_install_policy` | `manual` | `manual` \| `auto` (also pending-review plugins) |
 | `plugin_auto_update` | `off` | `off` \| `stable` |
 | `marketplace_api_key` | — | `obm_…` key preferred over env token |

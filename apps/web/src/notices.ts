@@ -1,3 +1,4 @@
+import { hardwareNotice, type HardwareNoticeProps } from "../../../packages/notify-policy/hardware"
 import { sourceText } from "./translate"
 /**
  * Session-scoped notification center behind the header bell.
@@ -286,40 +287,18 @@ export function noticeFromPluginEvent(
   }
 }
 
-export type HardwareNoticeProps = {
-  title?: unknown
-  body?: unknown
-  percent?: unknown
-}
+export type { HardwareNoticeProps }
 
-/**
- * Hardware pressure (sampler) → notice. Informational; the Hardware tab is
- * the destination for the numbers.
- */
 export function noticeFromHardwareEvent(
   props: HardwareNoticeProps | undefined,
   id: string,
   tr = sourceText,
 ): NoticeInput {
-  const heading =
-    typeof props?.title === "string" && props.title.trim()
-      ? props.title.trim().slice(0, 120)
-      : tr("hardware notice")
-  const detail =
-    typeof props?.body === "string" && props.body.trim()
-      ? props.body.trim().slice(0, 500)
-      : ""
-  const percent = Number(props?.percent)
   return {
     id,
     kind: "hardware",
     channel: "hardware",
-    title: Number.isFinite(percent)
-      ? `${heading} (${Math.round(percent)}%)`
-      : heading,
-    body: detail,
-    dedupeKey: `hardware:${heading}:${Number.isFinite(percent) ? Math.round(percent) : "x"}`,
-    href: "/config/hardware",
+    ...hardwareNotice(props, tr.base === "fr" ? "fr" : "en"),
   }
 }
 

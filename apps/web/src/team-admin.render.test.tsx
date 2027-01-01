@@ -416,3 +416,18 @@ test("management keeps changes behind named confirmations and filters archived p
     await click("Cancel")
     expect(writes).toHaveLength(2)
   }))
+
+test("Host storage submits Block and size together and keeps unrelated media drafts", () =>
+  fixture(async (writes) => {
+    const inputs = await expand("Host storage")
+    await edit(inputs[1], "8")
+    await edit(inputs[2], "12")
+    const select = inputs.find(i => i.hasAttribute("aria-haspopup"))!
+    await act(async () => select.click())
+    await act(async () => document.querySelector<HTMLElement>('[role=option][e-value="block"]')!.click())
+    expect(document.body.textContent).toContain("prepare storage")
+    await act(async () => button("Save disk settings").click())
+    expect(writes).toEqual([{ desktopDiskMaxGb: 12, desktopDiskPolicy: "block" }])
+    expect(inputs[1]?.value).toBe("8")
+    expect(dirtyForms.hasDirty()).toBe(true)
+  }))

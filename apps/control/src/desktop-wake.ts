@@ -21,6 +21,7 @@ export async function wakeDesktop(db: Db, userId: string): Promise<boolean> {
     resolveDesktopSharedVikingMode(db),
     resolveUserSharedProjectMounts(db, userId),
     auth.mode,
+    db,
   )
   db.touchDesktop(userId)
   return true

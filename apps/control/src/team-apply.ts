@@ -265,6 +265,7 @@ async function applyTeamChangeForUser(
                 resolveDesktopSharedVikingMode(db),
                 desiredMounts,
                 auth.mode,
+                db,
               )
               applied.vikingSwitched = true
               hub?.emit(userId, { type: "projects.changed" })
@@ -304,6 +305,7 @@ async function applyTeamChangeForUser(
           auth.viking,
           auth.chatKeys,
           auth.teamOpencodeAuth,
+          db,
         )
       } catch {
         applied.vikingError = true

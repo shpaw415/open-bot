@@ -130,7 +130,13 @@ export function TeamLimits() {
           {op.feedback("default")}
           <strong>{tr("Individual overrides")}</strong>
           <span>
-            {tr("Blank values inherit defaults. Use 0 for unlimited tokens or full disk. Disk changes only the Hardware display. RAM (0.5–64 GB) and CPU (0.5–")}{data.hostCores ?? tr("host maximum")}{tr(" cores) apply live. Lowering RAM can interrupt a running desktop.")}
+            {tr(
+              "Blank values inherit defaults. Zero means unlimited tokens or the host disk default. Set disk policy in Host storage. RAM (0.5–64 GB) and CPU (0.5–",
+            )}
+            {data.hostCores ?? tr("host maximum")}
+            {tr(
+              " cores) apply live. Lowering RAM can interrupt a running desktop.",
+            )}
           </span>
           <div>
             <Button
@@ -195,6 +201,9 @@ export function TeamLimits() {
                     />
                   ))}
                 </div>
+                <small>
+                  {tr("Desktop ID")} <code>{id}</code>
+                </small>
                 <Actions
                   label={tr("Save limits")}
                   busy={op.busy}
@@ -263,7 +272,9 @@ export function TeamLimits() {
   )
 }
 
+type DiskPolicy = "monitor" | "warn" | "block"
 type Settings = {
+  desktopDiskPolicy: DiskPolicy
   mediaSnapshotCapMb: number
   mediaSnapshotUsedBytes: number
   mediaVaultCapMb: number
@@ -283,12 +294,17 @@ export function TeamStorage() {
   const { data, setData, fallback } = useLoad(loadStorage)
   const [drafts, setDrafts] = useState<Partial<Record<Cap, string>>>({})
   const [confirm, setConfirm] = useState<Cap>()
+  const [policy, setPolicy] = useState<DiskPolicy>()
+  const current = data?.desktopDiskPolicy ?? "monitor"
+  const selected = policy ?? current
+  const policyChanged = selected !== current
   const op = useOperation()
-  const dirty = Object.keys(drafts).length > 0
+  const dirty = policyChanged || Object.keys(drafts).length > 0
   useDirtyFlag(dirty || op.busy)
   function clear(id: Cap) {
     const next = { ...drafts }
     delete next[id]
+    if (id === "desktopDiskMaxGb") setPolicy(undefined)
     setDrafts(next)
     setConfirm(undefined)
     op.clear(id)
@@ -296,7 +312,7 @@ export function TeamStorage() {
   return (
     <Panel
       title={tr("Host storage")}
-      hint={tr("Snapshots, media vault and disk display · Both modes")}
+      hint={tr("Snapshots, media vault and disk policy · Both modes")}
       dirty={dirty}
     >
       {data
@@ -319,12 +335,21 @@ export function TeamStorage() {
                     ? tr("{0} MB used of {1} GB", (used / 1024 ** 2).toFixed(1), saved)
                     : data[id]
                       ? tr("{0} GB", saved)
-                      : tr("Full disk")}
+                      : tr("No default limit")}
                 </strong>
                 <span>
                   {media
-                    ? tr("{0} 0–100 GB across all users, rounded to MB. Zero disables and clears this store.", id === "mediaSnapshotCapMb" ? tr("Copies of media in messages last until thread deletion or pruning.") : tr("Album copies survive thread deletion."))
-                    : tr("Hardware display only, unless overridden per user. 0 shows full disk. No files are deleted.")}
+                    ? tr(
+                        "{0} 0–100 GB across all users, rounded to MB. Zero disables and clears this store.",
+                        id === "mediaSnapshotCapMb"
+                          ? tr(
+                              "Copies of media in messages last until thread deletion or pruning.",
+                            )
+                          : tr("Album copies survive thread deletion."),
+                      )
+                    : tr(
+                        "A positive per-user limit overrides this default. Zero leaves desktops without an override uncapped.",
+                      )}
                 </span>
                 <TextField
                   label={tr("{0} (GB)", caps[id])}
@@ -339,6 +364,40 @@ export function TeamStorage() {
                     else setDrafts({ ...drafts, [id]: text })
                   }}
                 />
+                {!media && (
+                  <>
+                    <Select
+                      name="desktop-disk-policy"
+                      label={tr("Disk policy")}
+                      value={selected}
+                      disabled={op.busy}
+                      sx={{ width: "min(100%, 240px)" }}
+                      onSelect={(value) => {
+                        setPolicy(value as DiskPolicy)
+                        op.clear(id)
+                      }}
+                    >
+                      <option value="monitor">{tr("Monitor")}</option>
+                      <option value="warn">{tr("Warn")}</option>
+                      <option value="block">{tr("Block")}</option>
+                    </Select>
+                    <span>
+                      {selected === "monitor"
+                        ? tr("Show usage in Hardware without sending alerts.")
+                        : tr(
+                            "Notify the owner and admins at 85% and 100% of each desktop limit.",
+                          )}
+                    </span>
+                    {(selected === "block" || current === "block") && (
+                      <Alert severity="warning">
+                        {tr(
+                          "Block requires a private disk of the exact size for each capped desktop. Stop affected desktops and prepare storage on the Docker host before saving. System files become read-only. Changing policy never resizes a disk.",
+                        )}{" "}
+                        <code>scripts/desktop-disk.sh</code>
+                      </Alert>
+                    )}
+                  </>
+                )}
                 {confirm === id && (
                   <Alert severity="warning">
                     {limit === 0
@@ -348,13 +407,15 @@ export function TeamStorage() {
                 )}
                 <Actions
                   busy={op.busy}
-                  dirty={value !== saved}
+                  dirty={value !== saved || (!media && policyChanged)}
                   label={
                     confirm === id
                       ? limit === 0
                         ? tr("Disable and clear")
                         : tr("Confirm reduction")
-                      : tr("Save {0}", caps[id])
+                      : media
+                        ? tr("Save {0}", caps[id])
+                        : tr("Save disk settings")
                   }
                   cancel={() => clear(id)}
                   save={() => {
@@ -386,7 +447,12 @@ export function TeamStorage() {
                       setData(
                         await api<Settings>("/api/admin/settings", {
                           method: "PUT",
-                          body: JSON.stringify({ [id]: limit }),
+                          body: JSON.stringify({
+                            ...(value !== saved ? { [id]: limit } : {}),
+                            ...(!media && policyChanged
+                              ? { desktopDiskPolicy: selected }
+                              : {}),
+                          }),
                         }),
                       )
                       clear(id)

@@ -412,6 +412,7 @@ export function startDesktopVikingRebuild(
         backupTag,
         auth.chatKeys,
         auth.teamOpencodeAuth,
+        db,
       )
       backupDir = started.backupDir
       volume = started.volume

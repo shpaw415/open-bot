@@ -156,7 +156,7 @@ export const desktops = sqliteTable("desktops", {
   thinkingEffort: text("thinking_effort"),
   // Per-user desktop resource limits (admin-set). NULL = defaults: the
   // hardcoded 4 GB opencode container memory, the 2-core opencode CPU
-  // allotment, and the host-wide desktop_disk_max_gb Hardware-view cap.
+  // allotment, and the host-wide desktop_disk_max_gb under the current policy.
   memoryMb: integer("memory_mb"),
   diskGb: integer("disk_gb"),
   cpuCores: real("cpu_cores"),
