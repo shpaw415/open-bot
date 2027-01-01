@@ -35,21 +35,19 @@ Follow the [plugin creator workflow](../plugin-creator/SKILL.md). For a minimal 
 }
 ```
 
-In `view/lines.html`, register before `DOMContentLoaded`. Each call replaces the full block. Treat source as untrusted text.
+Write the renderer in strict TypeScript with the [plugin SDK](../plugin-creator/panels.md) types. In `view/lines.html`, put `<ol></ol>` before the inline script containing the compiled JavaScript. Follow [source review](../plugin-creator/review.md) before building and review the final HTML again after generation. Register before `DOMContentLoaded`. Each call replaces the full block. Treat source as untrusted text.
 
-```html
-<ol></ol>
-<script>
-  window.openbotRenderer.onRender(({ language, source, streaming }) => {
-    const list = document.querySelector("ol")
-    list.setAttribute("aria-busy", String(streaming))
-    list.replaceChildren(...source.split("\n").map(line => {
-      const item = document.createElement("li")
-      item.textContent = line
-      return item
-    }))
-  })
-</script>
+```ts
+window.openbotRenderer?.onRender(({ source, streaming }) => {
+  const list = document.querySelector("ol")
+  if (!list) throw new Error("Missing list")
+  list.setAttribute("aria-busy", String(streaming))
+  list.replaceChildren(...source.split("\n").map(line => {
+    const item = document.createElement("li")
+    item.textContent = line
+    return item
+  }))
+})
 ```
 
 - Declare up to eight renderers with unique IDs and up to eight lowercase languages each. Each language belongs to one renderer per plugin. `plugin-card` is reserved.

@@ -439,7 +439,14 @@ const SANDBOX_FRAME =
   "threads, and nothing can grant it — do not claim otherwise and do not " +
   "ask the user for credentials or for actions outside this sandbox. " +
   "Everything here is deleted when the sandbox ends; put deliverables in " +
-  "/workspace and name them in your final message."
+  "/workspace and name them in your final message.\n\n" +
+  "In every persona, always write code and scripts in a statically typed language. " +
+  "This includes inline snippets and one-offs. Use strict TypeScript for scripts " +
+  "and web code (TSX for JSX). Compile JavaScript from TypeScript. Prefer Rust " +
+  "or Blood for compiled programs. Respect the project's statically typed language. " +
+  "Run existing commands only within your permissions. Never fall back to untyped " +
+  "source. Explain any blocker. Use meaningful types and run the type checker " +
+  "when available and permitted. Say if you could not verify the types."
 
 export type SandboxConfigInput = {
   brokerBase: string
