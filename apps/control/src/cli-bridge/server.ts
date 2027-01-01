@@ -49,6 +49,7 @@ import {
   cliProviders,
   completionBody,
   completionChunk,
+  CRON_FINAL_REPLY,
   flattenMessages,
   localTitle,
   looksLoggedOut,
@@ -586,6 +587,7 @@ function sessionKeyFor(
     .update(
       JSON.stringify([
         threadSessionId,
+        opts.finalOnly,
         base,
         persona,
         // A session holds these instructions at startup even while the
@@ -709,6 +711,7 @@ async function runSession(
     model: route.model.cliModel,
     effort,
     scope,
+    finalOnly: opts.finalOnly,
   }
   const threadSessionId = threadSessionIdFromSystem(flat.system)
   const key = sessionKeyFor(
@@ -830,9 +833,15 @@ async function runSession(
     session.onDelta = (text) => {
       sawDelta = true
       streamed += text
-      handlers.onDelta(text)
+      if (!opts.finalOnly) handlers.onDelta(text)
     }
-    session.onActivity = activity.emit
+    session.onActivity = (event) => {
+      // ACP supplies chunks without message IDs. A new tool call ends
+      // the preamble. Repeated status updates do not start another call.
+      const before = activity.size
+      activity.emit(event)
+      if (opts.finalOnly && activity.size > before) streamed = ""
+    }
 
     // A prompt ends its turn on cancel; a harness that does not answer
     // it loses its process, and the turn with it.
@@ -857,15 +866,24 @@ async function runSession(
     if (handlers.signal.aborted || result.stopReason === "cancelled") {
       throw new BridgeError(499, "request aborted")
     }
-    // An agent refused a skill often gives up without a word: the
-    // refusal is the answer, not a failed turn.
-    const refusal = sawDelta
-      ? refusalNote(conversation.refused)
-      : refusalReply(conversation.refused)
-    if (refusal) {
+    if (opts.finalOnly) {
+      // A silent refusal still needs an explanation. Chat footnotes must
+      // never be appended to a structured automation reply.
+      streamed = result.finalText ?? streamed
+      if (!streamed.trim()) streamed = refusalReply(conversation.refused)
+      if (!streamed)
+        throw new BridgeError(502, `${route.provider.label} ended the automation without a final reply`)
       sawDelta = true
-      streamed += refusal
-      handlers.onDelta(refusal)
+      handlers.onDelta(streamed)
+    } else {
+      const refusal = sawDelta
+        ? refusalNote(conversation.refused)
+        : refusalReply(conversation.refused)
+      if (refusal) {
+        sawDelta = true
+        streamed += refusal
+        handlers.onDelta(refusal)
+      }
     }
     if (sawDelta) {
       conversation.turns.push(
@@ -999,6 +1017,7 @@ const scoped = (scope: PersonaScope | undefined) =>
   Boolean(scope && (scope.skills !== null || scope.mcp !== null))
 
 type RunOpts = Required<Pick<BridgeOptions, "workspace">> & {
+  finalOnly?: boolean
   env: Record<string, string | undefined>
   // How the turn was served, for the run's log line.
   trace?: Record<string, unknown>
@@ -1017,9 +1036,11 @@ async function runCli(
 ): Promise<RunOutcome> {
   const flat = flattenMessages(body.messages)
   const threadSessionId = threadSessionIdFromSystem(flat.system)
-  const runOpts = threadSessionId
-    ? { ...opts, env: { ...opts.env, OPEN_BOT_SESSION_ID: threadSessionId } }
-    : opts
+  const runOpts = {
+    ...opts,
+    finalOnly: flat.system.includes(CRON_FINAL_REPLY),
+    env: threadSessionId ? { ...opts.env, OPEN_BOT_SESSION_ID: threadSessionId } : opts.env,
+  }
   const effortRaw =
     typeof body.reasoning_effort === "string"
       ? body.reasoning_effort
@@ -1110,8 +1131,8 @@ async function runCli(
     )
   }
   if (runOpts.trace) runOpts.trace.transport = "headless"
-  // Muse fails the whole run when a configured MCP server cannot
-  // start; drop the named server and retry while nothing streamed yet.
+  // Retry Muse startup only before the CLI has emitted text or activity,
+  // including progress buffered for an automation.
   const servers = scopeMcpServers(
     bridgeMcpServers(config, runOpts.env),
     runOpts.scope?.mcp,
@@ -1131,30 +1152,23 @@ async function runCli(
         "Muse exec cannot address this MCP server name. Use the default Muse session transport.",
       )
     plan.args.push(...scopeArgs)
-    let emitted = 0
+    let started = false
     try {
       return await runOnce(
         prepareMuse(route, flat, effort, runOpts.workspace, plan),
         bin,
         route,
         runOpts,
-        {
-          signal: handlers.signal,
-          onActivity: (line) => {
-            emitted++
-            handlers.onActivity?.(line)
-          },
-          onDelta: (text) => {
-            emitted++
-            handlers.onDelta(text)
-          },
+        handlers,
+        () => {
+          started = true
         },
       )
     } catch (error) {
       const failed =
         error instanceof BridgeError ? museFailedMcpServer(error.message) : null
       if (
-        emitted > 0 ||
+        started ||
         !failed ||
         !plan.names.includes(failed) ||
         dropped.has(failed)
@@ -1172,6 +1186,7 @@ async function runOnce(
   route: CliRoute,
   opts: RunOpts,
   handlers: RunHandlers,
+  markStarted?: () => void,
 ): Promise<RunOutcome> {
   const spawnHome = opts.env.HOME || homedir()
   const spawnMarker =
@@ -1203,7 +1218,10 @@ async function runOnce(
     }
   }
   handlers.signal.addEventListener("abort", onAbort, { once: true })
-  const activity = activityWriter(handlers.onActivity)
+  const activity = activityWriter((line) => {
+    markStarted?.()
+    handlers.onActivity?.(line)
+  })
   const parse = LINE_PARSERS[route.provider.id] ?? parseNothing
   let streamed = ""
   let sawDelta = false
@@ -1261,16 +1279,22 @@ async function runOnce(
             // non-json line
           }
         }
+        const before = activity.size
         headlessActivity(route.provider.id, line, activity.emit)
+        if (opts.finalOnly && activity.size > before) {
+          streamed = ""
+          assistantTexts.length = 0
+        }
         const event = parse(line)
         if (!event && line.trim()) {
           stdoutTail = `${stdoutTail}${line}\n`.slice(-2000)
         }
         if (event?.delta) {
+          if (!sawDelta) markStarted?.()
           sawDelta = true
           streamed += event.delta
-          handlers.onDelta(event.delta)
-        } else if (event?.assistantText) {
+          if (!opts.finalOnly) handlers.onDelta(event.delta)
+        } else if (event?.assistantText && (!opts.finalOnly || activity.size === before)) {
           assistantTexts.push(event.assistantText)
         } else if (event?.result) {
           result = event.result
@@ -1284,17 +1308,16 @@ async function runOnce(
       eat(decoder.decode(value, { stream: true }))
     }
     eat(decoder.decode())
-    if (buffer.trim()) {
-      headlessActivity(route.provider.id, buffer, activity.emit)
-      const event = parse(buffer)
-      if (event?.result) result = event.result
-    }
+    // The last JSONL record may be a reply delta without a trailing newline.
+    if (buffer.trim()) eat("\n")
     const code = await proc.exited
     await stderrDone
     if (handlers.signal.aborted) throw new BridgeError(499, "request aborted")
-    const fallback = sawDelta
-      ? streamed
-      : assistantTexts.join("") || result?.text || ""
+    const fallback = opts.finalOnly
+      ? result?.text || assistantTexts.at(-1) || streamed
+      : sawDelta
+        ? streamed
+        : assistantTexts.join("") || result?.text || ""
     if (result?.isError) {
       // A failed run whose own words say it needs a sign-in is a
       // logged-out CLI (Antigravity reports one as an error result).
@@ -1340,7 +1363,9 @@ async function runOnce(
         `${route.provider.label} is not logged in. Open Config → Providers and log in.`,
       )
     }
-    if (!sawDelta && fallback) handlers.onDelta(fallback)
+    if (opts.finalOnly && !fallback.trim())
+      throw new BridgeError(502, `${route.provider.label} ended the automation without a final reply`)
+    if ((opts.finalOnly || !sawDelta) && fallback) handlers.onDelta(fallback)
     return { text: fallback, usage: result?.usage }
   } finally {
     handlers.signal.removeEventListener("abort", onAbort)

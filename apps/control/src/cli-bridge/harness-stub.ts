@@ -2,6 +2,7 @@ import { appendFileSync, readFileSync } from "node:fs"
 
 const kind = process.argv[2]
 const capture = process.env.STUB_CAPTURE
+const automation = process.env.STUB_AUTOMATION
 // Synchronous on purpose: a stub that exits on a prompt must have
 // written its lines first.
 const record = (row: Record<string, unknown>) => {
@@ -36,12 +37,18 @@ if (kind === "muse" && process.argv[4] === "list") {
 }
 if (kind === "muse" && process.argv[3] === "exec") {
   record({ argv: process.argv.slice(3) })
-  console.log(
-    JSON.stringify({
-      payload_type: "run.output.delta",
-      payload: { kind: "run_output_delta", text: "headless" },
-    }),
-  )
+  const output = (text: string) => JSON.stringify({
+    payload_type: "run.output.delta",
+    payload: { kind: "run_output_delta", text },
+  })
+  if (automation) {
+    console.log(output("Checking first."))
+    console.log(JSON.stringify({
+      payload_type: "run.tool_call.started", payload: { id: "check", tool: "bash" },
+    }))
+    // A valid last JSONL record need not be followed by a newline.
+    process.stdout.write(output(automation))
+  } else console.log(output("headless"))
   process.exit(0)
 }
 const claudeSystem = () => {
@@ -74,7 +81,7 @@ if (kind === "claude" && !process.argv.includes("--input-format")) {
     type: "result",
     subtype: "success",
     is_error: false,
-    result: "headless",
+    result: automation || "headless",
     usage: { input_tokens: 3, output_tokens: 1 },
   })
   process.exit(0)
@@ -148,6 +155,7 @@ if (kind === "claude") {
         continue
       }
       say({ type: "system", subtype: "status", status: "requesting" })
+      if (automation) delta("Checking first.")
       say({
         type: "assistant",
         message: {
@@ -179,7 +187,7 @@ if (kind === "claude") {
         type: "result",
         subtype: "success",
         is_error: false,
-        result: "",
+        result: automation || "",
         usage: { input_tokens: 11, output_tokens: 2 },
       })
     }
@@ -275,6 +283,14 @@ if (kind === "muse") {
           startedNewTurn: true,
           status: "accepted",
         })
+        if (automation) {
+          note("item/started", {
+            sessionId: "ses_muse", item: { kind: "agentMessage", itemId: "progress" },
+          })
+          note("item/delta", {
+            sessionId: "ses_muse", itemId: "progress", delta: "Checking first.",
+          })
+        }
         note("item/started", {
           sessionId: "ses_muse",
           item: { kind: "agentMessage", itemId: `m${turn}` },
@@ -318,7 +334,7 @@ if (kind === "muse") {
         note("item/delta", {
           sessionId: "ses_muse",
           itemId: `m${turn}`,
-          delta: "muse ",
+          delta: automation ? automation.slice(0, 5) : "muse ",
           field: "text",
           viewCursor: "v3",
         })
@@ -338,7 +354,7 @@ if (kind === "muse") {
         note("item/delta", {
           sessionId: "ses_muse",
           itemId: `m${turn}`,
-          delta: `turn-${turn}`,
+          delta: automation ? automation.slice(5) : `turn-${turn}`,
           field: "text",
           viewCursor: "v5",
         })
@@ -449,6 +465,17 @@ if (kind === "codex") {
           })
           continue
         }
+        const codexItem = (id: string, phase?: string, text?: string) =>
+          note(text === undefined ? "item/started" : "item/completed", {
+            threadId: "th1", turnId, item: { type: "agentMessage", id, phase, text },
+          })
+        if (automation) {
+          codexItem("progress", "commentary")
+          note("item/agentMessage/delta", {
+            threadId: "th1", turnId, itemId: "progress", delta: "Checking first.",
+          })
+          codexItem("progress", "commentary", "Checking first.")
+        }
         note("item/started", {
           threadId: "th1",
           turnId,
@@ -469,6 +496,22 @@ if (kind === "codex") {
             status: "completed",
           },
         })
+        if (automation) {
+          if (prompt.includes("EMPTY_FINAL")) {
+            codexItem("preliminary", undefined, automation)
+            codexItem("answer", "final_answer", "")
+          } else if (!prompt.includes("ONLY_PROGRESS")) {
+            const phase = prompt.includes("UNPHASED") ? undefined : "final_answer"
+            if (!prompt.includes("COMPLETED_ONLY")) {
+              codexItem("answer", phase)
+              for (const delta of [automation.slice(0, 5), automation.slice(5)])
+                note("item/agentMessage/delta", { threadId: "th1", turnId, itemId: "answer", delta })
+            }
+            codexItem("answer", phase, automation)
+          }
+          note("turn/completed", { threadId: "th1", turn: { id: turnId, status: "completed" } })
+          continue
+        }
         note("item/agentMessage/delta", {
           threadId: "th1",
           turnId,

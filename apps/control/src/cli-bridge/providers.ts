@@ -15,6 +15,10 @@
 // apply-config.ts from the same shapes below), and the bridge itself.
 
 export const CLI_BRIDGE_PORT = 4760
+// Set by control on both initial and resumed automation turns. The bridge
+// selects a final reply from protocol events, never from user-supplied JSON.
+export const CRON_FINAL_REPLY =
+  "This automation publishes only your final reply. Keep progress updates separate."
 export const CLI_BRIDGE_URL = `http://127.0.0.1:${CLI_BRIDGE_PORT}/v1`
 // Dummy key written into opencode's auth.json while the CLI is logged in;
 // opencode treats the entry as "connected" and passes it to the bridge,

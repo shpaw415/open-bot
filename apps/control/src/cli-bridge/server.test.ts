@@ -11,7 +11,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { cliProviders, threadUsage } from "./providers"
+import { cliProviders, CRON_FINAL_REPLY, threadUsage } from "./providers"
 import { createBridgeFetch, syncCliSkills } from "./server"
 
 const dir = mkdtempSync(join(tmpdir(), "ob-cli-bridge-"))
@@ -333,6 +333,43 @@ printf '%s\\n' '{"payload_type":"run.output.delta","payload":{"kind":"run_output
   expect(captured).toContain("${OPEN_BOT_MCP_S0}")
   expect(captured).not.toContain("mcpServers.dead")
   expect(captured).toContain("---ENV---\nBearer ukey")
+})
+
+test("#673 headless Muse retries a dead server only before any automation progress", async () => {
+  const launches = join(dir, "muse-cron-launches")
+  const stub = captureStub(
+    "muse-cron",
+    `#!/bin/sh
+echo attempt >> "${launches}"
+case "$*" in
+  *mcpServers.openviking*)
+    if [ "$STUB_PROGRESS" = 1 ]; then
+      echo '{"payload_type":"run.output.delta","payload":{"text":"Working"}}'
+    fi
+    echo 'Required MCP server \`openviking\` failed during startup' >&2
+    exit 1
+    ;;
+esac
+echo '{"payload_type":"run.output.delta","payload":{"text":"recovered"}}'
+`,
+  )
+  for (const progress of ["0", "1"]) {
+    rmSync(launches, { force: true })
+    const run = createBridgeFetch({
+      workspace: dir, logPath: null,
+      env: {
+        ...baseEnv, OPEN_BOT_MUSE_BIN: stub, STUB_PROGRESS: progress,
+        OPENVIKING_URL: "http://viking:1933", OPENVIKING_API_KEY: "ukey",
+      },
+    })
+    const res = await run(req("/v1/chat/completions", {
+      model: "default",
+      messages: [{ role: "system", content: CRON_FINAL_REPLY }, { role: "user", content: "run" }],
+    }))
+    expect(readFileSync(launches, "utf8").trim().split("\n")).toHaveLength(progress === "1" ? 1 : 2)
+    expect(res.status).toBe(progress === "1" ? 502 : 200)
+    expect(await res.text()).not.toContain("Working")
+  }
 })
 
 test("missing CLI binary 502s naming the binary", async () => {

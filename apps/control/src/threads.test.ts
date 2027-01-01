@@ -1731,6 +1731,34 @@ describe("POST /api/threads delegation watches", () => {
     })
   })
 
+  test("#671 a visible standalone persona can opt out of an inferred wake", async () => {
+    installDelegationFetch({
+      status: { chat1: { type: "busy" } },
+      sessions: [{ id: "chat1", title: "My chat" }],
+      rows: { chat1: { id: "chat1", title: "My chat" } },
+    })
+    const { mock, watches } = watchDb(true)
+    const body = {
+      standalone: true, display: true, persona: "software manager",
+      callerSessionId: "chat1", message: "Do the work", noWake: true,
+    }
+    for (const patch of [
+      { noWake: "false" }, { from: "chat1" }, { sandbox: "test" },
+      { standalone: false, display: false, council: "team" },
+    ])
+      expect((await post({ ...body, ...patch }, mock)).status).toBe(400)
+    const res = await post(body, mock)
+    expect(res.status).toBe(201)
+    expect(await res.json()).toMatchObject({
+      display: true, standalone: true, wake: { armed: false, creator: null },
+    })
+    expect(calls.some((call) => call.url.endsWith("/prompt_async"))).toBe(true)
+    expect(watches).toHaveLength(0)
+    const ordinary = await post({ ...body, noWake: false }, mock)
+    expect(await ordinary.json()).toMatchObject({ wake: { armed: true, creator: "chat1" } })
+    expect(watches).toHaveLength(1)
+  })
+
   test("an explicit --from arms and acknowledges the wake for an Assistant thread (#77)", async () => {
     installDelegationFetch({
       rows: { chat1: { id: "chat1", title: "My chat" } },

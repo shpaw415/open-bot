@@ -10,7 +10,7 @@ TOKEN="${OPEN_BOT_LLM_TOKEN:?OPEN_BOT_LLM_TOKEN is not set}"
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  ob-thread start [--title TEXT] [--persona NAME] [--model PROVIDER/MODEL] [--effort LEVEL] [--display] [--hidden] [--dir NAME] [--council NAME] [--role TEXT] [--from SESSION_ID] [--steps unlimited] [--message TEXT] [--sandbox PROFILE] [--copy-in PATH]... [--standalone]
+  ob-thread start [--title TEXT] [--persona NAME] [--model PROVIDER/MODEL] [--effort LEVEL] [--display] [--hidden] [--dir NAME] [--council NAME] [--role TEXT] [--from SESSION_ID] [--steps unlimited] [--message TEXT] [--sandbox PROFILE] [--copy-in PATH]... [--standalone [--no-wake]]
   ob-thread sandbox-profiles
   ob-thread sandbox-export SANDBOX_ID
   ob-thread models
@@ -28,6 +28,7 @@ Usage:
   ob-thread post ID [--model PROVIDER/MODEL|default] [--effort LEVEL|default] [--steps unlimited|default] [--at TIME] TEXT
   ob-thread post ID --scheduled
   ob-thread parent ID
+  ob-thread detach ID
   ob-thread notify-parent ID TEXT
   ob-thread relay HANDLE TEXT
   ob-thread model ID [--model PROVIDER/MODEL|default] [--effort LEVEL|default] [--steps unlimited|default]
@@ -106,6 +107,11 @@ id — the screen id in your system line. Without it the control plane guesses
 the one busy chat; the start output tells you whether the wake is armed
 ("wake"). When the team finishes you get a [council: NAME] or [teammate]
 message here — read the results and report; it is not a user reply.
+
+--standalone --no-wake skips the automatic relay to the original chat.
+Omit --from. Use parent ID to see the current coordinator, even for a
+visible thread. detach ID stops future wakes from a standalone thread.
+Its work continues and pending questions stay in that thread and the inbox.
 
 --steps unlimited removes the agent step cap for this thread. Every agent
 run stops after 512 steps by default (the user can change that limit in
@@ -510,6 +516,7 @@ case "$cmd" in
     steps=""
     sandbox=""
     standalone=""
+    no_wake=""
     copyin=""
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -556,6 +563,8 @@ case "$cmd" in
           display=0; shift ;;
         --standalone)
           standalone=1; shift ;;
+        --no-wake)
+          no_wake=1; shift ;;
         *)
           echo "unknown option: $1" >&2; usage; exit 2 ;;
       esac
@@ -587,6 +596,10 @@ case "$cmd" in
     fi
     if [ -n "$council" ] && [ "$display" = "1" ]; then
       echo "ob-thread: --council members are hidden and cannot be combined with --display" >&2
+      exit 2
+    fi
+    if [ -n "$no_wake" ] && { [ -z "$standalone" ] || [ -n "$from" ]; }; then
+      echo "ob-thread: --no-wake requires --standalone without --from" >&2
       exit 2
     fi
     if [ -n "$standalone" ] && [ -n "$council" ]; then
@@ -668,6 +681,9 @@ case "$cmd" in
     fi
     if [ -n "$standalone" ]; then
       body=$(printf '%s' "$body" | jq '. + {standalone: true}')
+    fi
+    if [ -n "$no_wake" ]; then
+      body=$(printf '%s' "$body" | jq '. + {noWake: true}')
     fi
     if [ -n "$copyin" ]; then
       copyin_json=$(printf '%s' "$copyin" | jq -Rsc 'split("\n") | map(select(length > 0))')
@@ -1206,15 +1222,21 @@ $1"; fi
     ;;
   parent)
     [ $# -eq 1 ] || { usage; exit 2; }
-    out=$(request GET /api/threads)
+    out=$(request GET "/api/threads/$(urlencode "$1")/parent")
     fail_on_error "$out"
-    parent_id=$(printf '%s' "$out" | jq -r --arg id "$1" '.threads[] | select(.id == $id) | .creatorSessionId // empty')
+    parent_id=$(printf '%s' "$out" | jq -r '.parent // empty')
     if [ -n "$parent_id" ]; then
       printf '%s\n' "$parent_id"
     else
       echo "no delegating thread recorded for $1" >&2
       exit 1
     fi
+    ;;
+  detach)
+    [ $# -eq 1 ] || { usage; exit 2; }
+    out=$(request POST "/api/threads/$(urlencode "$1")/detach")
+    fail_on_error "$out"
+    printf '%s' "$out" | jq '{id, detached, parent}'
     ;;
   notify-parent)
     [ $# -ge 2 ] || { usage; exit 2; }

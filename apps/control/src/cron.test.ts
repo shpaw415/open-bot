@@ -60,6 +60,27 @@ describe("cron publish", () => {
     expect(publishedSummary([{ info: { role: "user" } }], started)).toBeNull()
   })
 
+  test("#673 a tool or an explicit final phase can separate progress, plain text cannot", () => {
+    const ask = '[ob-ask]{"kind":"decision","title":"Pick","question":"Which?","options":["A","B","C"]}'
+    const text = (text: string) => ({ type: "text", text })
+    const summary = (parts: unknown[], finish = "stop") => publishedSummary([{
+      info: { role: "assistant", time: { created: started, completed: started + 1 }, finish },
+      parts,
+    }], started)
+    expect(summary([text("Reading"), { type: "tool" }, text(ask)])).toBe(ask)
+    expect(summary([text("Reading"), { ...text(ask), phase: "final_answer" }])).toBe(ask)
+    for (const empty of ["", "  "])
+      expect(summary([text(ask), { ...text(empty), phase: "final_answer" }])).toBeNull()
+    expect(summary([{ ...text(ask), phase: "final_answer" }, text("trailing")])).toContain("invalide")
+    expect(summary([text("Reading"), text(ask)])).toContain("invalide")
+    expect(summary([text(ask), text(ask)])).toContain("invalide")
+    expect(summary([text(ask)], "length")).toContain("invalide")
+    expect(summary([text(ask)], "tool-calls")).toBeNull()
+    expect(summary([{ ...text(ask), phase: "commentary" }])).toBeNull()
+    expect(summary([text("One"), text("Two")])).toBe("One\n\nTwo")
+    expect(summary([text("x".repeat(9000))])).toBe("x".repeat(7999) + "…")
+  })
+
   test("waits while the agent is busy and settles once a result exists", () => {
     expect(
       publishDecision({
@@ -347,7 +368,9 @@ describe("cron model and personality", () => {
       personaLine: null,
     })
     expect(plain.model).toBeUndefined()
-    expect(plain.system).toBe("screen")
+    expect(plain.system).toContain("screen")
+    expect(plain.system).toContain("only your final reply")
+    expect(plain.parts[0]?.text).toContain('use kind "decision"')
   })
 
   test("adds script output to the prompt and not the result marker", () => {

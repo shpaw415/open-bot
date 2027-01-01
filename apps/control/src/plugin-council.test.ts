@@ -1173,6 +1173,7 @@ async function withReview(
     upstreamReads: ReviewReads
   }) => Promise<void>,
   effort?: string,
+  withDirective = false,
 ) {
   const home = mkdtempSync(join(tmpdir(), "ob-review-recover-"))
   const dir = join(home, "example")
@@ -1180,6 +1181,7 @@ async function withReview(
   if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues))
   mkdirSync(dir)
   writeFileSync(join(dir, "open-bot.plugin.json"), JSON.stringify(manifest))
+  if (withDirective) writeFileSync(join(dir, "DIRECTIVE.md"), "# Plugin plan\n")
   const db = openDatabase(join(home, "control.sqlite"))
   db.createUser(user)
   db.setThreadModel({
@@ -1428,6 +1430,83 @@ for (const request of [{ action: "resume" }, { action: "finish", resume: true }]
     })
   })
 }
+
+test("#660 a recorded interrupted legacy review closes without approval and survives a new revision", async () => {
+  await withReview(async ({ db, started, upstreamReads, dir, prompts }) => {
+    expect(started.members).toHaveLength(4)
+    const key = `plugin_reviews:${user.id}`
+    const stored = () => JSON.parse(db.getSetting(key)!)[0]
+    const put = (row: unknown) => db.setSetting(key, JSON.stringify([row]))
+    const act = (action: string) => pluginCouncil(db, user, { action, path })
+    const name = db.councilById(started.councilId, user.id)!.name
+    const close = async () => {
+      const url = new URL(`http://control/api/councils/${name}`)
+      const res = await handleCouncils(
+        new Request(url, { method: "DELETE" }), url, db, user, new EventHub(async () => null),
+      )
+      return res!.json()
+    }
+    // This council predates the per-request recovery policy.
+    put({ ...stored(), policy: undefined })
+    upstreamReads.messages = (_, rows) => [
+      ...rows.slice(0, -1),
+      { info: { role: "assistant", error: { name: "ProviderError" } }, parts: [] },
+    ]
+    await expect(act("finish")).rejects.toThrow("turn_not_done")
+    await act("resume")
+    await expect(close()).resolves.toMatchObject({ code: "review_evidence_unrecorded" })
+    await expect(act("finish")).rejects.toThrow("turn_not_done")
+    const row = stored()
+    const attempt = row.lastAttempt
+    for (const altered of [
+      { ...attempt, revision: "other" },
+      { ...attempt, diagnostics: attempt.diagnostics.slice(1) },
+      { ...attempt, diagnostics: [{ ...attempt.diagnostics[0], sessionId: "other" }, ...attempt.diagnostics.slice(1)] },
+      { ...attempt, diagnostics: [{ ...attempt.diagnostics[0], status: "busy" }, ...attempt.diagnostics.slice(1)] },
+    ]) {
+      put({ ...row, lastAttempt: altered })
+      await expect(close()).resolves.toMatchObject({ code: "review_evidence_unrecorded" })
+    }
+    // A stale pre-upgrade receipt must not be sufficient to pass a closed finish.
+    const reports = row.members.map((m: {role: string}) => ({
+      ...m, revision: row.revision, approved: true, blockers: [], recommendations: [],
+    }))
+    put({
+      ...row, approvedAt: 1, outcome: { revision: row.revision, reports },
+      savedReports: Object.fromEntries(reports.map((r: { role: string }) => [r.role, r])),
+    })
+    upstreamReads.status = () => ({ [started.members[0]!.sessionId]: { type: "busy" } })
+    await expect(close()).resolves.toMatchObject({ code: "council_not_idle" })
+    upstreamReads.status = () => ({})
+    // Editing after finish must not strand the old council. Its recorded
+    // failures refer to the original revision, even when the source changes.
+    writeFileSync(join(dir, "changed.ts"), "// new source")
+    await expect(act("finish")).rejects.toThrow("stale source")
+    await expect(pluginCouncil(db, user, restart)).rejects.toThrow("already open")
+    await expect(close()).resolves.toMatchObject({ closed: true })
+    rmSync(join(dir, "changed.ts"))
+    for (const action of ["check", "test"])
+      await expect(act(action)).rejects.toMatchObject({ code: "plugin_review_required" })
+    await expect(act("finish")).rejects.toThrow("turn_not_done")
+    const failures = row.members.map((m: {role: string; sessionId: string}) => ({
+      role: m.role, sessionId: m.sessionId, status: "invalid_report", reason: "turn_not_done",
+    }))
+    await expect(act("show")).resolves.toMatchObject({
+      open: false, outcome: null, approvedAt: null, reports: failures,
+    })
+    writeFileSync(join(dir, "changed.ts"), "// new source")
+    await expect(act("finish")).rejects.toThrow("stale source")
+    const next = await pluginCouncil(db, user, restart) as typeof started
+    expect(next.councilId).not.toBe(started.councilId)
+    for (const m of next.members) {
+      expect(prompts.get(m.sessionId)).toContain("Full review required")
+      expect(prompts.get(m.sessionId)).not.toContain("turn_not_done")
+    }
+    await expect(act("history")).resolves.toMatchObject({
+      rounds: [{ revision: row.revision, reports: [], failures }],
+    })
+  }, undefined, true)
+})
 
 test("a start with no dispatch can retry, a partial start persists the charged roster", async () => {
   await withReview(async ({ db, started, upstreamReads, prompts }) => {

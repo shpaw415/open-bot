@@ -19,7 +19,13 @@ export type ReviewRef = {
   viewDir?: string
 }
 
-// A terminal bridge failure or a failed replacement after the one allowed
+// An interrupted turn may have no structured bridge error. finish records
+// turn_not_done only after checking status, prompt and model binding.
+export function terminalReviewError(reason: string) {
+  return reason === "turn_not_done" || Object.hasOwn(reviewReplayErrors, reason)
+}
+
+// A terminal turn failure or a failed replacement after the one allowed
 // recovery lets the owner close after finish. Neither is a release receipt.
 // A resume changes session IDs, invalidating the prior attempt for closure.
 export function recordedTerminalFailure(review: ReviewRef) {
@@ -28,7 +34,7 @@ export function recordedTerminalFailure(review: ReviewRef) {
   const terminal = ({ status, reason }: ReviewDiagnostic) => {
     if (!reason) return false
     if (status === "invalid_report")
-      return exhausted || Object.hasOwn(reviewReplayErrors, reason)
+      return exhausted || terminalReviewError(reason)
     return exhausted && (
       (status === "missing" && reason === "membership_changed") ||
       (status === "unbound" && (reason === "prompt_mismatch" || reason === "model_mismatch"))
@@ -38,6 +44,7 @@ export function recordedTerminalFailure(review: ReviewRef) {
     !attempt ||
     attempt.revision !== review.revision ||
     !review.members?.length ||
+    !Array.isArray(attempt.diagnostics) ||
     !attempt.diagnostics.some(terminal) ||
     attempt.diagnostics.length !== review.members.length
   )
@@ -61,18 +68,32 @@ export function reviewKey(userId: string) {
   return `plugin_reviews:${userId}`
 }
 
+// Older, unscored councils could retain a prior approval alongside a failed
+// re-read. Never revive those receipts on close, check or a second finish.
+export function readReviews(db: Db, userId: string): Review[] {
+  const rows: Review[] = JSON.parse(db.getSetting(reviewKey(userId)) ?? "[]")
+  for (const row of rows) {
+    const attempt = row.lastAttempt
+    if (!attempt || attempt.revision !== row.revision || !Array.isArray(attempt.diagnostics))
+      continue
+    for (const d of attempt.diagnostics) {
+      if (d?.status !== "invalid_report" || !d.reason || !terminalReviewError(d.reason))
+        continue
+      delete row.savedReports?.[d.role]
+      delete row.outcome
+      delete row.approvedAt
+    }
+  }
+  return rows
+}
+
 export function reviewForCouncil(
   db: Db,
   userId: string,
   councilId: string,
 ): ReviewRef | undefined {
-  const raw = db.getSetting(reviewKey(userId))
-  if (!raw) return undefined
   try {
-    const list = JSON.parse(raw) as ReviewRef[]
-    return Array.isArray(list)
-      ? list.find((r) => r.councilId === councilId)
-      : undefined
+    return readReviews(db, userId).find((r) => r.councilId === councilId)
   } catch {
     return undefined
   }

@@ -158,6 +158,13 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
       category: "utilities",
       version: "beta-1",
       tags: [],
+      compatibility: { minApiVersion: "1.13.0" },
+      configuration: {
+        workflows: [{ id: "preview", settings: [], vault: [], checks: ["visible"] }],
+        optionalSettings: [],
+        optionalVault: [],
+        cases: [{ id: "visible", kind: "owner", outcome: "The sample site is visible in the Test tab." }],
+      },
       files: declared.map((name) => ({ name, source: name, exec: false })),
       dashboard: {
         tabs: [
@@ -171,7 +178,10 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
       },
     }),
   )
-  writeFileSync(`${path}/DIRECTIVE.md`, "directive-marker")
+  writeFileSync(
+    `${path}/DIRECTIVE.md`,
+    "directive-marker\nWorkflow preview Open the Test tab and confirm the sample site is visible.\n",
+  )
   writeFileSync(`${path}/extra.ts`, "// last-read-marker")
   // #659: exceed the 12 KiB inline inventory cap so control paginates the
   // complete file inventory under the read-only review view (INDEX.txt +
@@ -185,7 +195,10 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
   }
   const padding = `// ${"0123456789".repeat(9)}\n`.repeat(500)
   for (const [i, file] of sources.entries()) {
-    writeFileSync(`${path}/${file}`, `// section-${i}-marker\n${padding}`)
+    const content = file === "CONFIG.md"
+      ? "workflows=preview settings=- vault=- inputs=- checks=visible\nob-plugin configure example --plan\nob-plugin verify example\n"
+      : padding
+    writeFileSync(`${path}/${file}`, `// section-${i}-marker\n${content}`)
   }
   cpSync("/opt/open-bot/plugin-deps", configDir, { recursive: true })
   cpSync("/tmp/plugin-creator", `${configDir}/skills/plugin-creator`, {

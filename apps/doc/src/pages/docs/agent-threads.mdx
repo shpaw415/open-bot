@@ -10,12 +10,13 @@ The desktop agent keeps your task in the current conversation. It uses [councils
 ## Usage
 
 ```sh
-ob-thread start (--council NAME | --standalone | --sandbox PROFILE)
+ob-thread start (--council NAME | --standalone [--no-wake] | --sandbox PROFILE)
                 [--title TEXT] [--persona NAME] [--model PROVIDER/MODEL] [--effort LEVEL]
                 [--display] [--hidden] [--dir NAME] [--message TEXT]
                 [--steps unlimited] [--from SESSION_ID] [--copy-in PATH]
 ob-thread list | wait ID [--timeout MIN|Ns|Nm] | read ID [N] | activity ID [N] [--json]
 ob-thread post ID TEXT | stop ID | delete ID
+ob-thread parent ID | detach ID
 ob-thread model ID [--model PROVIDER/MODEL | --effort LEVEL]
 ob-thread dirs | councils | council status NAME | council close NAME
 ```
@@ -37,6 +38,16 @@ For prompts you do not trust, `--sandbox PROFILE` runs the thread in a disposabl
 ## Delegation wake-ups
 
 `--from SESSION_ID` identifies the coordinator. When the last member finishes, the coordinator receives a `[council: name]` message and checks the results. A busy coordinator receives it after its current turn ends. Follow-up posts to a member re-arm the watch. If you omit `--from`, the control plane looks for a single busy top-level chat.
+
+A standalone thread with a persona can also wake the original conversation when it asks you a question or finishes. To keep those updates in the new thread, start it with `--standalone --no-wake` and omit `--from`.
+
+```sh
+ob-thread start --standalone --display --no-wake --persona "Software manager" --message "Review the backlog"
+ob-thread parent ID
+ob-thread detach ID
+```
+
+`parent` prints the current coordinator even for a visible thread. `detach` removes a standalone thread’s relay and cancels unsent updates. Work continues, and you can still answer pending and future requests in that thread or in **À traiter**. A message already sent to the original conversation stays there. Council members stay linked to their coordinator.
 
 ## Model and effort per thread
 
@@ -62,7 +73,9 @@ Cron jobs create a delivery thread per job, then a **child run session** titled 
 
 1. The scheduler sweeps every 30 s for due jobs (`every` seconds / 5-field cron / one-shot `at`).
 2. The job optionally runs a script (timeout 120 s), then the prompt runs in the `cron-run:` session on a thread screen.
-3. The result is published to the delivery thread as `[cron-result: <name>]` (noReply) and the run session is deleted.
+3. The scheduler publishes the final reply to the delivery thread as `[cron-result: <name>]` (noReply) and deletes the run session. A valid decision request pauses the run until you answer or the request expires.
+
+For a choice between two and eight options, the final reply must contain only `[ob-ask]` followed by a JSON object with `"kind":"decision"`. The scheduler separates progress when the provider identifies it. A mixed reply or invalid request, including `"kind":"choice"`, produces an error in the result and grants no permission.
 
 ```sh
 ob-cron add --name "inbox check" --message "Summarize my mail" --every 3600

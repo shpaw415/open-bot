@@ -3746,7 +3746,7 @@ async function api(
   if (isThreadRelayGrantPath) return handleThreadRelayGrants(req, url, db, user)
   if (
     isThreadPath &&
-    (req.method === "POST" || url.pathname.endsWith("/screen"))
+    (req.method === "POST" || url.pathname.endsWith("/screen") || url.pathname.endsWith("/parent"))
   )
     return handleThreads(req, url, db, user, hub, { allowDraftConsume: true })
   if (isMedia) {

@@ -4097,13 +4097,19 @@ test("council history leads with each verdict and show selects a role (#391)", a
             recommendations: 0,
           },
         ],
-        rounds: [{ revision: "rev1", reports: [report] }],
+        rounds: [
+          { revision: "rev0", reports: [], failures: [
+            { role: "Security", status: "invalid_report", reason: "turn_not_done" },
+          ] },
+          { revision: "rev1", reports: [report] },
+        ],
       }),
     )
     const history = await run(home, ["council", "history", home], bin)
     expect(history.code, history.stderr).toBe(0)
     expect(history.stdout).toStartWith("Good practices: changes-requested")
     expect(history.stdout.split("\n")[1]).toContain("membership_changed")
+    expect(history.stdout).toContain("[Security] invalid_report · turn_not_done")
     expect(history.stdout).toContain(blocker)
     const receipt = {
       found: true,

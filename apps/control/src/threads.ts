@@ -10,6 +10,7 @@ import {
 import { createSession, splitModelRef } from "./cron"
 import {
   delegationCreatorOf,
+  detachStandalone,
   lastActivityAt,
   lastTurnEnd,
   PROVIDER_LIMIT,
@@ -165,7 +166,7 @@ export function isThreadRequest(pathname: string, method: string): boolean {
     (method === "GET" || method === "POST" || method === "DELETE")
   )
     return true
-  if (method === "GET" && /^\/api\/threads\/[^/]+\/status$/.test(pathname))
+  if (method === "GET" && /^\/api\/threads\/[^/]+\/(?:status|parent)$/.test(pathname))
     return true
   if (
     method === "GET" &&
@@ -179,7 +180,7 @@ export function isThreadRequest(pathname: string, method: string): boolean {
     return true
   return (
     method === "POST" &&
-    /^\/api\/threads\/[^/]+\/(?:stop|post|notify-parent)$/.test(pathname)
+    /^\/api\/threads\/[^/]+\/(?:stop|post|notify-parent|detach)$/.test(pathname)
   )
 }
 
@@ -788,13 +789,24 @@ export async function handleThreads(
     return listThreads(db, agent)
   if (url.pathname === "/api/threads" && req.method === "DELETE")
     return deleteThreads(req, db, agent, hub)
+  const parent = url.pathname.match(/^\/api\/threads\/([^/]+)\/parent$/)
+  if (parent && req.method === "GET") {
+    const id = decodeURIComponent(parent[1]!)
+    return json({ id, parent: delegationCreatorOf(db, agent.id, id) })
+  }
   const managed = url.pathname.match(
-    /^\/api\/threads\/([^/]+)\/(stop|post|notify-parent)$/,
+    /^\/api\/threads\/([^/]+)\/(stop|post|notify-parent|detach)$/,
   )
   if (managed && req.method === "POST") {
     const id = decodeURIComponent(managed[1] ?? "")
     if (!id) return json({ error: "not found" }, 404)
     if (managed[2] === "stop") return stopThread(id, db, agent)
+    if (managed[2] === "detach") {
+      const detached = detachStandalone(db, agent.id, id, hub)
+      if (detached === null)
+        return json({ error: "only standalone threads can be detached" }, 409)
+      return json({ id, detached, parent: null })
+    }
     if (managed[2] === "notify-parent")
       return notifyParent(req, id, db, agent, hub)
     const next = reviewResumeCommand(db, agent.id, id)
@@ -1455,6 +1467,11 @@ async function startThread(
   if (body.from !== undefined && typeof body.from !== "string")
     return json({ error: "from must be a string" }, 400)
   const fromRaw = typeof body.from === "string" ? body.from.trim() : ""
+  if (body.noWake !== undefined && typeof body.noWake !== "boolean")
+    return json({ error: "noWake must be a boolean" }, 400)
+  const noWake = body.noWake === true
+  if (noWake && (!standalone || fromRaw))
+    return json({ error: "noWake requires standalone without from" }, 400)
   if (
     body.callerSessionId !== undefined &&
     typeof body.callerSessionId !== "string"
@@ -1521,7 +1538,7 @@ async function startThread(
     Boolean(councilName) ||
     Boolean(persona && persona.persona.id !== ASSISTANT_ID) ||
     Boolean(fromRaw)
-  const delegation = watchesDelegation
+  const delegation = watchesDelegation && !noWake
     ? await resolveDelegationCreator(base, headers, fromRaw, {
         callerSessionId,
         db,
@@ -1730,7 +1747,7 @@ async function startThread(
   if (effectiveChoice?.effort) result.effort = effectiveChoice.effort
   if (threadAgent) result.steps = "unlimited"
   if (modelInherited) result.modelInherited = true
-  if (watchesDelegation)
+  if (watchesDelegation || noWake)
     result.wake = {
       armed: Boolean(delegation.creator),
       creator: delegation.creator,

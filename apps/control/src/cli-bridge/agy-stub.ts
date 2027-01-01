@@ -190,6 +190,14 @@ for await (const chunk of process.stdin) {
         }
         const answer = process.env.STUB_AGY_REPLY ?? `[${sessionId}] ${text}`
         const finish = () => {
+          if (process.env.STUB_AUTOMATION)
+            notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Checking first." },
+              },
+            })
           // A tool call is announced, then updated: reported once. Only
           // when asked (STUB_TOOLS): older tests count notifications.
           for (const status of process.env.STUB_TOOLS
@@ -233,13 +241,13 @@ for await (const chunk of process.stdin) {
           agentRequestId += 1
           waiting.set(agentRequestId, (result) => {
             record({ permission: result })
-            // Like the real agent when a call is refused: it gives up
-            // without a word.
+            // A refused agent can give up silently or answer without the skill.
             const outcome = (result as { outcome?: { outcome?: string } })
               ?.outcome
             if (
-              outcome?.outcome === "cancelled" ||
-              /reject/.test(JSON.stringify(outcome))
+              !process.env.STUB_AGY_REPLY &&
+              (outcome?.outcome === "cancelled" ||
+                /reject/.test(JSON.stringify(outcome)))
             )
               reply(id, {
                 stopReason: "end_turn",

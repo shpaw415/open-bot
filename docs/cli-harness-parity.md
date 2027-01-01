@@ -14,6 +14,12 @@ Control's `HarnessSteps` handles fragments on the per-user event pump and sends 
 
 OpenCode can turn reasoning into assistant text on a model change. The desktop’s seeded `tool-guards.ts` plugin filters CLI assistant reasoning from the model view before OpenCode converts messages or compacts history. This also handles legacy `[tool]` events. Saved dashboard steps, native reasoning, tool results and literal examples in chat text stay intact.
 
+## Automation results
+
+Control marks the initial prompt and each answer continuation for an ordinary cron job. The CLI bridge keeps tool activity separate and publishes the final answer once. It uses Codex message phases, Claude Code’s final result, Muse message boundaries and tool events when only text chunks are available. The saved reply and the next turn’s conversation fingerprint must agree. Ordinary chat still streams progress.
+
+The scheduler checks the whole final reply before clipping the preview. Only a standalone, valid `[ob-ask]` object creates a request. Mixed prose and malformed decisions produce an explicit result without echoing the payload. Check the persisted reply with `bun scripts/verify-harness-transfer.ts`. Roll out control and the rebuilt desktop together.
+
 ## Switching providers
 
 Switch between turns in the same dashboard conversation. The first turn on a CLI receives the available OpenCode transcript and supported images. A return to a live CLI session sends only the intervening exchanges and the new request. This preserves its own tool context. The bridge requires a matching thread ID, launch settings, and conversation prefix ending in a completed reply. The session must be idle. A changed project, screen hold, persona or catalog can require a fresh session. After eviction, a restart, a fork or history compaction, a new session receives the available history, including any summary supplied by OpenCode.
@@ -85,6 +91,8 @@ Run `ob-plugin council finish DIR` and inspect `ob-plugin council show DIR`. If 
 - `review_cli_unavailable`, `review_cli_turn_failed`, and `review_bridge_failed` indicate CLI process startup/exit, turn execution, or desktop bridge failures.
 
 Once all reviewers are idle, use `ob-plugin council resume DIR` once on unchanged source. This preserves approvals and reruns unapproved roles. Never post a second prompt or retry a watchdog stop. If the failure persists, run `finish` and report the affected roles. Normal close is available when every current role has a verdict or one of these recorded failures. A failed review stays unapproved after close. Neither a checkpoint nor a failure grants offline tests, installation or publication.
+
+An interrupted turn can also be recorded as `invalid_report / turn_not_done`, including on councils started before recovery limits were added. Once every active role has a recorded verdict or terminal failure and all sessions are idle, use `ob-thread council close NAME` even if the checkout has since changed. The failure reasons remain in `ob-plugin council history DIR` after the next start. A changed revision requires independent review. Existing recovery limits and pauses still apply.
 
 Codex requires app-server 0.179.0 or later with explicit `sandbox: "read-only"`, `approvalPolicy: "never"`, isolated dynamic tools, empty environments, and read-only network-disabled sandbox confirmation; the bridge refreshes `account/read` once if needed and emits only the final `final_answer` message. Claude Code requires safe mode, restricted mode, strict MCP configuration and an empty tool list. Never enable ordinary chat transports as a fallback.
 
