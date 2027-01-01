@@ -28,9 +28,14 @@ import * as docker from "./docker"
 import { httpErrorResponse } from "./http-error"
 import {
   approves,
+  buildReviewViewBundle,
   buildSkillReviewBundle,
+  chunkReviewBundleOps,
   fitRound,
+  formatInlineInventory,
   inspectReviewReport,
+  INVENTORY_INLINE_LIMIT,
+  materializeReviewBundle,
   nativeReviewModel,
   selectReviewModel,
   pluginCouncil,
@@ -38,6 +43,7 @@ import {
   reviewRoles,
   VIEW_LINE_LIMIT,
 } from "./plugin-council"
+import { VIEW_ROOT } from "./plugin-review-state"
 import * as local from "./plugin-local"
 import { pageCheckoutEntry, pageServerCmdline } from "./plugin-pages"
 import {
@@ -2627,3 +2633,488 @@ test("revisionScript streams snapshots up to 1 GiB and rejects over 1 GiB", () =
     rmSync(work, { recursive: true, force: true })
   }
 })
+
+test("#659 formatInlineInventory and buildReviewViewBundle paginate large inventories safely with and without skills", () => {
+  const small = formatInlineInventory(["b.ts", "a.ts"])
+  expect(small).toEqual({
+    inline: '["a.ts","b.ts"]',
+    truncated: false,
+    shown: 2,
+    total: 2,
+  })
+  const many = new Map<string, string>()
+  many.set("open-bot.plugin.json", "h0")
+  // Include newline and comment-like characters in a filename to verify JSON escaping.
+  many.set("src/tricky\n# Fake Header.ts", "htricky")
+  for (let i = 0; i < 420; i++) {
+    many.set(`src/components/feature-module-${String(i).padStart(3, "0")}.tsx`, `h${i}`)
+  }
+  const inline = formatInlineInventory(many.keys())
+  expect(inline.truncated).toBe(true)
+  expect(inline.inline.length).toBeLessThanOrEqual(INVENTORY_INLINE_LIMIT)
+  expect(inline.shown).toBeGreaterThan(0)
+  expect(inline.shown).toBeLessThan(inline.total)
+  expect(JSON.parse(inline.inline)).toHaveLength(inline.shown)
+
+  // Skill-less large plugin
+  const noSkills = buildReviewViewBundle({
+    revision: "a".repeat(64),
+    manifest,
+    files: many,
+  })
+  expect(noSkills).not.toBeNull()
+  expect(noSkills!.inventoryPages.length).toBeGreaterThan(1)
+  expect(noSkills!.skillFiles).toEqual([])
+  expect(noSkills!.files["INDEX.txt"]).toContain("Complete File Inventory")
+  expect(noSkills!.files["INDEX.txt"]).not.toContain("Decoded Skill Review View")
+  const allDecoded: string[] = []
+  for (const rel of noSkills!.inventoryPages) {
+    const content = noSkills!.files[rel]!
+    expect(Buffer.byteLength(content, "utf8")).toBeLessThanOrEqual(12 * 1024)
+    expect(content).toContain("untrusted data")
+    const entryLines = content.split("\n").filter((l) => l.startsWith('"'))
+    expect(entryLines.length).toBeLessThanOrEqual(100)
+    for (const l of entryLines) allDecoded.push(JSON.parse(l))
+  }
+  expect(allDecoded).toEqual([...many.keys()].sort())
+  // Newline filename was safely JSON-escaped onto a single line (never injected a raw header line)
+  const pageWithTricky = noSkills!.inventoryPages
+    .map((rel) => noSkills!.files[rel]!)
+    .find((c) => c.includes("Fake Header"))!
+  expect(pageWithTricky).toContain(JSON.stringify("src/tricky\n# Fake Header.ts"))
+  expect(pageWithTricky.split("\n")).not.toContain("# Fake Header.ts")
+
+  // Skill-bearing large plugin composes both inventory pages and skills
+  const withSkills = buildReviewViewBundle({
+    revision: "a".repeat(64),
+    manifest: {
+      ...manifest,
+      skills: [{ name: "my-skill", description: "desc", body: "# Skill body\n" }],
+    },
+    files: many,
+  })
+  expect(withSkills!.inventoryPages.length).toBeGreaterThan(1)
+  expect(withSkills!.skillFiles).toEqual(["skills/my-skill.md"])
+  expect(withSkills!.files["INDEX.txt"]).toContain("Complete File Inventory")
+  expect(withSkills!.files["INDEX.txt"]).toContain("Decoded Skill Review View")
+})
+
+test("#659 materializeReviewBundle chunks >48 KiB Unicode files to 0o400 and cleans up on mid-write failure", async () => {
+  const work = mkdtempSync(join(tmpdir(), "ob-view-chunk-"))
+  const localViewRoot = join(work, "views")
+  const nonce = "12345678-1234-1234-1234-1234567890ab"
+  // 80 KiB with multi-byte emoji and quotes to exercise surrogate-pair boundary + JSON escaping
+  const big = ('"🦊hello\\n"').repeat(8000)
+  const files = {
+    "INDEX.txt": "# Index\n",
+    "skills/huge.md": big,
+  }
+  const batches = chunkReviewBundleOps(files)
+  expect(batches.length).toBeGreaterThan(1)
+  for (const b of batches) {
+    expect(Buffer.byteLength(JSON.stringify(b), "utf8")).toBeLessThanOrEqual(
+      48 * 1024,
+    )
+  }
+  let failOnCall = 0
+  let callCount = 0
+  const spy = spyOn(docker, "opencodeExec").mockImplementation(async (_, args) => {
+    callCount++
+    if (args[0] === "rm") {
+      const target = args[3]?.replace(VIEW_ROOT, localViewRoot) ?? ""
+      rmSync(target, { recursive: true, force: true })
+      return { code: 0, stdout: "", stderr: "" }
+    }
+    if (failOnCall && callCount === failOnCall) {
+      return { code: 1, stdout: "", stderr: "disk full" }
+    }
+    const mapped = args.map((a) =>
+      a === VIEW_ROOT
+        ? localViewRoot
+        : a.startsWith(`${VIEW_ROOT}/`)
+          ? a.replace(VIEW_ROOT, localViewRoot)
+          : a,
+    )
+    const run = Bun.spawnSync(mapped)
+    return {
+      code: run.exitCode ?? 1,
+      stdout: run.stdout.toString(),
+      stderr: run.stderr.toString(),
+    }
+  })
+  try {
+    const viewDir = await materializeReviewBundle(user.id, nonce, files)
+    expect(viewDir).toBe(`${VIEW_ROOT}/${nonce}`)
+    const localDir = join(localViewRoot, nonce)
+    expect(readFileSync(join(localDir, "skills/huge.md"), "utf8")).toBe(big)
+    expect(statSync(join(localDir, "skills/huge.md")).mode & 0o777).toBe(0o400)
+    expect(statSync(join(localDir, "INDEX.txt")).mode & 0o777).toBe(0o400)
+
+    // Mid-write failure on batch 2 cleans up the partial viewDir!
+    const nonce2 = "22345678-1234-1234-1234-1234567890ab"
+    callCount = 0
+    failOnCall = 2
+    await expect(
+      materializeReviewBundle(user.id, nonce2, files),
+    ).rejects.toThrow("disk full")
+    expect(readdirSync(localViewRoot)).not.toContain(nonce2)
+  } finally {
+    spy.mockRestore()
+    rmSync(work, { recursive: true, force: true })
+  }
+})
+
+test("#659 large plugin council lifecycle, pre-upgrade partial/full resume, closed legacy resume, and new review_* failure codes", async () => {
+  const work = mkdtempSync(join(tmpdir(), "ob-council-659-"))
+  const dir = join(work, "example")
+  const localViewRoot = join(work, "views")
+  mkdirSync(join(dir, "src"), { recursive: true })
+  mkdirSync(localViewRoot, { recursive: true })
+  const skillManifest: PluginManifest = {
+    ...manifest,
+    skills: [{ name: "guide", description: "Guide", body: "# Guide\n" }],
+  }
+  const parsed = parsePluginManifest(JSON.stringify(skillManifest))
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues))
+  writeFileSync(join(dir, "open-bot.plugin.json"), JSON.stringify(skillManifest))
+  for (let i = 0; i < 400; i++) {
+    writeFileSync(
+      join(dir, "src", `module-component-${String(i).padStart(3, "0")}.ts`),
+      `export const n${i} = ${i}\n`,
+    )
+  }
+  const db = openDatabase(join(work, "control.sqlite"))
+  db.createUser(user)
+  db.setThreadModel({
+    userId: user.id,
+    sessionId: "ses_parent",
+    providerId: "native",
+    modelId: "test",
+    effort: null,
+  })
+  const prompts = new Map<string, string>()
+  const systems = new Map<string, string>()
+  const verdicts = new Map<string, unknown>()
+  const customMessages = new Map<string, unknown[]>()
+  let created = 0
+  let refuseDispatch = false
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const route = new URL(req.url).pathname
+      if (route === "/provider") return Response.json({ all: [] })
+      if (route === "/session/ses_parent")
+        return Response.json({ id: "ses_parent", title: "Creator" })
+      if (route === "/session/status") return Response.json({})
+      if (route === "/session") return Response.json({ id: `ses_${++created}` })
+      const id = route.split("/")[2] ?? ""
+      if (req.method === "PATCH") return Response.json({})
+      if (route.endsWith("/prompt_async")) {
+        if (refuseDispatch) return new Response(null, { status: 500 })
+        const body = await req.json()
+        systems.set(id, body.system)
+        prompts.set(id, body.parts[0].text)
+        return new Response(null, { status: 204 })
+      }
+      if (route.endsWith("/message")) {
+        if (customMessages.has(id)) return Response.json(customMessages.get(id))
+        return Response.json(
+          transcript(prompts.get(id) ?? "", verdicts.get(id) ?? perfect),
+        )
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  const spies = [
+    spyOn(daemon, "resolveDesktopDaemon").mockResolvedValue({
+      ready: true,
+      phase: "running",
+      base: upstream.url.origin,
+      headers: { authorization: "test", "content-type": "application/json" },
+    }),
+    spyOn(local, "readLocalPluginManifest").mockResolvedValue({
+      path,
+      manifest: parsed.manifest,
+      readme: null,
+    }),
+    spyOn(docker, "opencodeExec").mockImplementation(async (_, args) => {
+      if (args[0] === "rm") {
+        const target = args[3]?.replace(VIEW_ROOT, localViewRoot) ?? ""
+        rmSync(target, { recursive: true, force: true })
+        return { code: 0, stdout: "", stderr: "" }
+      }
+      if (args[0] !== "python3") return { code: 0, stdout: "", stderr: "" }
+      if (args[4] === VIEW_ROOT) {
+        const mapped = args.map((a) =>
+          a === VIEW_ROOT
+            ? localViewRoot
+            : a.startsWith(`${VIEW_ROOT}/`)
+              ? a.replace(VIEW_ROOT, localViewRoot)
+              : a,
+        )
+        const run = Bun.spawnSync(mapped)
+        return {
+          code: run.exitCode ?? 1,
+          stdout: run.stdout.toString(),
+          stderr: run.stderr.toString(),
+        }
+      }
+      const run = Bun.spawnSync([
+        ...args.slice(0, 4),
+        dir,
+        args[5] ? join(work, "snapshots") : "",
+      ])
+      return {
+        code: run.exitCode ?? 1,
+        stdout: run.stdout.toString(),
+        stderr: run.stderr.toString(),
+      }
+    }),
+  ]
+  try {
+    // 1. Fresh start on 400+ file plugin materializes paginated viewDir & valid whole-path JSON
+    const started = (await pluginCouncil(db, user, {
+      action: "start",
+      path,
+      from: "ses_parent",
+    })) as {
+      councilId: string
+      viewDir?: string
+      members: { role: string; sessionId: string }[]
+    }
+    expect(started.viewDir).toBeDefined()
+    const startedLocal = started.viewDir!.replace(VIEW_ROOT, localViewRoot)
+    expect(readFileSync(join(startedLocal, "INDEX.txt"), "utf8")).toContain(
+      "inventory/page-1.txt",
+    )
+    expect(readFileSync(join(startedLocal, "INDEX.txt"), "utf8")).toContain(
+      "skills/guide.md",
+    )
+    const secPrompt = prompts.get(started.members[0]!.sessionId)!
+    const invMatch = /Inventory \(\d+ of \d+; full list in [^)]+\): (\[[^\n]+\])\./.exec(
+      secPrompt,
+    )
+    expect(invMatch).not.toBeNull()
+    expect(Array.isArray(JSON.parse(invMatch![1]!))).toBe(true)
+
+    // 2. New reviewReplayErrors codes + bound legacy bridge failure -> finish/show/resume/close
+    const secId = started.members.find((m) => m.role === "Security")!.sessionId
+    const gpId = started.members.find((m) => m.role === "Good practices")!.sessionId
+    const uiId = started.members.find((m) => m.role === "UI/UX")!.sessionId
+    for (const sid of [secId, gpId, uiId]) {
+      db.setThreadModel({
+        userId: user.id,
+        sessionId: sid,
+        providerId: "codex",
+        modelId: isolated.modelID,
+        effort: null,
+      })
+    }
+    const bridgeErrRows = (sid: string, message: string) => [
+      {
+        info: { role: "user", sessionID: sid, id: "u1" },
+        parts: [{ type: "text", text: prompts.get(sid) ?? "" }],
+      },
+      {
+        info: {
+          role: "assistant",
+          sessionID: sid,
+          id: "a1",
+          providerID: "codex",
+          modelID: isolated.modelID,
+          error: {
+            name: "UnknownError",
+            data: { message: JSON.stringify({ message, type: "cli_bridge_error" }) },
+          },
+        },
+        parts: [],
+      },
+    ]
+    customMessages.set(
+      secId,
+      bridgeErrRows(secId, reviewReplayErrors.review_auth_required),
+    )
+    customMessages.set(
+      gpId,
+      bridgeErrRows(gpId, reviewReplayErrors.review_invalid_read_request),
+    )
+    customMessages.set(
+      uiId,
+      bridgeErrRows(
+        uiId,
+        "Codex isolated review failed. Check sign-in and update the desktop image before resuming.",
+      ),
+    )
+    await expect(
+      pluginCouncil(db, user, { action: "finish", path }),
+    ).rejects.toThrow("review_auth_required")
+    const shown = (await pluginCouncil(db, user, {
+      action: "show",
+      path,
+    })) as { reports: { role: string; reason?: string }[] }
+    expect(shown.reports.find((r) => r.role === "Security")?.reason).toBe(
+      "review_auth_required",
+    )
+    expect(shown.reports.find((r) => r.role === "Good practices")?.reason).toBe(
+      "review_invalid_read_request",
+    )
+    expect(shown.reports.find((r) => r.role === "UI/UX")?.reason).toBe(
+      "review_bridge_failed",
+    )
+
+    // Mismatched providerID/modelID on legacy error must NOT match review_bridge_failed
+    expect(
+      reviewReplayFailure(
+        [
+          {
+            info: {
+              role: "assistant",
+              sessionID: "s_bad",
+              providerID: "claude-code",
+              modelID: isolated.modelID,
+              error: {
+                name: "UnknownError",
+                data: {
+                  message: JSON.stringify({
+                    message:
+                      "Claude Code isolated review failed. Check sign-in and update the desktop image before resuming.",
+                    type: "cli_bridge_error",
+                  }),
+                },
+              },
+            },
+          },
+        ],
+        "s_bad",
+      ),
+    ).toBeUndefined()
+
+    // Tailored reviewerSystem feedback on resume
+    const resumed = (await pluginCouncil(db, user, {
+      action: "resume",
+      path,
+    })) as { members: { role: string; sessionId: string }[] }
+    const newSec = resumed.members.find((m) => m.role === "Security")!.sessionId
+    const newGp = resumed.members.find((m) => m.role === "Good practices")!.sessionId
+    expect(systems.get(newSec)).toContain("review_auth_required")
+    expect(systems.get(newSec)).toContain("Complete a full source review")
+    expect(systems.get(newGp)).toContain("review_invalid_read_request")
+    expect(systems.get(newGp)).toContain("Request 1 to 12 reads")
+
+    // 3. Pre-upgrade open council (inventoryPages === undefined) partial resume preserves legacy prompt binding!
+    const stored = JSON.parse(db.getSetting(`plugin_reviews:${user.id}`) ?? "[]")
+    const rev = stored[0]
+    delete rev.inventoryPages
+    rev.members = started.members
+    // Rewrite prompts to legacy truncated form for untouched live siblings
+    const sourceSnap = await pluginRevision(user.id, path, false, "author")
+    const legacyInv = JSON.stringify([...sourceSnap.files.keys()]).slice(0, 12000)
+    const legacyPromptFor = (role: string) =>
+      prompts
+        .get(started.members.find((m) => m.role === role)!.sessionId)!
+        .replace(/ Full file inventory .*?page-\d+\.txt\)\./, "")
+        .replace(
+          /Inventory \(\d+ of \d+; full list in [^)]+\): \[[^\n]+\]\./,
+          `Inventory: ${legacyInv}.`,
+        )
+    for (const m of started.members) {
+      prompts.set(m.sessionId, legacyPromptFor(m.role))
+      customMessages.delete(m.sessionId)
+      db.setThreadModel({
+        userId: user.id,
+        sessionId: m.sessionId,
+        providerId: "native",
+        modelId: "test",
+        effort: null,
+      })
+    }
+    // Clear replacement council members so started.members are active on the council
+    for (const m of resumed.members) db.clearCouncilMember(user.id, m.sessionId)
+    db.setSetting(`plugin_reviews:${user.id}`, JSON.stringify([rev]))
+    verdicts.set(uiId, "invalid-score")
+    const partialResumed = (await pluginCouncil(db, user, {
+      action: "resume",
+      path,
+    })) as { resumedRoles: string[]; members: { role: string; sessionId: string }[] }
+    expect(partialResumed.resumedRoles).toEqual(["UI/UX"])
+    const afterPartial = JSON.parse(
+      db.getSetting(`plugin_reviews:${user.id}`) ?? "[]",
+    )[0]
+    expect(afterPartial.inventoryPages).toBeUndefined()
+    // Untouched siblings (Security, Good practices) + resumed UI/UX all pass messageBoundToPrompt!
+    verdicts.delete(uiId)
+    const partialFinished = (await pluginCouncil(db, user, {
+      action: "finish",
+      path,
+    })) as { approvedAt?: number }
+    expect(partialFinished.approvedAt).toBeNumber()
+
+    // 4. Pre-upgrade open council with 0o400 skill view undergoing FULL-roster resume -> fresh nonce nextViewDir!
+    const oldViewDir = started.viewDir!
+    const preUpgradeFull = JSON.parse(
+      db.getSetting(`plugin_reviews:${user.id}`) ?? "[]",
+    )[0]
+    delete preUpgradeFull.inventoryPages
+    delete preUpgradeFull.approvedAt
+    delete preUpgradeFull.outcome
+    delete preUpgradeFull.savedReports
+    preUpgradeFull.viewDir = oldViewDir
+    db.setSetting(`plugin_reviews:${user.id}`, JSON.stringify([preUpgradeFull]))
+    for (const m of preUpgradeFull.members) verdicts.set(m.sessionId, "invalid-score")
+    // First test dispatch failure: nextViewDir is cleaned up and oldViewDir survives intact!
+    refuseDispatch = true
+    const dirsBeforeFail = readdirSync(localViewRoot)
+    await expect(
+      pluginCouncil(db, user, { action: "resume", path }),
+    ).rejects.toMatchObject({ code: "review_resume" })
+    expect(readdirSync(localViewRoot).sort()).toEqual(dirsBeforeFail.sort())
+    refuseDispatch = false
+    // Now succeed: materializes fresh nonce nextViewDir without EACCES, deletes oldViewDir!
+    const fullResumed = (await pluginCouncil(db, user, {
+      action: "resume",
+      path,
+    })) as { viewDir?: string; resumedRoles: string[]; members: { sessionId: string }[] }
+    expect(fullResumed.resumedRoles).toHaveLength(3)
+    expect(fullResumed.viewDir).toBeDefined()
+    expect(fullResumed.viewDir).not.toBe(oldViewDir)
+    expect(readdirSync(localViewRoot)).not.toContain(oldViewDir.split("/").pop()!)
+    const newLocalDir = fullResumed.viewDir!.replace(VIEW_ROOT, localViewRoot)
+    expect(readFileSync(join(newLocalDir, "INDEX.txt"), "utf8")).toContain(
+      "inventory/page-1.txt",
+    )
+    expect(readFileSync(join(newLocalDir, "INDEX.txt"), "utf8")).toContain(
+      "skills/guide.md",
+    )
+
+    // 5. Closed legacy (focus === undefined) skill-bearing council re-materializes skill view on resume
+    const closedRow = JSON.parse(
+      db.getSetting(`plugin_reviews:${user.id}`) ?? "[]",
+    )[0]
+    db.deleteCouncil(closedRow.councilId, user.id)
+    rmSync(newLocalDir, { recursive: true, force: true })
+    delete closedRow.focus
+    delete closedRow.effort
+    delete closedRow.inventoryPages
+    delete closedRow.approvedAt
+    delete closedRow.outcome
+    delete closedRow.savedReports
+    db.setSetting(`plugin_reviews:${user.id}`, JSON.stringify([closedRow]))
+    const legacyResumed = (await pluginCouncil(db, user, {
+      action: "resume",
+      path,
+    })) as { viewDir?: string }
+    expect(legacyResumed.viewDir).toBeDefined()
+    const legacyLocalDir = legacyResumed.viewDir!.replace(VIEW_ROOT, localViewRoot)
+    expect(readFileSync(join(legacyLocalDir, "INDEX.txt"), "utf8")).toContain(
+      "skills/guide.md",
+    )
+    expect(readFileSync(join(legacyLocalDir, "INDEX.txt"), "utf8")).not.toContain(
+      "inventory/page-1.txt",
+    )
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+    upstream.stop(true)
+    rmSync(work, { recursive: true, force: true })
+  }
+}, 20000)

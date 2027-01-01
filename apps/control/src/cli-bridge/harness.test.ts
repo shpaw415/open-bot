@@ -357,6 +357,13 @@ test("a Codex turn that failed is a 502 in Codex's words", async () => {
   const out = await ask({ model: "gpt-6.2-sol", messages: [user("FAIL")] })
   expect(out.status).toBe(502)
   expect(out.body.error?.message).toBe("usage limit reached")
+  // sandboxError in ordinary chat stays a normal 502 SessionTurnError, not review isolation.
+  const sb = await ask({
+    model: "gpt-6.2-sol",
+    messages: [user("SANDBOX_ERR")],
+  })
+  expect(sb.status).toBe(502)
+  expect(sb.body.error?.message).toBe("sandbox write failed")
 })
 
 test("the harness catalogs are discovered, remembered and offered", async () => {

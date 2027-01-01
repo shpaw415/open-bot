@@ -19,6 +19,7 @@ import {
   fallbackGuardProposal,
   fixHandoffPrompt,
   GUARD_REVIEW_TIMEOUT_MS,
+  guardReviewPrompt,
   type GuardSessionOps,
   listGuardActive,
   markGuardActiveThreadDeleted,
@@ -31,7 +32,11 @@ import {
 } from "./plugin-guard"
 import * as plugins from "./plugins"
 import { ensureGuardCron, handlePlugins } from "./plugins"
-import { nativeReviewModel, verifyReadOnlyTranscript } from "./plugin-council"
+import {
+  materializeReviewView,
+  nativeReviewModel,
+  verifyReadOnlyTranscript,
+} from "./plugin-council"
 import * as pluginRevisionModule from "./plugin-revision"
 
 const manifest: PluginManifest = {
@@ -1305,6 +1310,50 @@ describe("plugin guard reviewer, actions, and security boundaries", () => {
       expect(JSON.stringify(seedBodies[0])).toContain("Documented behavior")
     } finally {
       market.mockRestore()
+    }
+  })
+
+  test("#659 daily guard stays skill-only for large skill-less plugins", async () => {
+    const files = new Map<string, string>()
+    files.set("open-bot.plugin.json", "hash0")
+    for (let i = 0; i < 400; i++) {
+      files.set(
+        `src/module-component-file-${String(i).padStart(3, "0")}.ts`,
+        `h${i}`,
+      )
+    }
+    const largeSource = {
+      path: "/home/agent/plugins-create/weather-pro",
+      revision: "a".repeat(64),
+      manifest,
+      readme: null,
+      files,
+      snapshot: null,
+    }
+    const execSpy = spyOn(dockerModule, "opencodeExec")
+    try {
+      const viewDir = await materializeReviewView(
+        user.id,
+        "12345678-1234-1234-1234-1234567890ab",
+        largeSource,
+      )
+      expect(viewDir).toBeUndefined()
+      expect(execSpy).not.toHaveBeenCalled()
+      const prompt = guardReviewPrompt(
+        largeSource,
+        {
+          id: crypto.randomUUID(),
+          hits: 1,
+          kind: "bug",
+          title: "Crash",
+          detail: "Detail",
+        },
+        viewDir,
+      )
+      expect(prompt).not.toContain("Decoded inline skills")
+      expect(prompt).not.toContain("inventory/page-")
+    } finally {
+      execSpy.mockRestore()
     }
   })
 })

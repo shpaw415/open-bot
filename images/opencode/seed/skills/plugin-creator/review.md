@@ -79,9 +79,9 @@ Read `DIRECTIVE.md`, `open-bot.plugin.json`, and all relevant plugin sources aga
 
 ## Large plugins
 
-Isolated Codex and Claude Code reviews can span several pages in one turn. Keep a checklist of files and ranges across pages. Complete truncated reads with `offset` and `limit`, and follow up on dependencies and gaps. Carry confirmed blockers forward verbatim. A checkpoint records progress only. Approval still requires full coverage for your role.
+Isolated Codex and Claude Code reviews can span several pages in one turn. When a plugin has many files, read the review view's `INDEX.txt` and `inventory/page-*.txt` pages using absolute paths to inspect the complete file list. Request 1 to 12 reads per batch using absolute paths under the plugin root, checklist, or review view directory. Keep a checklist of files and ranges across pages. Complete truncated reads with `offset` and `limit`, and follow up on dependencies and gaps. Carry confirmed blockers forward verbatim. A checkpoint records progress only. Approval still requires full coverage for your role.
 
-If the bridge reports `review_history_limit`, `review_replay_failed` or `review_checkpoint_failed`, check the desktop version, provider context and sign-in. Use the single permitted resume below after addressing the cause. After `finish` records a verdict or a bridge failure for every current role, an idle council can close normally. A failure still blocks release.
+If the bridge reports a specific review failure (`review_auth_required`, `review_cli_outdated`, `review_isolation_failed`, `review_rate_limited`, `review_timeout`, `review_invalid_read_request`, `review_cli_unavailable`, `review_cli_turn_failed`, `review_bridge_failed`, `review_history_limit`, `review_replay_failed`, or `review_checkpoint_failed`), address the reported cause (such as re-authenticating, waiting for a limit reset, or updating the desktop image) before using the single permitted resume below. After `finish` records a verdict or a bridge failure for every current role, an idle council can close normally. A failure still blocks release.
 
 ## How to run and close the council
 

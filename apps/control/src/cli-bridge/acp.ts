@@ -78,6 +78,7 @@ export class AcpClient {
   private nextId = 1
   private stderrTail = ""
   private closed = false
+  private closing: Promise<void> | null = null
   readonly exited: Promise<number | null>
 
   private constructor(
@@ -85,9 +86,25 @@ export class AcpClient {
     private readonly options: AcpClientOptions,
   ) {
     this.exited = proc.exited
-    void this.readStdout()
-    void this.readStderr()
-    void proc.exited.then((code) => this.onExit(code))
+    const stdoutDone = this.readStdout()
+    const stderrDone = this.readStderr()
+    void proc.exited.then(async (code) => {
+      // Let buffered final JSON-RPC responses and stderr diagnostics drain
+      // before rejecting pending requests, bounded so an inherited-FD
+      // grandchild can never stall exit handling.
+      let drainTimer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          Promise.allSettled([stdoutDone, stderrDone]),
+          new Promise<void>((resolve) => {
+            drainTimer = setTimeout(resolve, 500)
+          }),
+        ])
+      } finally {
+        clearTimeout(drainTimer)
+      }
+      this.onExit(code)
+    })
   }
 
   static async spawn(options: AcpClientOptions): Promise<AcpClient> {
@@ -185,28 +202,33 @@ export class AcpClient {
 
   // Closing stdin is how an agent is asked to leave (the spec's stdio
   // transport ends with it); a process still up after a grace period is
-  // killed.
-  async close() {
-    if (this.closed) return
+  // killed. Single-flight so concurrent abort/finally callers all await exit.
+  // Never await stdin.end() before kill: a hung child that stops draining a
+  // full >64 KiB pipe would otherwise deadlock teardown forever.
+  close(opts?: { graceMs?: number; termMs?: number }): Promise<void> {
+    if (this.closing) return this.closing
     this.closed = true
-    try {
-      await this.proc.stdin.end()
-    } catch {
-      // already gone
-    }
-    if (await this.exitedWithin(3000)) return
-    try {
-      this.proc.kill()
-    } catch {
-      // already gone
-    }
-    if (await this.exitedWithin(2000)) return
-    try {
-      this.proc.kill(9)
-    } catch {
-      // already gone
-    }
-    await this.exited.catch(() => null)
+    const graceMs = opts?.graceMs ?? 3000
+    const termMs = opts?.termMs ?? 2000
+    this.closing = (async () => {
+      void Promise.resolve()
+        .then(() => this.proc.stdin.end())
+        .catch(() => {})
+      if (await this.exitedWithin(graceMs)) return
+      try {
+        this.proc.kill()
+      } catch {
+        // already gone
+      }
+      if (await this.exitedWithin(termMs)) return
+      try {
+        this.proc.kill(9)
+      } catch {
+        // already gone
+      }
+      await this.exited.catch(() => null)
+    })()
+    return this.closing
   }
 
   private async readStdout() {

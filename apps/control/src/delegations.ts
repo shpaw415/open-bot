@@ -1,5 +1,6 @@
 import type { Db, DelegationKind, User } from "@open-bot/db"
 import { waitingQuestion } from "./agent-questions"
+import { PROVIDER_LIMIT } from "./cli-bridge/providers"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import type { EventHub } from "./events"
 import { emittedAtSentence, instantOf } from "./internal-prompt"
@@ -673,9 +674,9 @@ export type TurnEnd = {
 }
 
 // Provider errors that mean a metered limit, not a refusal: the same turn
-// can run again once the limit lifts (#65).
-export const PROVIDER_LIMIT =
-  /usage limit|rate.?limit|quota|too many requests|\b429\b/i
+// can run again once the limit lifts (#65). Re-exported from cli-bridge so
+// the desktop bridge stays standalone without parent imports.
+export { PROVIDER_LIMIT }
 
 // "reset at 2026-12-08 07:20:34", "resets at 2026-12-08T07:20:34+02:00".
 // Seconds are optional; the zone is whatever the provider printed, if any.

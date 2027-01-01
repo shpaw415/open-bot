@@ -12,7 +12,17 @@
 // .ts files.
 
 import type { Activity } from "./activity"
-import type { PersonaScope } from "./providers"
+import { parsePositiveMs, type PersonaScope } from "./providers"
+
+export type ReviewErrorStage =
+  | "spawn"
+  | "initialize"
+  | "account_read"
+  | "thread_start"
+  | "turn"
+  | "read_request"
+  | "checkpoint"
+  | "request"
 
 export type Usage = {
   promptTokens: number
@@ -79,9 +89,11 @@ export type SessionTransport = {
 // The harness has no sign-in: the turn is a 401, and the headless run
 // (which would say the same) is skipped.
 export class SessionAuthError extends Error {
-  constructor(message: string) {
+  readonly stage?: ReviewErrorStage
+  constructor(message: string, stage?: ReviewErrorStage) {
     super(message)
     this.name = "SessionAuthError"
+    this.stage = stage
   }
 }
 
@@ -89,9 +101,16 @@ export class SessionAuthError extends Error {
 // refused request): an answer, not a transport problem, so the headless
 // run is not tried behind it.
 export class SessionTurnError extends Error {
-  constructor(message: string) {
+  readonly code?: string
+  readonly stage?: ReviewErrorStage
+  constructor(
+    message: string,
+    options?: { code?: string; stage?: ReviewErrorStage },
+  ) {
     super(message)
     this.name = "SessionTurnError"
+    this.code = options?.code
+    this.stage = options?.stage
   }
 }
 
@@ -113,5 +132,5 @@ export function uuidv7(): string {
 export const SETUP_TIMEOUT_MS = 30_000
 
 export function setupTimeout(env: Record<string, string | undefined>) {
-  return Number(env.OPEN_BOT_ACP_TIMEOUT_MS) || SETUP_TIMEOUT_MS
+  return parsePositiveMs(env.OPEN_BOT_ACP_TIMEOUT_MS, SETUP_TIMEOUT_MS)
 }

@@ -25,6 +25,27 @@ export function reviewReplayFailure(messages: unknown, sessionId: string) {
       JSON.stringify({ message, type: "cli_bridge_error" })
     )
       return { reason, detail: message }
+  const provider =
+    typeof end.providerID === "string"
+      ? cliProviderById(end.providerID)
+      : undefined
+  if (
+    provider &&
+    (provider.id === "codex" || provider.id === "claude-code") &&
+    cliReviewId(
+      provider.id,
+      end.modelID.slice(`${REVIEW_PREFIX}${provider.id}-`.length),
+    ) === end.modelID &&
+    end.error.data?.message ===
+      JSON.stringify({
+        message: `${provider.label} isolated review failed. Check sign-in and update the desktop image before resuming.`,
+        type: "cli_bridge_error",
+      })
+  )
+    return {
+      reason: "review_bridge_failed",
+      detail: reviewReplayErrors.review_bridge_failed,
+    }
 }
 
 // OpenCode 1.19.6 may retain several small read batches in the tail.

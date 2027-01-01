@@ -3,13 +3,21 @@
 // index) stay verbatim on every page. Never split or clip a read result.
 import { parseScore } from "./review-score"
 import { reviewReplayErrors } from "./providers"
+import type { ReviewErrorStage } from "./session"
 
 export const REVIEW_HISTORY_BYTES = 1024 * 1024
 export const REVIEW_BATCH_LIMIT = 12
 
+export type ReviewErrorReason = keyof typeof reviewReplayErrors
+
 export class ReviewReplayError extends Error {
-  constructor(reason: keyof typeof reviewReplayErrors) {
+  readonly reason: ReviewErrorReason
+  readonly stage?: ReviewErrorStage
+  constructor(reason: ReviewErrorReason, stage?: ReviewErrorStage) {
     super(reviewReplayErrors[reason])
+    this.name = "ReviewReplayError"
+    this.reason = reason
+    this.stage = stage
   }
 }
 
@@ -30,7 +38,7 @@ type Notes = {
 type Checkpoint = { through: string; notes: Notes }
 
 function invalid(): never {
-  throw new ReviewReplayError("review_checkpoint_failed")
+  throw new ReviewReplayError("review_checkpoint_failed", "checkpoint")
 }
 
 function parse(text: string) {

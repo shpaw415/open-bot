@@ -173,6 +173,16 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
   )
   writeFileSync(`${path}/DIRECTIVE.md`, "directive-marker")
   writeFileSync(`${path}/extra.ts`, "// last-read-marker")
+  // #659: exceed the 12 KiB inline inventory cap so control paginates the
+  // complete file inventory under the read-only review view (INDEX.txt +
+  // inventory/page-1..N.txt) and OpenCode reads INDEX.txt on Step 1.
+  mkdirSync(`${path}/assets`, { recursive: true })
+  for (let i = 0; i < 420; i++) {
+    writeFileSync(
+      `${path}/assets/inventory-item-${String(i).padStart(3, "0")}.txt`,
+      `item-${i}\n`,
+    )
+  }
   const padding = `// ${"0123456789".repeat(9)}\n`.repeat(500)
   for (const [i, file] of sources.entries()) {
     writeFileSync(`${path}/${file}`, `// section-${i}-marker\n${padding}`)
@@ -288,6 +298,12 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
   writeFileSync(
     `${codexHome}/config.toml`,
     `model_provider = "offline"
+sandbox_mode = "danger-full-access"
+default_permissions = "full"
+[permissions.full.network]
+enabled = true
+[permissions.full.filesystem]
+"/" = "write"
 [model_providers.offline]
 name = "Offline"
 base_url = "${models.url.origin}"
@@ -336,7 +352,7 @@ requires_openai_auth = true
   })
   spyOn(docker, "isRunning").mockResolvedValue(true)
   spyOn(docker, "opencodeExec").mockImplementation(
-    (_: string, args: string[]) => {
+    async (_: string, args: string[]) => {
       const run = Bun.spawnSync(args)
       return {
         code: run.exitCode,
@@ -373,6 +389,7 @@ requires_openai_auth = true
         start.members.map((m) => m.role),
         ["Security", "Good practices", "UI/UX", "Directive"],
       )
+      assert.ok(start.viewDir, "large inventory must materialize a review view")
       async function waitForMembers(members: { sessionId: string }[]) {
         for (let i = 0; i < 450; i++) {
           const status = await call("/session/status")
@@ -384,11 +401,18 @@ requires_openai_auth = true
       async function verifyStops(
         members: { sessionId: string; role: string }[],
         reports: { messageId?: string; role: string }[],
+        viewDir?: string,
       ) {
         for (const { sessionId, role } of members) {
           const rows = await call(`/session/${sessionId}/message`)
           const final = rows.at(-1).info
           assert.equal(rows.filter((r) => r.info.role === "user").length, 1)
+          const briefText = rows[0].parts.find((p) => p.type === "text")?.text ?? ""
+          const invMatch = /Inventory \(\d+ of \d+; full list in [^)]+\): (\[[^\n]+\])\./.exec(
+            briefText,
+          )
+          assert.ok(invMatch, "brief must carry valid whole-path inline inventory")
+          assert.ok(Array.isArray(JSON.parse(invMatch[1])))
           assert.ok(!rows.some((r) => r.info.summary === true))
           const lastRead = rows.at(-2)
           assert.equal(lastRead.info.finish, "tool-calls")
@@ -400,6 +424,13 @@ requires_openai_auth = true
           const parts = rows.flatMap((r) => r.parts)
           const reads = parts.filter((p) => p.type === "tool")
           assert.ok(Buffer.byteLength(JSON.stringify(reads)) > 1024 * 1024)
+          if (viewDir) {
+            const indexRead = reads.find(
+              (r) => r.state.input.filePath === `${viewDir}/INDEX.txt`,
+            )
+            assert.ok(indexRead, "Step 1 must read paginated INDEX.txt")
+            assert.match(indexRead.state.output, /inventory\/page-1\.txt/)
+          }
           assert.ok(
             parts.some(
               (p) => p.type === "text" && p.text.includes("reviewCheckpoints"),
@@ -475,7 +506,7 @@ requires_openai_auth = true
       assert.ok(
         finished.diagnostics.every((d: { score: number }) => d.score === 10),
       )
-      await verifyStops(finished.members, finished.diagnostics)
+      await verifyStops(finished.members, finished.diagnostics, start.viewDir)
       assert.ok(calls.every((c) => c.claude === (providerId === "claude-code")))
       for (const c of calls) {
         assert.deepEqual(c.tools, [])
@@ -509,7 +540,7 @@ requires_openai_auth = true
         )
         const shown = await pluginCouncil(db, user, { action: "show", path })
         assert.equal(shown.approvedAt, null)
-        await verifyStops(mixed.members, shown.reports)
+        await verifyStops(mixed.members, shown.reports, mixed.viewDir)
         const ui = shown.reports.find((r) => r.role === "UI/UX")
         assert.equal(ui.status, "changes_requested")
         assert.equal(retryUiPage, false)

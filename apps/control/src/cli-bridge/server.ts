@@ -31,7 +31,11 @@ import {
   resentOf,
   threadMessages,
 } from "./conversation"
-import { harnessTransports, rememberedHarnessModels } from "./harness"
+import {
+  errorStageOf,
+  harnessTransports,
+  rememberedHarnessModels,
+} from "./harness"
 import { claudeScope, museScopeArgs, skillFilePrompt } from "./launch-scope"
 import {
   bridgeMcpServers,
@@ -57,6 +61,7 @@ import {
   parseClaudeLine,
   parseMuseLine,
   parsePersonaScope,
+  parsePositiveMs,
   personaScopeKey,
   routeCliModel,
   REVIEW_PREFIX,
@@ -1513,11 +1518,13 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     }
 
     if (!stream) {
-      if (review)
+      if (review) {
+        releaseInFlight()
         return Response.json(
           { error: { message: "Reviews require an OpenCode stream" } },
           { status: 400 },
         )
+      }
       const trace: Record<string, unknown> = {}
       let reasoning = ""
       try {
@@ -1602,13 +1609,42 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       try {
         if (review) {
           trace.review = true
+          const outerTimeoutMs = parsePositiveMs(
+            env.OPEN_BOT_REVIEW_TIMEOUT_MS,
+            25 * 60_000,
+          )
+          const outerTimeout = AbortSignal.timeout(outerTimeoutMs)
+          const reviewSignal = AbortSignal.any([req.signal, outerTimeout])
           const delta = await reviewStep(
             route,
             body,
             env,
-            AbortSignal.any([req.signal, AbortSignal.timeout(10 * 60_000)]),
+            reviewSignal,
           ).catch((error) => {
-            if (error instanceof ReviewReplayError) throw error
+            if (req.signal.aborted) {
+              trace.reviewErrorKind = "review_aborted"
+              throw new Error("Isolated review request aborted")
+            }
+            if (outerTimeout.aborted) {
+              const stage =
+                error instanceof ReviewReplayError
+                  ? (error.stage ?? "turn")
+                  : (errorStageOf(error) ?? "turn")
+              const timeoutError = new ReviewReplayError(
+                "review_timeout",
+                stage,
+              )
+              trace.reviewErrorKind = timeoutError.reason
+              trace.reviewErrorStage = timeoutError.stage
+              throw timeoutError
+            }
+            if (error instanceof ReviewReplayError) {
+              trace.reviewErrorKind = error.reason
+              if (error.stage) trace.reviewErrorStage = error.stage
+              throw error
+            }
+            trace.reviewErrorKind = "review_request_invalid"
+            trace.reviewErrorStage = "request"
             // CLI errors can include the review prompt, source and credentials.
             throw new Error(
               `${route.provider.label} isolated review failed. Check sign-in and update the desktop image before resuming.`,

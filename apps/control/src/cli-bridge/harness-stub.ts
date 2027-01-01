@@ -423,6 +423,20 @@ if (kind === "codex") {
         })
         reply(id, { turn: { id: turnId, status: "inProgress" } })
         if (prompt.includes("HANG")) continue
+        if (prompt.includes("SANDBOX_ERR")) {
+          note("turn/completed", {
+            threadId: "th1",
+            turn: {
+              id: turnId,
+              status: "failed",
+              error: {
+                message: "sandbox write failed",
+                codexErrorInfo: "sandboxError",
+              },
+            },
+          })
+          continue
+        }
         if (prompt.includes("FAIL")) {
           note("error", { error: { message: "Reconnecting... 1/5" } })
           note("turn/completed", {

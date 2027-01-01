@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import { type Db, openDatabase, type User } from "@open-bot/db"
+import { reviewReplayErrors } from "./cli-bridge/providers"
 
 let phase = "running"
 let failDeletes = false
@@ -1617,6 +1618,98 @@ describe("GET /api/councils/:name/status", () => {
     expect(forced).not.toBeNull()
     expect(forced!.status).toBe(200)
     expect((await forced!.json()) as { closed: boolean }).toMatchObject({
+      closed: true,
+    })
+  })
+
+  test("#659 normal close succeeds on new review_* failure codes and review_rate_limited sets providerLimit", async () => {
+    const rateLimitError = JSON.stringify({
+      message: reviewReplayErrors.review_rate_limited,
+      type: "cli_bridge_error",
+    })
+    installStatusFetch({
+      status: {},
+      messages: {
+        s1: [
+          {
+            info: {
+              role: "assistant",
+              error: {
+                name: "UnknownError",
+                data: { message: rateLimitError },
+              },
+            },
+            parts: [],
+          },
+        ],
+      },
+    })
+    const store = makeDb()
+    const settings = new Map<string, string>()
+    const db = Object.assign(store.db, {
+      getSetting: (k: string) => settings.get(k) ?? null,
+      setSetting: (k: string, v: string) => settings.set(k, v),
+    }) as Db
+    const council = {
+      id: "plugin-review:def67890",
+      userId: "user-1",
+      name: "review-demo-def67890",
+      createdAt: 1,
+    }
+    store.councils.push(council)
+    store.members.push({
+      councilId: council.id,
+      userId: "user-1",
+      sessionId: "s1",
+      role: "Security",
+      createdAt: 1,
+    })
+    settings.set(
+      "plugin_reviews:user-1",
+      JSON.stringify([
+        {
+          path: "/home/agent/plugins-create/demo",
+          revision: "r1",
+          councilId: council.id,
+          name: council.name,
+          members: [{ role: "Security", sessionId: "s1" }],
+          lastAttempt: {
+            at: 10,
+            revision: "r1",
+            diagnostics: [
+              {
+                role: "Security",
+                sessionId: "s1",
+                status: "invalid_report",
+                reason: "review_rate_limited",
+                detail: reviewReplayErrors.review_rate_limited,
+              },
+            ],
+          },
+        },
+      ]),
+    )
+    const status = await request(
+      "GET",
+      `/api/councils/${council.name}/status`,
+      undefined,
+      db,
+    )
+    expect(status?.status).toBe(200)
+    const statusBody = (await status?.json()) as {
+      members: { sessionId: string; providerLimit: boolean }[]
+    }
+    expect(statusBody.members[0]?.providerLimit).toBe(true)
+
+    // Normal close (no ?force=1) succeeds because review_rate_limited is a recorded terminal review failure.
+    const closed = await request(
+      "DELETE",
+      `/api/councils/${council.name}`,
+      undefined,
+      db,
+    )
+    expect(closed?.status).toBe(200)
+    expect((await closed?.json()) as { closed: boolean }).toMatchObject({
       closed: true,
     })
   })

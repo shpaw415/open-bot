@@ -266,6 +266,24 @@ export function cliModelsFor(
 // control plane syncs from the CLI's real login state.
 export const PROVIDER_TIMEOUT_MS = 30 * 60_000
 
+// Provider errors that mean a metered limit, not a refusal: the same turn
+// can run again once the limit lifts (#65).
+export const PROVIDER_LIMIT =
+  /usage limit|rate.?limit|quota|too many requests|\b429\b/i
+
+const MAX_TIMEOUT_MS = 24 * 60 * 60_000
+
+export function parsePositiveMs(
+  raw: string | undefined,
+  fallback: number,
+): number {
+  if (!raw) return fallback
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 1
+    ? Math.min(Math.floor(n), MAX_TIMEOUT_MS)
+    : fallback
+}
+
 // Fixed wire messages shared by the isolated bridge and council diagnostics.
 // Never forward CLI error strings or excerpts of the review history.
 export const reviewReplayErrors = {
@@ -275,6 +293,24 @@ export const reviewReplayErrors = {
     "Isolated review history exceeded 1 MiB before a verdict. Resume with narrower reads using offset and limit.",
   review_replay_failed:
     "The isolated CLI failed on a large review. Check provider context and sign-in, then resume with narrower reads using offset and limit.",
+  review_auth_required:
+    "Isolated review sign-in expired or failed. Re-authenticate the CLI provider in Config -> Providers, then resume on unchanged source.",
+  review_cli_outdated:
+    "Installed CLI does not support isolated plugin reviews. Update and rebuild the desktop image before resuming.",
+  review_isolation_failed:
+    "Isolated review could not confirm tool-free read-only isolation. Update the desktop image or check CLI settings before resuming.",
+  review_rate_limited:
+    "Isolated review hit a provider rate limit or usage limit. Wait for the limit to reset, then resume on unchanged source.",
+  review_timeout:
+    "Isolated review timed out before finishing. Resume on unchanged source with narrower reads using offset and limit.",
+  review_invalid_read_request:
+    "Isolated review requested an invalid or out-of-scope file read. Resume on unchanged source.",
+  review_cli_unavailable:
+    "Isolated review CLI could not start or exited unexpectedly. Check the desktop image and provider status before resuming.",
+  review_cli_turn_failed:
+    "Isolated review CLI failed to complete the review turn. Check provider status and resume on unchanged source.",
+  review_bridge_failed:
+    "Isolated review failed in the desktop CLI bridge. Check sign-in and update the desktop image before resuming.",
 } as const
 
 // A separate wire model makes review dispatch fail closed even on a desktop
@@ -700,6 +736,18 @@ export function parseAntigravityLine(line: string): CliEvent | null {
 export function looksLoggedOut(text: string): boolean {
   return /not logged in|please run \/login|run `?muse login|no (saved )?credential|authentication required|authentication failed|please sign in|not logged into antigravity/i.test(
     text,
+  )
+}
+
+// Broader auth-failure classifier for explicit error frames and RPC rejections
+// during isolated reviews (HTTP 401, expired OAuth/session tokens, invalid key).
+// Never run this against normal non-error assistant prose.
+export function looksAuthFailure(text: string): boolean {
+  return (
+    looksLoggedOut(text) ||
+    /\b401\b|\bunauthorized\b|\bunauthenticated\b|invalid[ _]api[ _]key|token[_ ]?expired|session expired|access token.*expired|refresh[_ ]token|log out and sign in|re-?authenticate|re-?login|run `?codex login|run `?claude auth login/i.test(
+      text,
+    )
   )
 }
 

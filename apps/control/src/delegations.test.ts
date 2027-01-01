@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import type { Db, ThreadQueueItem } from "@open-bot/db"
 
+import { reviewReplayErrors } from "./cli-bridge/providers"
 import * as docker from "./docker"
 
 let phase: "running" | "sleeping" = "running"
@@ -562,6 +563,67 @@ describe("dispatchDelegationWakes", () => {
       )
       expect(line).toContain(`\`${resume}\``)
       expect(line).not.toContain("--at")
+    })
+
+    test("#659 recoverCouncilCompletions wakes on new review_* failure codes and bound legacy bridge failures", async () => {
+      const { recoverCouncilCompletions } = await import("./delegations")
+      for (const [tag, errorMessage] of [
+        ["auth", reviewReplayErrors.review_auth_required],
+        ["rate", reviewReplayErrors.review_rate_limited],
+        [
+          "legacy",
+          "Codex isolated review failed. Check sign-in and update the desktop image before resuming.",
+        ],
+      ] as const) {
+        const s1 = `r659_${tag}_1`
+        const s2 = `r659_${tag}_2`
+        const store = reviewStore(s1, s2)
+        for (const watch of store.watches)
+          watch.createdAt = Date.now() - 150_000
+        Object.assign(store.db, {
+          allCouncilMembers: () => [
+            { sessionId: s1, councilId: "plugin-review:1" },
+            { sessionId: s2, councilId: "plugin-review:1" },
+          ],
+          postJobsForTarget: () => [],
+        })
+        messages[s1] = [
+          {
+            info: {
+              role: "assistant",
+              sessionID: s1,
+              providerID: "codex",
+              modelID: "ob-review-v1-codex-gpt-6.2",
+              error: {
+                name: "UnknownError",
+                data: {
+                  message: JSON.stringify({
+                    message: errorMessage,
+                    type: "cli_bridge_error",
+                  }),
+                },
+              },
+            },
+            parts: [],
+          },
+        ]
+        messages[s2] = [
+          {
+            info: {
+              role: "assistant",
+              finish: "stop",
+              time: { completed: Date.now() - 15_000 },
+            },
+            parts: [{ type: "text", text: "Score: 10/10\nChecked: all" }],
+          },
+        ]
+        statusMap = {}
+        await recoverCouncilCompletions(store.db, "user-1")
+        expect(store.queue).toHaveLength(1)
+        const text = store.queue[0]?.text ?? ""
+        expect(text).toContain("Automatic plugin review wake")
+        expect(text).toContain(`\`${resume}\``)
+      }
     })
   })
   test("a council wakes its creator only when every member is idle", async () => {
