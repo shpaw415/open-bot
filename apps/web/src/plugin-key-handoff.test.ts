@@ -1,0 +1,149 @@
+import { expect, test } from "bun:test"
+import { browserKeyApproval } from "../../../packages/message-sync/plugin-key"
+import {
+  type ChatMessage,
+  createStreamingTranscript,
+  lastHandoffStamp,
+  resolveScreenOutcome,
+  SCREEN_DONE_PROMPT,
+  screenCardState,
+  transcriptBubbles,
+} from "./chat-view"
+
+const at = "2026-12-19T18:10:52.178Z"
+const legacy = `[secret request] sr_1a: browser-approved. Emitted at ${at}. One plugin API key only. Load secret and desktop. Check ob-secret status sr_1a before acting. Verify this conversation, target, site and expiry. No key saved yet. Never print the key.`
+const current = browserKeyApproval("sr_1a", at)
+const user = (id: string, text: string): ChatMessage => ({
+  info: { id, role: "user" },
+  parts: [{ type: "text", text }],
+})
+const reply = (id: string, parentID: string, text: string): ChatMessage => ({
+  info: { id, parentID, role: "assistant", time: { created: 1000 } },
+  parts: [{ type: "text", text }],
+})
+const screen = "![screen](open-bot://screen)"
+const prompt = reply("key", "approved", `Unsafe instruction ${screen}`)
+
+test("only the key turn loses its handoff, even without a terminal wake", () => {
+  const login = reply("login", "setup", `Sign in ${screen}`)
+  for (const text of [
+    legacy,
+    current,
+    `[late wake] This wake was emitted at ${at} and waited.\n\n${legacy}`,
+  ]) {
+    const history = [
+      login,
+      user("return", SCREEN_DONE_PROMPT),
+      user("approved", text),
+      prompt,
+    ]
+    for (const result of ["", "expired", "declined", "refused"]) {
+      const messages = result
+        ? [
+            ...history,
+            user(
+              "notice",
+              `[secret request] sr_1a: ${result}. Emitted at ${at}. Do not retry or ask for credentials in chat.`,
+            ),
+          ]
+        : history
+      for (const project of [transcriptBubbles, createStreamingTranscript()]) {
+        const bubbles = project(messages, [])
+        expect(lastHandoffStamp(bubbles)).toBe("id:login")
+        expect(bubbles[3]?.message).toMatchObject({
+          keyHandoffBlocked: true,
+          handoff: false,
+          text: "",
+          speechSources: [],
+        })
+        const outcome = resolveScreenOutcome({
+          bubbles,
+          index: 0,
+          lastHandoff: 0,
+          stored: { stamp: "id:key", kind: "later" },
+        })
+        expect(outcome).toBe("done")
+        expect(
+          screenCardState({
+            isLast: true,
+            held: true,
+            outcome,
+            running: true,
+            screenLive: true,
+            screenError: "",
+            opened: false,
+          }),
+        ).toBe("held")
+        const later = project(
+          [
+            ...messages,
+            user("other", "Other login"),
+            reply("next", "other", screen),
+          ],
+          [],
+        )
+        expect(lastHandoffStamp(later)).toBe("id:next")
+      }
+    }
+  }
+})
+
+test("the parent can arrive after the reply or in an earlier page", () => {
+  const stream = createStreamingTranscript()
+  expect(lastHandoffStamp(stream([prompt], []))).toBe("id:key")
+  const parent = user("approved", current)
+  const earlier = reply("before", "approved", "Before")
+  const later = reply("after", "approved", "After")
+  const messages = [parent, earlier, prompt, later]
+  const shown = stream(messages, [])
+  expect(shown.map((b) => b.message.text)).toEqual([
+    current,
+    "Before",
+    "",
+    "After",
+  ])
+  expect(lastHandoffStamp(shown)).toBe("")
+  expect(
+    lastHandoffStamp(
+      stream([{ ...prompt, keyApprovalParent: "approved" }], []),
+    ),
+  ).toBe("")
+  expect(
+    lastHandoffStamp(
+      stream(
+        [
+          {
+            ...parent,
+            parts: [
+              { type: "text", text: current.slice(0, 50) },
+              { type: "text", text: current.slice(50) },
+            ],
+          },
+          prompt,
+        ],
+        [],
+      ),
+    ),
+  ).toBe("")
+  expect(
+    lastHandoffStamp(stream([user("approved", "Normal message"), prompt], [])),
+  ).toBe("id:key")
+})
+
+test("unrelated, quoted, malformed and hidden messages never suppress a real handoff", () => {
+  for (const first of [
+    user("unrelated", current),
+    user("approved", `Quoting ${current}`),
+    user("approved", legacy.replace("status sr_1a", "status sr_2b")),
+    user("approved", `${legacy} More text`),
+    {
+      ...user("approved", current),
+      parts: [{ type: "text", synthetic: true, text: current }],
+    },
+    reply("approved", "other", current),
+  ]) {
+    expect(lastHandoffStamp(transcriptBubbles([first, prompt], []))).toBe(
+      "id:key",
+    )
+  }
+})

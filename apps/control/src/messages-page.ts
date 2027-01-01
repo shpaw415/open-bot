@@ -1,3 +1,5 @@
+import { linkKeyReplies } from "../../../packages/message-sync/plugin-key"
+
 // Cursor paging for the dashboard message-list route. A long thread can
 // hold thousands of opencode messages; shipping the whole list on every
 // open (and every reconciliation tick) makes the browser tab parse, hold,
@@ -73,6 +75,7 @@ export function pageMessages(
     if (end === -1) return null
   }
   const start = Math.max(0, end - query.limit)
+  linkKeyReplies(messages)
   const slice = messages.slice(start, end)
   let startUserCount = 0
   for (let i = 0; i < start; i++) {

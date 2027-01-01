@@ -7511,6 +7511,9 @@ async function api(
     // changes between a client probe and the real call. The header search
     // (and any other passive reader) uses this route.
     if (url.searchParams.get("passive") === "1" && req.method === "GET") {
+      // Exports must go through session routing and the export projection.
+      if (/^\/api\/opencode\/session\/[^/]+\/export$/.test(url.pathname))
+        return json({ error: "passive export unavailable" }, 400)
       const phase = await desktopPhase(user.id)
       if (phase !== "running") return json({ error: "desktop_asleep" }, 503)
       const row = db.desktop(user.id)

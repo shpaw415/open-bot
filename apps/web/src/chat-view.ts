@@ -1,4 +1,5 @@
 import { asPlanAnswer } from "../../../packages/agent-ui/plugin-plan"
+import { keyApprovalIds } from "../../../packages/message-sync/plugin-key"
 import { parseCouncilReceipt } from "./council-receipt"
 
 const WORKSPACE = "/home/agent/workspace/"
@@ -32,6 +33,8 @@ export type ChatPart = {
 }
 
 export type ChatMessage = {
+  /** Set on a snapshot so a page can omit the parent approval receipt. */
+  keyApprovalParent?: string
   info?: {
     id?: string
     role?: string
@@ -178,6 +181,7 @@ const COUNCIL_LINE =
 export type VisibleMessage = ChatMessage & {
   /** Human answers are plain text, including any pasted markdown. */
   dashboardReply?: true
+  keyHandoffBlocked?: true
   /** Synthetic or mixed-role output must never reach assistant renderers. */
   rendererExcluded?: true
   /** Original identities of a merged bubble. Never trust role promotion for speech. */
@@ -1052,7 +1056,40 @@ export function visibleMessages(
       lastMessageId: messageId,
     })
   }
-  return out
+  return guardKeyHandoffs(out, messages)
+}
+
+// A key approval turn cannot request a screen, even while the card is live.
+// Cancellation may have no wake. Keep this independent of the latest card,
+// stored screen outcomes and the user's actual hold on the desktop.
+function guardKeyHandoffs(visible: VisibleMessage[], messages: ChatMessage[]) {
+  let approvals: Set<string> | undefined
+  for (const [index, message] of visible.entries()) {
+    if (!message.handoff || message.info?.role !== "assistant") continue
+    const parent = message.info.parentID
+    if (!parent) continue
+    if (message.keyApprovalParent !== parent) {
+      approvals ??= keyApprovalIds(messages)
+      if (!approvals.has(parent)) continue
+    }
+    // Replace the instruction, including read-aloud text, without changing
+    // the raw message or the context-independent streaming cache.
+    visible[index] = {
+      ...message,
+      keyHandoffBlocked: true,
+      rendererExcluded: true,
+      text: "",
+      images: [],
+      speechSources: [],
+      preview: false,
+      previewPath: "",
+      council: "",
+      councils: [],
+      handoff: false,
+      handoffMessageId: "",
+    }
+  }
+  return visible
 }
 
 export function cronResultBody(text: string): string | null {
@@ -1260,7 +1297,8 @@ export function createStreamingTranscript(lang: ChatLanguage = "fr") {
       }
       if (item) visible.push(item)
     }
-    const tail = mergeVisible(visible)
+    // Re-evaluate with the full window when the parent arrives on prepend.
+    const tail = mergeVisible(guardKeyHandoffs(visible, messages))
     const shown = bubbles.concat(tail)
     for (let i = shown.length - 1; i >= bubbles.length; i--) {
       const boundary = shown[i]
@@ -1368,6 +1406,8 @@ function mergeVisible(visible: VisibleMessage[]): VisibleMessage[] {
     const prevRole = prev?.info?.role ?? "message"
     if (
       prev &&
+      !message.keyHandoffBlocked &&
+      !prev.keyHandoffBlocked &&
       role !== "user" &&
       prevRole !== "user" &&
       sameBurst(burstAt.get(prev) ?? null, message.sentAt)

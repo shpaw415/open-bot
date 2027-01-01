@@ -306,6 +306,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
           >
             {tr("Cancel key save")}
           </button>
+          <div>{tr("If the site asks you to sign in again, cancel the key save and ask for a new private entry card. Never send a password in chat.")}</div>
           {error && <div role="alert">{error}</div>}
         </div>
       ) : card.status === "pending" ? (
@@ -682,7 +683,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
                 {tr(". The agent and other apps on the desktop may see or use the key. Anyone with it could use your account’s API access or incur charges.")}
                 {card.plugin.target.kind === "vault" &&
                   tr(" Other plugins using this vault key can access it too.")}{" "}
-                {tr("You still handle sign-in and verification.")}
+                {tr("Only choose this if you are already signed in. A new verification step stops hands-free setup.")}
               </div>
               <div style={{ marginTop: 8 }}>
                 <button
@@ -709,6 +710,9 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
         <output>
           {" "}
           · {card.status}{" "}
+          {card.plugin?.keySite && ["cancelled", "declined", "expired"].includes(card.status) && (
+            <span>{tr("This request has ended. Check the site for any key already issued. To continue, ask for a new private entry card.")} </span>
+          )}
           {card.status !== "running" && (
             <button type="button" onClick={dismiss}>
               {tr("Dismiss")}

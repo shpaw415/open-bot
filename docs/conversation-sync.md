@@ -3,6 +3,22 @@
 The dashboard keeps a persistent, per-account SQLite cache of each conversation
 the reader opens. Both the main chat and council member transcripts use it.
 
+## Conversation exports
+
+Chat and History use the authenticated `GET /api/opencode/session/:id/export`
+route. Control projects one full desktop or sandbox snapshot independently of
+the local cache. By default it returns the `transcript-v1` JSON format. Only an
+explicit `X-Open-Bot-Conversation-Export: diagnostics-v1` request adds tool
+results and their attachments. These may contain secrets. Neither mode exports
+system fields, synthetic memory parts, raw form continuations, reasoning or
+tool inputs. Personal details written in ordinary messages remain visible.
+The dashboard checks the applied mode in the response header before download
+and refuses an unversioned response. Passive proxy reads cannot export.
+
+Ship control and the dashboard together and rebuild the desktop image for
+the updated plugin verification instructions. Reload open tabs. No migration
+is needed. Existing downloaded files still contain their original data.
+
 ## Loading and storage
 
 - `apps/web/src/conversations.tsx` owns one `ConversationStore` for the signed-in

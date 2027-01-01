@@ -9,7 +9,7 @@ Treat “help me configure it” as a request to do the work. Skip the help-mode
 
 ## Accounts and API keys
 
-If the requested setup requires a new website account, [handle signup](../desktop/SKILL.md#account-creation) using the user's choice of email or sign-up service. Resume setup once verified. For a missing API key when the user wants hands-free setup, follow [one-time Chrome approval](../secret/SKILL.md#hands-free-plugin-api-key) before opening any key page. Private entry remains available on the same card.
+If the requested setup requires a new website account, [handle signup](../desktop/SKILL.md#account-creation) using the user's choice of email or sign-up service. Resume setup once verified. For a missing API key when the user wants hands-free setup, follow [one-time Chrome approval](../secret/SKILL.md#hands-free-plugin-api-key) before opening any key page. Private entry is available on the card until browser approval. If the site asks for verification during retrieval, stop without VNC. Follow [verification during key retrieval](../secret/SKILL.md#verification-during-key-retrieval) to cancel the active approval and offer a fresh private card.
 
 ## Credentials
 

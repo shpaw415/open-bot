@@ -799,6 +799,49 @@ test("only the owner can authorize one browser key, with no private input or aut
   }
 })
 
+test("verification cancels only the approved request and private entry needs a new card", async () => {
+  const f = fixture()
+  f.pf.add("u", "weather-pro")
+  try {
+    const card = await (await f.call("", f.agent, keyRequest)).json()
+    const path = "/" + card.id
+    const approved = await (await f.call(path + "/browser", f.dashboard, approval)).json()
+    expect(approved.expiresAt).toBe(card.expiresAt)
+    expect(f.notices[0]).toContain("without using credentials, VNC or a screen marker")
+    expect(f.notices[0]).toContain(`ob-secret cancel ${card.id} and confirm cancelled`)
+    expect(f.notices[0]).toContain("Only if the user opts in")
+    const cancel = () => {
+      const url = new URL("/api/secrets/requests" + path, origin)
+      return f.bucket.handle(new Request(url, { method: "DELETE" }), url, f.agent)
+    }
+    let resume!: (value: boolean) => void
+    let started!: () => void
+    const checking = new Promise<void>(resolve => { started = resolve })
+    const saving = f.call(path + "/plugin-key", {
+      ...f.agent,
+      valid: () => new Promise<boolean>(resolve => { resume = resolve; started() }),
+    }, keySave)
+    await checking
+    expect((await (await cancel()).json()).status).toBe("cancelled")
+    resume(true)
+    expect((await saving).status).toBe(409)
+    expect((await f.call(path + "/plugin-key", f.agent, keySave)).status).toBe(409)
+    expect((await f.call(path + "/submit", f.dashboard, { sessionId, token })).status).toBe(409)
+    expect(f.notices).toHaveLength(1)
+    expect(f.pf.writes).toHaveLength(0)
+    const fresh = await (await f.call("", f.agent, { ...keyRequest, keySite: undefined })).json()
+    expect(fresh.id).not.toBe(card.id)
+    expect(fresh.plugin.keySite).toBeUndefined()
+    expect((await f.call("/" + fresh.id + "/browser", f.dashboard, approval)).status).toBe(403)
+    const saved = await f.call("/" + fresh.id + "/submit", f.dashboard, { sessionId, token })
+    expect((await saved.json()).status).toBe("accepted")
+    expect(f.pf.writes).toHaveLength(1)
+    expect(f.notices.join(" ")).not.toContain(token)
+  } finally {
+    f.bucket.clear()
+  }
+})
+
 test("browser approval cannot replace a saved key, survive cancellation or outlive the card", async () => {
   for (const reason of ["cancel", "expire", "change", "private", "ordinary"]) {
     const f = fixture()

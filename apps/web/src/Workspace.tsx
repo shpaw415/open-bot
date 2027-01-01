@@ -1104,7 +1104,11 @@ const MessageBubble = memo(function MessageBubble({
             if (sharing.show?.()) event.preventDefault()
           }}
         >
-          {displayOverride && role === "assistant" ? <>
+          {message.keyHandoffBlocked ? (
+            <div data-ob-ui-protected="true">
+              {tr("Key verification cannot continue on the shared screen. If the key request is still active, cancel it. Ask for a new private entry card to continue.")}
+            </div>
+          ) : displayOverride && role === "assistant" ? <>
             <small>{displayOverride.text === null ? (tourFr ? "Masqué par" : "Hidden by") : (tourFr ? "Modifié par" : "Changed by")} {displayOverride.sources.join(", ")}</small>
             <div style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{displayOverride.text}</div>
             <details><summary>{tourFr ? "Voir l’original" : "Show original"}</summary>
@@ -3956,7 +3960,7 @@ export function Workspace({
     (Demonstration & { sessionId: string }) | null
   >(null)
   const fr = me.language !== "en"
-  const conversationExport = useConversationExport(me.id, fr, setError)
+  const conversationExport = useConversationExport(me.id, sessionId, fr, setError)
   const councilLang: "en" | "fr" = fr ? "fr" : "en"
   const councilLangRef = useRef(councilLang)
   councilLangRef.current = councilLang
@@ -5560,6 +5564,11 @@ export function Workspace({
     : screen.sessionId === sessionId)
   // The agent still waits on a postponed share of this thread.
   const screenWaiting = lastHandoffOutcome === "later"
+  // A held legacy key handoff can lose its inline frame on upgrade. Keep the
+  // independent controls available without releasing or resuming the screen.
+  const detachedHold = held && (lastHandoff < 0 || lastHandoffOutcome === "done") &&
+    shown.some((row, index) => index > lastHandoff && row.message.keyHandoffBlocked)
+  const showHoldActions = (held && touch) || detachedHold
   const screenTitle =
     sessions.find((item) => item.id === sessionId)?.title || THREAD.untitled
   const screenRoot =
@@ -9093,7 +9102,7 @@ export function Workspace({
                   aria-label={conversationExport.label}
                   aria-busy={conversationExport.exporting}
                   disabled={conversationExport.exporting}
-                  onClick={() => void conversationExport.downloadConversation(sessionId)}
+                  onClick={() => conversationExport.choose(sessionId, screenTitle)}
                 >
                   {conversationExport.exporting ? <CircularProgress size={1.2} /> : <DownloadIcon />}
                 </IconButton>
@@ -10044,7 +10053,7 @@ export function Workspace({
                                   speechKey={speakingKey}
                                   speechLoading={speechLoadingKey}
                                   lastHandoff={lastHandoff}
-                                  held={held}
+                                  held={held && !detachedHold}
                                   lastHandoffOutcome={lastHandoffOutcome}
                                   screenLive={screenLive}
                                   touchScreen={touch}
@@ -10217,15 +10226,15 @@ export function Workspace({
                         </div>
                       </div>
                     ) : null}
-                    {(screenWaiting ||
-                      (held && (touch || (holdOrigin === "chat" && !atBottom)))) &&
+                    {(screenWaiting || showHoldActions ||
+                      (held && holdOrigin === "chat" && !atBottom)) &&
                     screenMode === "closed" ? (
                       <div className="ob-screen-fab-wrap">
                         <button
                           type="button"
                           className="ob-screen-fab"
                           onClick={() => {
-                            if (touch && held) {
+                            if (showHoldActions) {
                               bubbleActions.openScreen()
                               return
                             }
@@ -10239,14 +10248,14 @@ export function Workspace({
                           }}
                         >
                           <ComputerIcon width={16} height={16} />
-                          {touch && held
+                          {showHoldActions
                             ? (fr ? "Écran en pause · Reprendre" : "Control held · Resume")
                             : held && holdOrigin === "chat"
                             ? THREADS_UI.screenYouDriveShort
                             : THREADS_UI.screenWaitingPill}
                           <span className="ob-councils-fab-dot" />
                         </button>
-                        {touch && held && <button type="button" className="ob-screen-fab" disabled={controlBusy}
+                        {showHoldActions && <button type="button" className="ob-screen-fab" disabled={controlBusy}
                           onClick={() => void releaseControl(false)}>
                           {fr ? "Rendre en silence" : "Return silently"}
                         </button>}
@@ -10817,7 +10826,7 @@ export function Workspace({
                   disabled={!running || conversationExport.exporting}
                   onClick={() => {
                     setMenuThread(null)
-                    void conversationExport.downloadConversation(menuThread.id)
+                    conversationExport.choose(menuThread.id, threadTitle(menuThread, tr))
                   }}
                 >
                   <DownloadIcon />
@@ -11049,6 +11058,37 @@ export function Workspace({
             ) : null}
           </Menu>
 
+          {conversationExport.target && (
+            <AccessibleDialog open uiProtected aria-label={conversationExport.label}
+              onClose={conversationExport.close}>
+              <DialogTitle>{conversationExport.label}</DialogTitle>
+              <DialogContent>
+                <strong style={{ overflowWrap: "anywhere" }}>{conversationExport.target.title}</strong>
+                <p>{fr
+                  ? "Le fichier JSON contient les messages et l’activité des outils. Les instructions système et les souvenirs ajoutés en arrière-plan sont exclus. Relisez les messages avant de les partager."
+                  : "The JSON contains messages and tool activity. System instructions and injected memories are excluded. Review messages before sharing."}</p>
+                <label>
+                  <input type="checkbox" checked={conversationExport.diagnostics}
+                    onChange={(e) => conversationExport.setDiagnostics(e.currentTarget.checked)} />{" "}
+                  {fr ? "Inclure les résultats et pièces jointes des outils pour le diagnostic"
+                    : "Include tool results and attachments for diagnostics"}
+                </label>
+                <p>{fr
+                  ? "Ces données peuvent contenir des mots de passe, des clés ou des fichiers privés."
+                  : "These can contain passwords, keys or private files."}</p>
+              </DialogContent>
+              <DialogActions>
+                <Button onClick={conversationExport.close}>{fr ? "Annuler" : "Cancel"}</Button>
+                <Button variant="contained" onClick={(event) => {
+                  if (event.isTrusted) void conversationExport.downloadConversation()
+                }}>
+                  {conversationExport.diagnostics
+                    ? (fr ? "Télécharger le diagnostic" : "Download diagnostics")
+                    : (fr ? "Télécharger les messages" : "Download messages")}
+                </Button>
+              </DialogActions>
+            </AccessibleDialog>
+          )}
           <ThreadRelayDialog
             target={
               relayTarget

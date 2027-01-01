@@ -1,3 +1,5 @@
+import { isBrowserKeyApproval } from "../../../packages/message-sync/plugin-key"
+
 export type CouncilReceiptTone = "success" | "warning" | "danger"
 
 export type CouncilReceiptInfo = {
@@ -429,7 +431,7 @@ export function parseCouncilReceipt(
     const status = secret[1] ?? ""
     const rest = body.slice(secret[0].length)
     if (status === "browser-approved") {
-      if (!rest.startsWith("One plugin API key only. ")) return null
+      if (!isBrowserKeyApproval(body)) return null
       return {
         title: lang === "en" ? "Plugin setup" : "Configuration de l’extension",
         label: lang === "en" ? "One key approved" : "Une clé autorisée",

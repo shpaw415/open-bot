@@ -2,6 +2,7 @@
 // one-shot dispatch: a desktop bearer is shared, never a thread capability.
 import { resolve4 } from "node:dns/promises"
 import { isIPv4 } from "node:net"
+import { browserKeyApproval } from "../../../packages/message-sync/plugin-key"
 import { readBoundedBytes, readBoundedJson } from "./body-limit"
 import {
   type ChatPick,
@@ -1283,7 +1284,7 @@ export class SecretRequests {
         ctx.changed(card.sessionId)
         ctx.wake(
           card.sessionId,
-          `[secret request] ${card.id}: browser-approved. Emitted at ${new Date().toISOString()}. One plugin API key only. Load secret and desktop. Check ob-secret status ${card.id} before acting. Verify this conversation, target, site and expiry. No key saved yet. Never print the key.`,
+          browserKeyApproval(card.id, new Date().toISOString()),
         )
         return reply(card)
       }

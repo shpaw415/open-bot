@@ -12,6 +12,10 @@ The desktop is shared. Other applications may see the screen and use the signed-
 
 ## Agent behavior
 
+During hands-free plugin key retrieval, a new login or verification challenge ends retrieval. Never hand over VNC for this step. Check the exact live approval, cancel it once with `ob-secret cancel REQUEST_ID`, confirm cancellation and offer private entry. An uncertain result requires checking what was issued or saved. Only after the owner opts in and the target is still empty, open a new `plugin.store` card without `--key-site`. A successful save still needs a read-only plugin check.
+
+The dashboard suppresses screen instructions in direct replies to a browser key approval, including older replies. The parent message ID links the two across pagination and streaming. The link affects presentation only. Existing holds, ordinary sign-in handoffs and the original ten-minute deadline stay independent.
+
 Only the original foreground conversation hands over VNC for website sign-in. Open the official site in that thread, explain that the desktop is shared and end the turn with `![screen](open-bot://screen)`. Workers and council members report the site and blocker to the coordinator. Scheduled jobs leave a note. Reserve `ob-ask attention` for ordinary non-secret handovers outside sign-in. Pause input, observation and recording throughout the handover. Never collect secrets through chat, questions, plugins or custom dialogs. Provider authentication and API key approval remain separate.
 
 ## Upgrading

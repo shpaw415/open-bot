@@ -102,6 +102,8 @@ Ask the agent to set up a plugin without taking over the desktop. For a missing 
 
 Check the site and plugin before approving. The card expires ten minutes after it opens. Stopping the save cannot undo key creation on the website. If a key was created but could not be saved, review it on the service and revoke it if unused. With either option the plugin and desktop can access the saved key. Vault keys may be shared by other plugins using the same account-wide slot.
 
+Use hands-free setup only when you are already signed in. If the site asks for a password, verification code or another sign-in while the agent is getting a key, the agent should stop and cancel the pending save. If the approval is still active, choose **Cancel key save**. Finish any verification on the service on your own device. Ask for a new private card and enter only the plugin key using **Save to plugin**. Keep passwords and codes out of the card and chat.
+
 When authoring a plugin with `configs[]` or vault keys, write a repo-root `CONFIG.md`. Replace any starter placeholder. Document required and optional settings, safe defaults, how to discover values, where to obtain each key and a read-only check that proves setup worked. Keep credentials and personal data out of this public file. The marketplace checks it for prompt injection on every publish.
 
 At install, control extracts the guide from the release archive. The agent reads it with `ob-plugin guide <id>` at `~/.config/open-bot/plugin-<id>.CONFIG.md`. Upgrades replace it, enable and boot restore it, and disable or uninstall removes it.

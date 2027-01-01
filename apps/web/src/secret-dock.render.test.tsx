@@ -10,6 +10,7 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { SecretCard } from "./SecretDock"
+import { DashboardTextProvider } from "./dashboard-language"
 import { trustedClick, trustedSubmit } from "./test-trusted"
 
 // The dock refuses its input outside a secure top-level context; localhost in
@@ -168,6 +169,23 @@ test("application automation validates scope and resets consent and token betwee
 })
 
 describe("SecretDock plugin card", () => {
+  test("browser approvals explain private recovery without soliciting credentials", async () => {
+    for (const base of ["fr", "en"]) {
+      for (const status of ["browser-approved", "cancelled", "declined", "expired"]) {
+        const card = {
+          ...pluginCard, status,
+          plugin: { ...pluginCard.plugin, keySite: "https://example.test" },
+        }
+        const view = await mount(
+          <DashboardTextProvider base={base}>
+            <SecretCard card={card} refresh={() => {}} dismiss={() => {}} />
+          </DashboardTextProvider>,
+        )
+        expect(view.textContent).toContain(base === "fr" ? "nouvelle carte de saisie privée" : "new private entry card")
+        expect(view.querySelector("input")).toBeNull()
+      }
+    }
+  })
   test("shared Chrome is a distinct trusted click with a warning and no token", async () => {
     const posts: unknown[] = []
     const original = globalThis.fetch

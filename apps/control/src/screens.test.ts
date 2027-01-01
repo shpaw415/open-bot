@@ -53,6 +53,8 @@ describe("thread screens", () => {
     expect(line).toContain("Scheduled jobs leave a note")
     expect(line).not.toContain("For background work use ob-ask attention")
     expect(line).toContain("Stop until control returns")
+    expect(line).toContain("overrides the usual sign-in rules")
+    expect(line).toContain("ob-secret cancel REQUEST_ID")
     expect(line).not.toContain("login --")
     expect(line).not.toContain("vault instructions")
     expect(line).toContain("yours to click")

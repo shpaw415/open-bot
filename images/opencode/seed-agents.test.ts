@@ -123,6 +123,13 @@ test("signup and shared Chrome setup keep separate owner decisions", () => {
   expect(secret).toContain("ob-secret plugin-save SESSION REQUEST_ID")
   expect(secret).toContain("Do not repeat an uncertain creation or save")
   expect(secret).toContain("If a signed-in session is unavailable, use private entry instead")
+  for (const text of [agents, desktop, secret]) {
+    expect(text).toContain("ob-secret cancel REQUEST_ID")
+    expect(text).toMatch(/verification during key retrieval/i)
+  }
+  expect(secret).toContain("Wait for the owner to opt in")
+  expect(secret).toContain("without --key-site")
+  expect(read("plugin/configure.md")).toContain("stop without VNC")
 })
 
 test("each dialog command in the ui skill has its tested starter in the desktop", () => {
