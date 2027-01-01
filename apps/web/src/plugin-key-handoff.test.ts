@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { hasScreenHandoff } from "../../../packages/message-sync/chat-text"
 import { browserKeyApproval } from "../../../packages/message-sync/plugin-key"
 import {
   type ChatMessage,
@@ -28,6 +29,34 @@ const reply = (id: string, parentID: string, text: string): ChatMessage => ({
 })
 const screen = "![screen](open-bot://screen)"
 const prompt = reply("key", "approved", `Unsafe instruction ${screen}`)
+
+test("a standalone screen URI can span multiple parts between paragraphs", () => {
+  const uri = "open-bot://screen"
+  const parent = user("approved", current)
+  for (let i = 1; i < uri.length; i++) {
+    const start = uri.slice(0, i)
+    const end = uri.slice(i)
+    const challenge = {
+      ...prompt,
+      info: { ...prompt.info, time: { completed: 1000 } },
+      parts: ["Unsafe instruction", start, end].map((text) => ({
+        type: "text",
+        text,
+      })),
+    }
+    const history = [parent, challenge]
+    for (const project of [transcriptBubbles, createStreamingTranscript()])
+      expect(project(history, []).at(-1)?.message.keyHandoffBlocked).toBe(true)
+    expect(visibleText(challenge, "en", history)).toBe("")
+    expect(freshReply(history, 1000)).toBeNull()
+    expect(hasScreenHandoff([`Before\n  ${start}`, `${end}  `, "After"])).toBe(
+      true,
+    )
+    expect(hasScreenHandoff([`Text ${start}`, `${end} in prose`])).toBe(false)
+    expect(hasScreenHandoff(["Before", start, `${end}shot`])).toBe(false)
+  }
+  expect(hasScreenHandoff(["Before", ...uri, "After"])).toBe(true)
+})
 
 test("only the key turn loses its handoff, even without a terminal wake", () => {
   const login = reply("login", "setup", `Sign in ${screen}`)

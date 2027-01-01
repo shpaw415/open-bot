@@ -21,15 +21,35 @@ export function visibleTextParts(parts?: readonly TextPart[]) {
   )
 }
 
-// A marker may span streamed parts or occupy its own paragraph. Recognize
-// both shapes for filtering, without joining ordinary paragraphs in Chat.
+// Streamed parts can split a URI and also delimit a paragraph in the same
+// message. For a bare URI, only the boundaries on either side matter.
 export function hasScreenHandoff(parts: readonly string[]) {
-  const contains = (text: string) =>
-    text.includes("open-bot://screen") && splitScreenHandoff(text).handoff
-  return (
-    contains(parts.join("")) ||
-    (parts.length > 1 && contains(parts.join("\n\n")))
-  )
+  const uri = "open-bot://screen"
+  const text = parts.join("")
+  let start = text.indexOf(uri)
+  if (start < 0) return false
+  if (splitScreenHandoff(text).handoff) return true
+  if (parts.length < 2) return false
+  const boundaries = new Set([0])
+  let offset = 0
+  for (const part of parts) {
+    offset += part.length
+    boundaries.add(offset)
+  }
+  function atBoundary(position: number, direction: -1 | 1) {
+    while (!boundaries.has(position)) {
+      const char = text.charAt(direction === 1 ? position : position - 1)
+      if (char === "\n") return true
+      if (!/\s/.test(char)) return false
+      position += direction
+    }
+    return true
+  }
+  while (start >= 0) {
+    if (atBoundary(start, -1) && atBoundary(start + uri.length, 1)) return true
+    start = text.indexOf(uri, start + uri.length)
+  }
+  return false
 }
 
 /** A question's answer as the thread's next prompt: the control plane posts

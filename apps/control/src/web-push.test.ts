@@ -501,6 +501,9 @@ describe("PushNotifier event & reply dispatch", () => {
     expect(pick(key, split)).toBeNull()
     expect(pick({ ...split, keyApprovalParent: "parent" })).toBeNull()
     expect(pick(split)?.text).toBe("Open the conversation to view this reply.")
+    const bare = { ...reply, parts: ["Sign in", "open-bot:", "//screen"].map(text => ({ type: "text", text })) }
+    expect(pick(key, bare)).toBeNull()
+    expect(pick(bare)?.text).toBe("Open the conversation to view this reply.")
     expect(pick(reply)?.text).toBe("Open the conversation to view this reply.")
     expect(pick(parent("Ordinary login"), reply)?.text).toBe(text)
     expect(pick(key, { ...reply, parts: [{ type: "text", text: "Saved" }] })?.text).toBe("Saved")

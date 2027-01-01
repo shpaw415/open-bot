@@ -162,6 +162,7 @@ test("linked screen instructions stay hidden across text part boundaries", () =>
   for (const parts of [
     [text(`${marker} ![screen](open-bot:`), text("//screen)")],
     [text(marker), text("open-bot://screen")],
+    [text(marker), text("open-bot:"), text("//screen")],
   ]) {
     const history = [
       {
