@@ -46,6 +46,12 @@
       "else": { "not": { "required": ["dashboard"] } }
     }
   }, {
+    "if": { "required": ["permissions"], "properties": { "permissions": { "required": ["desktopShare"] } } },
+    "then": {
+      "required": ["compatibility"],
+      "properties": { "compatibility": { "properties": { "minApiVersion": { "not": { "pattern": "^(0\\.|1\\.([0-9]|10|11)\\.)" } } } } }
+    }
+  }, {
     "if": { "required": ["permissions"], "properties": { "permissions": { "required": ["projects"] } } },
     "then": {
       "required": ["compatibility"],
@@ -447,6 +453,10 @@
           "description": "API 1.7.0 or later. Each reviewed action requires an app tab and page server.",
           "type": "array", "uniqueItems": true, "minItems": 1, "maxItems": 13,
           "items": { "enum": ["open.home", "open.apps", "open.help", "open.chat", "open.projects", "open.media", "open.automations", "open.voice", "open.language", "chat.dictate", "chat.readMessage", "chat.autoRead", "chat.insertDraft"] }
+        },
+        "desktopShare": {
+          "description": "API 1.12.0 or later. Receive a managed Chrome tab with optional audio when the agent shares it with this app.",
+          "const": true
         },
         "projects": {
           "description": "API 1.11.0 or later. A page server can list personal project IDs and names (read), create new workspace folders and projects (create), or rename personal projects (edit). Each grant is independent.",

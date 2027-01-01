@@ -45,7 +45,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.11.0"
+export const PLUGIN_API_VERSION = "1.12.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -445,6 +445,7 @@ export const RESERVED_MENTION_SECTIONS = new Set([
   "skill",
   "skills",
   "project",
+  "desktopShare",
   "projects",
   "report",
   "reports",
@@ -808,6 +809,7 @@ const uiControlRank = (v: unknown) => (v === "act" ? 2 : v === "read" ? 1 : 0)
 export function needsMessageConsent(previous: PluginManifest | undefined, next: PluginManifest) {
   // Shared install/auto-update gate: a new live transcript, dashboard action,
   // project, provider account, or UI control grant requires explicit review.
+  if (next.permissions?.desktopShare && !previous?.permissions?.desktopShare) return true
   if (next.permissions?.projects?.some(scope => !previous?.permissions?.projects?.includes(scope))) return true
   if (next.permissions?.dashboardActions?.some(action => !previous?.permissions?.dashboardActions?.includes(action))) return true
   if (next.permissions?.providerAccounts?.some(scope => !previous?.permissions?.providerAccounts?.includes(scope))) return true
@@ -844,6 +846,7 @@ export function isProjectPermissionList(value: unknown): value is ProjectPermiss
 }
 
 export type PluginPermissions = {
+  desktopShare?: true
   projects?: ProjectPermission[]
   ai?: AiPermission[]
   providerAccounts?: ProviderAccountPermission[]
@@ -1189,6 +1192,7 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
     if (perms.dashboardActions.includes("chat.insertDraft"))
       summary.push("Can propose text to append to a draft after your review. Cannot send it.")
   }
+  if (perms.desktopShare) summary.push("Receives video and optional audio from an agent-authorized Chrome tab")
   if (perms.projects?.includes("read")) summary.push("Lists personal project names and IDs")
   if (perms.projects?.includes("create")) summary.push("Creates personal projects and workspace folders")
   if (perms.projects?.includes("edit")) summary.push("Renames personal projects")
@@ -1797,6 +1801,15 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
     if (!isRecord(dashboard.pages) || !dashboard.pages.entry || !Array.isArray(dashboard.tabs) ||
         !dashboard.tabs.some(tab => tab?.kind === "app"))
       issues.push({path: "permissions.dashboardActions", message: "Dashboard actions require a page server and an app tab"})
+  }
+  const desktopShare = isRecord(permissions) ? permissions.desktopShare : undefined
+  if (desktopShare !== undefined) {
+    const min = isRecord(input.compatibility) && input.compatibility.minApiVersion
+    if (typeof min !== "string" || compareApiVersion(min, "1.12.0") < 0)
+      issues.push({ path: "compatibility.minApiVersion", message: "permissions.desktopShare requires plugin API 1.12.0 or later" })
+    if (desktopShare !== true || !isRecord(dashboard.pages) || !dashboard.pages.entry ||
+        !Array.isArray(dashboard.tabs) || !dashboard.tabs.some(tab => tab?.kind === "app"))
+      issues.push({ path: "permissions.desktopShare", message: "Expected true with a page server and an app tab" })
   }
   const projects = isRecord(permissions) ? permissions.projects : undefined
   if (projects !== undefined) {
@@ -3148,6 +3161,7 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
     pricing,
     permissions: {
       ...(Array.isArray(ai) && { ai }),
+      ...(desktopShare === true ? { desktopShare } : {}),
       ...(isProjectPermissionList(projects) ? { projects } : {}),
       ...(providerAccounts ? { providerAccounts } : {}),
       vaultRead: vaultRead ?? [],

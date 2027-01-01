@@ -24,6 +24,7 @@ import { ApiHttpError, api } from "./api"
 import { DevicePermission, captureIssue, type DeviceIssue, type DeviceRequest } from "./DevicePermission"
 import { useDashboardFrame } from "./dashboard-frame"
 import { coordinatedCapture } from "./dashboard-microphone"
+import { openTabStream, validShareOptions } from "./plugin-tab-stream"
 import { browserAllowsCapture, MediaRelay } from "./plugin-media"
 import { AppPages } from "./app-pages"
 import {
@@ -133,6 +134,7 @@ export type PluginTab = {
   frameRevision?: string
   statusCommands?: string[]
   resources?: string[]
+  desktopShare?: boolean
   vaultCreate?: string[]
   /** Lowercase file extensions (e.g. [".pdf", ".csv"]) this app tab can manage. */
   extensions?: string[]
@@ -148,6 +150,7 @@ export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
         installId: plugin.id,
         ...(plugin.frameRevision && { frameRevision: plugin.frameRevision }),
         resources:plugin.manifest.dashboard?.resources,
+        ...(plugin.manifest.permissions?.desktopShare && { desktopShare: true }),
         vaultCreate: plugin.manifest.permissions?.vaultCreate,
         statusCommands: plugin.manifest.dashboard?.contributions?.filter(c => c.slot === "home.widget" || c.slot === "status.tray").map(c => c.command),
         pluginName: plugin.name,
@@ -1298,6 +1301,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   const frameVisible = desk ? shown : (active || !mobile) && (surface?.kind !== "floating" || surface.visible)
   const voiceBusy = useFrameVoice(frameRef, phase === "ready" ? src : "", isolated, tab.pluginId,
     voice, frameVisible && (!desk || desk.active))
+  const frameVisibleRef = useRef(frameVisible)
+  frameVisibleRef.current = frameVisible && !blocked
   const frameExpanded = surface?.kind !== "floating" || surface.expanded
   const canReuseMediaGrant = useRef(false)
   canReuseMediaGrant.current = !passive && !isolated && frameVisible && frameExpanded && !blocked
@@ -1401,6 +1406,9 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (retryRef.current) cancelMedia(retryRef.current, "permission denied")
     setMediaDenied(null)
   }
+  const stopTab = useRef<(() => void) | null>(null)
+  const [tabSharing, setTabSharing] = useState(false)
+  useLayoutEffect(() => () => stopTab.current?.(), [launch?.threadId, src])
   const captureEpoch = useRef(0)
   const captureAllowed = (epoch: number) => epoch === captureEpoch.current &&
     (!desktopRef.current || !!(desktopRef.current.interactive && capturePeer.current?.active()))
@@ -1628,6 +1636,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     else void startBridge(req)
   }
   const resetDevices = () => {
+    stopTab.current?.()
     captureEpoch.current++
     // Settle outstanding browser prompts immediately. Their callbacks may
     // arrive after the window becomes interactive again.
@@ -1951,6 +1960,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (currentSurface?.kind === "floating") capabilities.push("floating", "floating.expand", "floating.collapse",
       "floating.resize", "floating.hide", "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange")
     if (identity && tab.installId && tab.pluginId) {
+      if (tab.desktopShare && tab.frameRevision && thread && !passive && !currentSurface)
+        capabilities.push("desktop", "desktop.share")
       capabilities.push(...bridgeHost.current.dashboardCaps)
       if (bridgeHost.current.voice) capabilities.push("voice", "voice.availability", "voice.start")
       if (bridgeHost.current.uiControlLevel) {
@@ -2517,6 +2528,39 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         }
         return
       }
+      if (data.type === "desktop-share") {
+        const { tab, identity, peer } = bridgeHost.current
+        const frame = frameRef.current!
+        const url = new URL(frame.src, location.href)
+        const token = url.pathname.split("/")[4]
+        const thread = launchRef.current?.threadId
+        const port = event.ports?.[0]
+        const epoch = captureEpoch.current
+        const handle = peer?.handle()
+        const src = srcRef.current
+        const current = () => !!thread && launchRef.current?.threadId === thread &&
+          frame === frameRef.current && src === srcRef.current && phaseRef.current === "ready" &&
+          !surfaceRef.current && captureAllowed(epoch) && frameVisibleRef.current &&
+          (!desktopRef.current || (!!handle && capturePeer.current?.handle() === handle)) &&
+          !document.hidden && !frame.closest("[inert], [hidden]") &&
+          frame.checkVisibility?.({visibilityProperty:true}) !== false
+        if (!port || event.ports.length !== 1 || !token || data.frame !== token.slice(0,20) ||
+            event.origin !== (isolatedRef.current && !desktopRef.current ? url.origin : "null") ||
+            !current() || !identity || !tab.desktopShare || !thread || passive || stopTab.current ||
+            !tab.installId || !tab.frameRevision || !data.opts || !validShareOptions(data.opts)) {
+          for (const p of event.ports ?? []) { p.postMessage("unavailable"); p.close() }
+          return
+        }
+        setTabSharing(true)
+        stopTab.current = openTabStream({
+          plugin: tab.pluginId, install: tab.installId, revision: tab.frameRevision,
+          thread, frame: token,
+        }, data.opts, port, current, () => {
+          stopTab.current = null
+          setTabSharing(false)
+        })
+        return
+      }
       if (data.type === "media-blocked") {
         setMediaBlocked(true)
         return
@@ -2648,6 +2692,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     return () => {
       captureEpoch.current++
       stopListening()
+      stopTab.current?.()
       for (const req of captureIds.current.values()) forgetCapture(req)
       for (const id of [...bridges.current.keys()]) releaseBridge(id)
       for (const wid of geoWatches.current.values()) {
@@ -2932,6 +2977,15 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           {fr ? "Reconnexion…" : "Reconnecting…"}
         </Typography>
       ) : null}
+      {tabSharing && (
+        <Box data-ob-ui-protected="true" sx={{
+          position: "absolute", top: 8, right: 8, zIndex: 5, bgcolor: "background.paper",
+          borderRadius: 2, boxShadow: "0 2px 8px #0003", display: "flex", alignItems: "center", gap: 1, pl: 1.5, pr: .5,
+        }}>
+          <Typography variant="caption">{fr ? "Onglet partagé par l’agent" : "Agent tab live"}</Typography>
+          <Button size="small" onClick={() => stopTab.current?.()}>{fr ? "Arrêter" : "Stop"}</Button>
+        </Box>
+      )}
       {/* The iframe fires `load` for error pages too, so readiness comes from
           the frame mint above — not from this event. No cross-origin probing
           happens here: the frame's interior is the plugin's business. */}
@@ -2963,6 +3017,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             : {}),
         }}
         onLoad={() => {
+          stopTab.current?.()
           // New Classic shims request after load. Retire the previous
           // document even if its pagehide message never arrived.
           for (const req of captureIds.current.values()) {

@@ -1,3 +1,4 @@
+import { tabStreams } from "./tab-stream"
 import { keyVerificationRule } from "../../../packages/message-sync/plugin-key"
 import { bloodAvailability } from "./blood"
 import {
@@ -1060,10 +1061,13 @@ export async function setScreenHold(
       )
         throw changed()
     }
+    // Discard pending delivery before takeover, including a rapid take/release.
+    if (screen) tabStreams.end(userId, id)
     const result = await execute(userId, [
       "sh", "-ec", screenHoldScript, "sh", holdFile(id).slice(0, -5), id,
       ...(screen ? ["take", binding?.epoch ?? "legacy", String(screen.display)] : ["release"]),
     ], 35_000)
+    if (screen) tabStreams.end(userId, id)
     if (result.code === 42) throw changed()
     if (result.code !== 0) {
       throw new HttpError(

@@ -167,6 +167,7 @@ export type InstalledPluginInfo = {
       modals?: boolean
       presence?: boolean
       vaultRead?: string[]
+      desktopShare?: boolean
       vaultCreate?: string[]
     }
     dashboard?: PluginDashboardCommands & {

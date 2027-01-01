@@ -41,6 +41,7 @@ import {
   THEME_KEYS,
   DASHBOARD_ACTIONS, dashboardCapabilities, dashboardParserScript,
 } from "@open-bot/plugin-kit"
+import { TAB_STREAM_SHIM } from "./plugin-tab-stream-shim"
 import { DESKTOP_DEVICE_SHIM } from "./plugin-frame-proxy"
 import type { ResolvedThreadContext } from "./viking-projects"
 
@@ -446,6 +447,7 @@ if (hostSurface) {
 if (boot.db && !isEmbedded) localCapabilities.push("db", "db.status", "db.get", "db.all", "db.run", "db.tx", "db.sync", "db.onChange");
 var hostCapabilities = new Set([
   ...${JSON.stringify(dashboardCapabilities(DASHBOARD_ACTIONS))},
+  "desktop", "desktop.share",
   "accounts", "accounts.list", "accounts.requestSwitch",
   "floating", "floating.expand", "floating.collapse", "floating.resize", "floating.hide",
   "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange",
@@ -1273,6 +1275,7 @@ window.addEventListener('message',function(event){
   }
 });
 var parseDashboard = ${dashboardParserScript()};
+${TAB_STREAM_SHIM}
 function dashboardCall(method, request) {
   if (!capabilities.has(method) || isEmbedded)
     return Promise.reject(failure("unsupported", "Dashboard method unavailable"));
@@ -1397,6 +1400,7 @@ var api = {
       },
     },
   },
+  desktop: { share: shareDesktopTab },
   apiVersion: ${JSON.stringify(PLUGIN_API_VERSION)},
   supports: function (name) { return capabilities.has(name); },
   system: {

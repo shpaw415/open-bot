@@ -804,7 +804,17 @@ export type NavigationRequest = { target?: "beside" | "current" } & (
   | { destination: "chat" | "projects" | "media" | "automations"; pick?: true }
 )
 
+/** The Chrome target may be omitted to join the one authorized stream for this app and conversation. */
+export type DesktopShareOptions = {
+  source: "tab"
+  tabId?: string
+  audio?: boolean
+  autoReconnect?: boolean
+}
+
 export interface OpenBot {
+  /** Managed desktop only. Check supports("desktop.share") after system.info(). */
+  desktop: { share(options: DesktopShareOptions): Promise<MediaStream> }
   /** Host-controlled multi-account quota reads and user-confirmed switches (API 1.8.0). */
   accounts?: {
     list(options?: {

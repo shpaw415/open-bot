@@ -16,32 +16,28 @@ const installer = readFileSync(
 // As the shell reads it: line continuations joined.
 const joined = dockerfile.replace(/\\\n\s*/g, " ")
 
-test("the desktop builder stages Theme Studio web and workspace imports before bundling", async () => {
+async function checkStagedImports(entry: string, target: "browser" | "bun") {
   const root = resolve(import.meta.dir, "../..")
-  const entry = "apps/web/src/theme-studio/index.tsx"
   const build = await Bun.build({
     entrypoints: [join(root, entry)],
-    target: "browser",
-    minify: true,
-    define: { "process.env.NODE_ENV": '"production"' },
+    target,
+    minify: target === "browser",
+    define: target === "browser" ? { "process.env.NODE_ENV": '"production"' } : {},
     metafile: true,
   })
   const inputs = Object.keys(build.metafile!.inputs)
     .map((path) => relative(root, resolve(path)))
-    .filter(
-      (path) => path.startsWith("apps/web/src/") || path.startsWith("packages/"),
-    )
+    .filter((path) => /^(apps|packages|scripts)\//.test(path))
   expect(inputs).toContain(entry)
 
   const stage = joined.split(" AS plugin-dev-build\n")[1]
-  const command = stage.indexOf(`bun build ${entry}`)
+  const flags = target === "bun" ? "--target=bun " : ""
+  const command = stage.indexOf(`bun build ${flags}${entry}`)
   expect(command).toBeGreaterThan(0)
   const sources = stage
     .slice(0, command)
     .split("\n")
-    .filter(
-      (line) => line.startsWith("COPY apps/web/src/") || line.startsWith("COPY packages/"),
-    )
+    .filter((line) => line.startsWith("COPY "))
     .flatMap((line) => line.split(/\s+/).slice(1, -1))
   const missing = inputs.filter(
     (path) =>
@@ -50,6 +46,14 @@ test("the desktop builder stages Theme Studio web and workspace imports before b
       ),
   )
   expect(missing).toEqual([])
+}
+
+test("the desktop builder stages Theme Studio web and workspace imports before bundling", async () => {
+  await checkStagedImports("apps/web/src/theme-studio/index.tsx", "browser")
+})
+
+test("the desktop builder stages plugin simulator imports before bundling", async () => {
+  await checkStagedImports("scripts/plugin-dev.ts", "bun")
 })
 
 type Pin = {

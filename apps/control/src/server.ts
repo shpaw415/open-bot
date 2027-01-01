@@ -1,3 +1,5 @@
+import { publishTab, viewTab } from "./tab-stream-api"
+import { unavailable as streamUnavailable } from "./tab-stream"
 import { handlePluginProjects } from "./plugin-projects"
 import { compactionSettings, contextBudget } from "./context-budget"
 import { bloodJob, bloodMetrics } from "./blood"
@@ -3278,6 +3280,21 @@ async function api(
     }
     return json({ error: "kind must be image, video, or model3d" }, 400)
   }
+  if (url.pathname === "/api/tab-stream/publish") {
+    const agent = userFromLlmToken(req, db)
+    if (req.method !== "POST" || !agent || agent.mustChangePassword || req.headers.has("cookie") ||
+        !allowPushRate("tab-publish:" + agent.id, 120, 5000)) return streamUnavailable()
+    const data = await readJson(req, 1_401_000)
+    if (!data || userFromLlmToken(req, db)?.id !== agent.id) return streamUnavailable()
+    return publishTab(db, agent.id, data, async thread => {
+      const desktop = db.desktop(agent.id)
+      if (!desktop || await desktopPhase(agent.id) !== "running") return false
+      const root = await resolveRootSession(await opencodeBase(agent.id), basic(desktop.opencodePassword), thread)
+      return root === thread && !await screenReservedOnUpgrade(db, agent.id, thread) &&
+        await screenHeldBounded(agent.id, thread) === "free" &&
+        !req.signal.aborted && userFromLlmToken(req, db)?.id === agent.id
+    })
+  }
   // The desktop agent mints a frame for a preview on its own desktop
   // (`ob-preview relay`, #182): the dashboard's route under the LLM token.
   // The same user rule — everything resolves on the token's own desktop,
@@ -3857,6 +3874,13 @@ async function api(
   }
   // The dashboard's routes for a plugin database (a frame's mirror pulls
   // and pushes here), before the rest of the plugin routes.
+  if (url.pathname === "/api/tab-stream/view") {
+    if (req.method !== "POST" || user.disabled || user.mustChangePassword || req.headers.has("authorization") ||
+        csrfErrorForCookieMutation(req, url, rpInfoFor(req, url, db).origin) ||
+        !allowPushRate("tab-view:" + user.id, 150, 5000)) return streamUnavailable()
+    const data = await readJson(req, 4096)
+    return data ? viewTab(db, user.id, sha256(readCookie(req)), data) : streamUnavailable()
+  }
   if (url.pathname === "/api/plugin-thread-images" && req.method === "GET") {
     desktopRequestCheck(req, user.id, desktopSessionHash(req), url.searchParams.get("plugin"))
     return pluginThreadImages(db, user.id, url.searchParams)
@@ -4633,9 +4657,10 @@ async function api(
       false,
       undefined,
       undefined,
-      hostSurface || frameSurface
-        ? { hostSurface, embedSlot, frameSurface }
-        : undefined,
+      {
+        hostSurface, embedSlot, frameSurface,
+        viewer: row.frameRevision ? { sessionHash: sha256(readCookie(req)), revision: row.frameRevision } : undefined,
+      },
     )
     // The frame URL carries the host-wide language (and, when the shell
     // sends one, the stable per-tab `obtab` context id — #27): the framed

@@ -795,6 +795,7 @@ export function assessPluginRisk(
       "presence",
       "modals",
       "dashboardActions",
+      "desktopShare",
       "projects",
       "providerAccounts",
       "uiControl",
@@ -869,6 +870,7 @@ export function assessPluginRisk(
     Boolean(manifest.setup?.uninstall?.length) ||
     hasPermissionValue("messages") ||
     hasPermissionValue("dashboardActions") ||
+    hasPermissionValue("desktopShare") ||
     hasPermissionValue("projects") ||
     hasPermissionValue("providerAccounts") ||
     hasPermissionValue("uiControl") ||

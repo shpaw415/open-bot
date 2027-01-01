@@ -1167,6 +1167,13 @@ export function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
         : ". The requesting app gets status only."),
     })
   }
+  if (permissions?.desktopShare) {
+    rows.push({
+      icon: icons.plug,
+      label: "Managed tab sharing",
+      detail: "Receives video and optional audio from a Chrome tab shared by the agent.",
+    })
+  }
   if (permissions?.projects?.length) {
     const scopes = permissions.projects
     rows.push({
