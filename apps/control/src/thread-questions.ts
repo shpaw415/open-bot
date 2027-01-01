@@ -4,6 +4,7 @@ import {
   answerMarker,
   helpModeQuestion,
   parseQuestion,
+  pluginPlanQuestion,
   uiQuestion,
   questionTtlMs,
   THREAD_QUESTION,
@@ -135,7 +136,9 @@ export async function askThread(
     ? uiQuestion(body)
     : body.kind === "help-mode"
       ? helpModeQuestion(body)
-      : parseQuestion(`${ASK_MARKER}${JSON.stringify(body)}`)
+      : body.kind === "plugin-plan"
+        ? pluginPlanQuestion(body)
+        : parseQuestion(`${ASK_MARKER}${JSON.stringify(body)}`)
   const ttlMs = questionTtlMs(body.ttl)
   if (
     typeof session !== "string" ||
@@ -148,7 +151,9 @@ export async function askThread(
         error:
           body.kind === "ui"
             ? "Invalid dialog. Check the title, fields, size and TTL with ob-ask --help. Never include secrets."
-            : "Invalid request: a session, a title and a question are required, a ttl is 5 minutes to 7 days; never include secrets.",
+            : body.kind === "plugin-plan"
+              ? "Invalid plugin plan. Check the plugin ID, effort, title, context (1–2000 characters) and TTL. Never include secrets."
+              : "Invalid request: a session, a title and a question are required, a ttl is 5 minutes to 7 days; never include secrets.",
         code: "invalid_question",
       },
       { status: 400 },
@@ -169,7 +174,7 @@ export async function askThread(
   if (
     !info ||
     /^cron-run:/.test(title) ||
-    (spec.helpMode &&
+    ((spec.helpMode || spec.pluginPlan) &&
       (thread !== session ||
         WORKER_TITLE.test(title) ||
         Boolean(db.councilMemberBySession?.(userId, thread))))
@@ -231,6 +236,8 @@ export async function askThread(
       { error: "Too many pending dialogs" },
       { status: 429 },
     )
+  if (spec.pluginPlan)
+    spec.pluginPlan.version = db.nextPluginPlanVersion(userId, thread, spec.pluginPlan.plugin)
   const row = db.createAgentQuestion({
     id: crypto.randomUUID(),
     userId,

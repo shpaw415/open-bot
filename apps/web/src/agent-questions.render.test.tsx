@@ -15,6 +15,7 @@ import {
   useQuestions,
   QuestionsDialog,
   QuestionsProvider,
+  ThreadPlanReceipts,
   ThreadQuestionCards,
   ThreadQuestions,
   ThreadWaitingMark,
@@ -116,7 +117,7 @@ function install(owed: unknown[], history?: unknown, claimed: string[] = []) {
         questions: owed,
         claimed: method === "POST" ? claimed : [],
       })
-    if (path === "/api/questions/history") return Response.json(history)
+    if (path.startsWith("/api/questions/history")) return Response.json(history)
     return Response.json({ ok: true })
   }) as typeof fetch
   return {
@@ -212,6 +213,123 @@ test("a conversation's request is answered in place, marks the thread, and its c
     // own continuation message, never a stuck box in the conversation.
     expect(container.querySelector(".ob-thread-questions")).toBeNull()
     expect(container.textContent).not.toContain("Votre réponse")
+  } finally {
+    await view.close()
+    net.restore()
+  }
+})
+
+const stockPlan = (version: number) => question({
+  id: `plan-${version}`,
+  spec: {
+    ...spec, kind: "decision", title: "Stock Tracker", question: "Old client fallback",
+    context: `Private.\nThreshold ${version * 5}.`,
+    pluginPlan: { plugin: "stock-tracker", effort: "medium", version },
+  },
+})
+
+const stockEdits = "Set it to ten.\nKeep it private.\nDo not Start development."
+
+for (const lang of ["en", "fr"] as const) {
+  const en = lang === "en"
+  const start = en ? "Start development" : "Démarrer le développement"
+  const pause = en ? "Pause" : "Mettre en pause"
+  const change = en ? "Request changes" : "Demander des modifications"
+  const submit = en ? "Send changes" : "Envoyer les modifications"
+  for (const action of ["changes", "start", "pause"] as const) {
+    test(`${lang} plugin plan v2 only sends a trusted ${action} decision`, async () => {
+      const net = install([stockPlan(2)])
+      const view = await mount(
+        <QuestionsProvider lang={lang}>
+          <ThreadQuestionCards threadId="ses_a" />
+        </QuestionsProvider>,
+      )
+      try {
+        const card = must(view.container.querySelector("article"))
+        expect(card.textContent).toContain(en ? "Plan v2 · Medium · 8.5/10" : "Plan v2 · Moyen · 8,5/10")
+        expect(card.textContent).toContain(en ? "Expires" : "Expire le")
+        expect(card.textContent).not.toContain("Old client fallback")
+        expect(card.querySelector("textarea,input")).toBeNull()
+        await act(async () => button(card, start).click())
+        expect(net.calls.filter(call => call.path.endsWith("/answer"))).toHaveLength(0)
+        if (action === "changes") {
+          await act(async () => button(card, change).click())
+          expect(button(card, submit).disabled).toBe(true)
+          expect(card.textContent).not.toContain(start)
+          const input = must(card.querySelector("textarea"))
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, stockEdits)
+            input.dispatchEvent(new Event("input", { bubbles: true }))
+          })
+        }
+        const label = action === "changes" ? submit : action === "start" ? start : pause
+        await act(async () => trustedClick(button(card, label)))
+        await flush()
+        expect(net.calls.filter(call => call.path.endsWith("/answer"))).toEqual([{
+          path: "/api/questions/plan-2/answer",
+          body: { action, version: 2, ...(action === "changes" ? { text: stockEdits } : {}) },
+        }])
+        expect(view.container.querySelector("article")).toBeNull()
+      } finally {
+        await view.close()
+        net.restore()
+      }
+    })
+  }
+
+  test(`${lang} reopening the conversation and history preserves the exact plans and decisions`, async () => {
+    const items = [
+      { ...stockPlan(2), state: "resumed", answer: '{"action":"start"}', answeredAt: now },
+      { ...stockPlan(1), state: "resumed", answer: JSON.stringify({ action: "changes", text: stockEdits }), answeredAt: now - 2000 },
+    ]
+    const net = install([], { items })
+    const view = await mount(
+      <QuestionsProvider lang={lang}>
+        <ThreadPlanReceipts threadId="ses_a" />
+        <ThreadPlanReceipts threadId="ses_other" />
+        <QuestionsDialog open tab="history" onClose={() => {}} />
+      </QuestionsProvider>,
+    )
+    try {
+      const dialog = () => must(document.querySelector('[role="dialog"]'))
+      expect(view.container.querySelectorAll(".ob-thread-plans")).toHaveLength(1)
+      for (const scope of [must(view.container.querySelector(".ob-thread-plans")), dialog()]) {
+        const rows = scope.querySelectorAll<HTMLDetailsElement>(".ob-plan-receipt")
+        expect(rows).toHaveLength(2)
+        const current = must(rows[0])
+        const older = must(rows[1])
+        expect(current.open).toBe(false)
+        expect(current.textContent).toContain("Threshold 10")
+        expect(current.textContent).toContain(start)
+        expect(older.textContent).toContain("Threshold 5")
+        expect(older.textContent).toContain(en ? "Superseded" : "Remplacé")
+        expect(older.textContent).toContain(stockEdits)
+        expect(older.textContent).not.toContain('"action"')
+        expect(older.querySelector("button,textarea,input")).toBeNull()
+      }
+      await act(async () => button(dialog(), en ? "Clear history" : "Vider l’historique").click())
+      await flush()
+      expect(view.container.querySelector(".ob-thread-plans")).toBeNull()
+    } finally {
+      await view.close()
+      net.restore()
+    }
+  })
+}
+
+test("a pending revision supersedes the paused plan and ordinary English expiry is localized", async () => {
+  const net = install([stockPlan(2), question({ threadId: "ses_b" })], {
+    items: [{ ...stockPlan(1), state: "rejected", answer: null, answeredAt: now }],
+  })
+  const view = await mount(
+    <QuestionsProvider lang="en">
+      <ThreadPlanReceipts threadId="ses_a" />
+      <ThreadQuestionCards threadId="ses_b" />
+    </QuestionsProvider>,
+  )
+  try {
+    expect(view.container.querySelector("summary")?.textContent).toContain("Superseded · Paused")
+    expect(view.container.querySelector(".ob-request-expiry")?.textContent).toContain("Expires")
   } finally {
     await view.close()
     net.restore()
@@ -596,7 +714,7 @@ test("the request center gathers every request, answers from there, and keeps th
       await act(async () => button(row, "Ouvrir le fil").click())
     }
     expect(historyLinks).toEqual(["ses_b", "ses_c", "ses_d"])
-    expect(dialog().textContent).toContain("Réponse : Approved once")
+    expect(dialog().textContent).toContain("Approuvée une fois")
     expect(dialog().textContent).toContain(
       "Reprise non confirmée — vérifiez le fil",
     )

@@ -4064,6 +4064,36 @@ html[data-theme="light"] .ob-council-receipt-label {
   gap: 4px;
 }
 
+.ob-plugin-plan h3 {
+  margin: 0;
+}
+
+.ob-thread-plans {
+  margin-block: 8px;
+  max-height: 42dvh;
+  overflow-y: auto;
+}
+
+.ob-plan-receipt {
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.ob-thread-plans .ob-plan-receipt {
+  padding: 10px 14px;
+  border-inline-start: 3px solid var(--ob-border);
+}
+
+.ob-plan-receipt summary {
+  cursor: pointer;
+}
+
+.ob-plan-receipt p {
+  white-space: pre-wrap;
+  margin-block: 8px;
+}
+
 .ob-request-center {
   --inset: clamp(16px, 4vw, 24px);
   display: flex;

@@ -14,7 +14,7 @@ Use the level the user chose for this build, recorded in `DIRECTIVE.md`. Every r
 | `medium` | 8.5/10 | Spend more AI usage on concrete improvements until all roles reach 8.5. |
 | `high` | 10/10 | Resolve every evidenced deduction. This can take the most AI usage. |
 
-A required fix prevents approval at **any** score. Keep all roles, safety checks, tests and release requirements at every level. Use high when maintaining an older plugin with no prior choice. A new build needs the user's choice. Keep the same effort across revisions, wakes and stress fixes unless the user changes it. A changed effort requires a new council.
+A required fix prevents approval at **any** score. Keep all roles, safety checks, tests and release requirements at every level. Use high when maintaining an older plugin with no prior choice. For a new build honor an explicit effort in the current request or follow [the effort choice](directive.md) before planning. Keep the same effort across revisions, wakes and stress fixes unless the user changes it. A changed effort requires a new council.
 
 ## Who sits on the council
 
@@ -111,4 +111,4 @@ If the bridge reports a specific review failure (`review_auth_required`, `review
 
 ## Reporting progress
 
-Report each score out of 10 and what should change in the user's language, even when a suggestion can wait. If nothing remains, say so. Describe field checks and comparisons as preliminary inspection. Claim council approval only after a successful finish, and manifest validation only after `ob-plugin validate DIR` succeeds on this exact revision. Report tests, install, push and publication separately with their actual outcomes. When retries differ, describe each recorded failure accurately.
+Lead with what changed for the user and what still needs work. Distinguish source review, simulator checks and verified installation. Say what happens next. Report each score out of 10 and what should change in the user's language, even when a suggestion can wait. If nothing remains, say so. Describe field checks and comparisons as preliminary inspection. Claim council approval only after a successful finish, and manifest validation only after `ob-plugin validate DIR` succeeds on this exact revision. Report tests, install, push and publication separately with their actual outcomes. When retries differ, describe each recorded failure accurately.

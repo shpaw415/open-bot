@@ -5,6 +5,7 @@ import Typography from "@shpaw415/mui-lite/Typography"
 import {
   createContext,
   type ReactNode,
+  type Ref,
   useCallback,
   useContext,
   useEffect,
@@ -13,6 +14,7 @@ import {
   useState,
 } from "react"
 import type { AgentUI } from "../../../packages/agent-ui"
+import { type PluginPlan, planAnswer } from "../../../packages/agent-ui/plugin-plan"
 import { AgentDialog } from "./AgentDialog"
 import AccessibleDialog from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
@@ -63,6 +65,7 @@ export type Question = {
     options: string[]
     recommended: number | null
     ui?: AgentUI
+    pluginPlan?: PluginPlan
     helpMode?: "en" | "fr"
     /** The user's hands are needed on the asking thread's screen. */
     screen?: boolean
@@ -92,12 +95,14 @@ function supportedQuestion({ spec }: Pick<Question, "spec">) {
 
 /** A request no longer waiting: what became of the user's answer. */
 export type SettledQuestion = Omit<Question, "expiresAt"> & {
+  hasForm?: boolean
   state: string
   answer: string | null
   answeredAt: number | null
 }
 
 const SETTLED_LABEL: Record<string, string> = {
+  answered: "Réponse enregistrée",
   sending: "Reprise en cours",
   resumed: "Agent relancé",
   failed: "Reprise non confirmée — vérifiez le fil",
@@ -106,6 +111,7 @@ const SETTLED_LABEL: Record<string, string> = {
 }
 
 const SETTLED_LABEL_EN: Record<string, string> = {
+  answered: "Answer recorded",
   sending: "Resuming",
   resumed: "Agent resumed",
   failed: "Resume not confirmed — check the conversation",
@@ -126,11 +132,13 @@ function settledSummary(q: SettledQuestion, en: boolean): string {
   const help = q.spec.helpMode
   if (q.source === "display" && q.state === "rejected")
     return en ? "Dismissed" : "Fermée"
-  if (q.state === "failed" || q.state === "sending" || !q.answer) {
+  if (q.hasForm && q.state === "resumed") return en ? "Form submitted" : "Formulaire envoyé"
+  if (q.state === "failed" || q.state === "sending" || !q.answer || q.hasForm) {
     if (help && q.state === "rejected") return en ? "Cancelled" : "Annulée"
     if (en) return SETTLED_LABEL_EN[q.state] ?? "Unknown status"
     return SETTLED_LABEL[q.state] ?? "État inconnu"
   }
+  if (q.spec.kind === "approval") return en ? "Approved once" : "Approuvée une fois"
   return en ? `Answer: ${q.answer}` : `Réponse : ${q.answer}`
 }
 
@@ -143,7 +151,7 @@ type InboxValue = {
   visible: Question[]
   /** Counts inbox reads: views of settled requests refetch on it. */
   revision: number
-  /** UI language for localized guard cards ("fr" default). */
+  /** UI language for cards and receipts ("fr" default). */
   lang: "en" | "fr"
   /** Count of answer submissions currently in flight (blocks accidental dismiss). */
   inFlight: number
@@ -155,6 +163,7 @@ type InboxValue = {
   open: (threadId?: string) => void
   defer: () => void
   claim: () => Promise<void>
+  refresh: () => Promise<void>
   /** The user is reading these requests where they stand: no popup. */
   markShown: (ids: string[]) => void
   /** Opens the specified agent dialog modal. */
@@ -180,6 +189,7 @@ const Inbox = createContext<InboxValue>({
   open: () => {},
   defer: () => {},
   claim: async () => {},
+  refresh: async () => {},
   markShown: () => {},
   showDialog: () => {},
   activeDialog: undefined,
@@ -318,9 +328,7 @@ export function QuestionsProvider({
       body: JSON.stringify({ ids }),
     }).catch(() => {})
   }, [])
-  // The card leaves the conversation once the answer is accepted: what
-  // became of it is the thread's own continuation message and the request
-  // center's history — never a stuck box at the bottom of the chat.
+  // Retire the live controls immediately. History and plan receipts refresh below.
   function answered(id: string, result?: string) {
     if (result) setReceipt(result)
     version.current++
@@ -341,6 +349,7 @@ export function QuestionsProvider({
         endSubmit,
         handedBack,
         claim,
+        refresh: () => sync(false),
         markShown,
         answered,
         showDialog,
@@ -439,14 +448,15 @@ export function ThreadQuestions({ threadId }: { threadId: string }) {
 /** The open conversation's requests — its own agent's and its councils'
  * members' — answered in place at the end of its log. Reading a card is
  * seeing it: it is marked shown so the notification popup does not repeat
- * it. An answered card leaves at once; the answer's readable trace is the
- * thread's own continuation message. */
+ * it. Settled plugin plans are shown separately as read-only receipts. */
 export function ThreadQuestionCards({
   threadId,
   onOpenThread,
+  pendingRef,
 }: {
   threadId: string
   onOpenThread?: (id: string) => void
+  pendingRef?: Ref<HTMLDivElement>
 }) {
   const { pending, markShown } = useQuestions()
   const own = pending.filter((q) => askedOf(q, threadId))
@@ -460,9 +470,12 @@ export function ThreadQuestionCards({
   if (!own.length) return null
   return (
     <div className="ob-thread-questions" data-ob-ui-protected="true">
-      {own.map((q) => (
-        <QuestionCard key={q.id} item={q} onOpenThread={onOpenThread} />
-      ))}
+      {own.map((q) => {
+        const card = <QuestionCard key={q.id} item={q} onOpenThread={onOpenThread} />
+        return pendingRef && q.source === "thread" && q.threadId === threadId
+          ? <div key={q.id} tabIndex={-1} ref={pendingRef}>{card}</div>
+          : card
+      })}
     </div>
   )
 }
@@ -544,7 +557,9 @@ export function QuestionCard({
   const approval = spec.kind === "approval"
   const help = spec.helpMode
   const guardSpec = spec.guard
-  const en = help ? help === "en" : guardSpec ? lang === "en" : false
+  const en = (help ?? lang) === "en"
+  const plan = spec.pluginPlan
+  const [editing, setEditing] = useState(false)
   const when = (value: number) => formatQuestionWhen(value, en)
   const inCenter = !!onScreen
   const Icon = approval ? LockIcon : HelpIcon
@@ -577,7 +592,7 @@ export function QuestionCard({
       </article>
     )
   async function send(
-    action: "approve" | "reject" | "reply" | "choice",
+    action: "approve" | "reject" | "reply" | "choice" | "start" | "changes" | "pause",
     index = choice,
   ) {
     if (busy) return
@@ -588,8 +603,9 @@ export function QuestionCard({
     )
     setError("")
     try {
-      const body =
-        action === "reply"
+      const body = plan
+        ? { action, version: plan.version, ...(action === "changes" ? { text } : {}) }
+        : action === "reply"
           ? { action, text: screen ? SCREEN_DONE_TEXT : text }
           : action === "choice"
             ? { action, index }
@@ -609,7 +625,9 @@ export function QuestionCard({
       }
     } catch (e) {
       if (e instanceof ApiHttpError && (e.status === 409 || e.status === 404))
-        answered(item.id)
+        answered(item.id, en ? "This request closed or expired." : "Cette demande est close ou expirée.")
+      else if (plan)
+        setError(en ? "Couldn’t send your decision. Check for private information and try again." : "Envoi impossible. Vérifiez les informations privées et réessayez.")
       else
         setError(
           en
@@ -625,6 +643,53 @@ export function QuestionCard({
       setBusy(false)
       setPendingAction(null)
     }
+  }
+  if (plan) {
+    return (
+      <article className="ob-question ob-plugin-plan" data-ob-ui-protected="true"
+        aria-labelledby={name} aria-busy={busy} lang={lang}>
+        <small>{item.label} · {planLabel(plan, en)}</small>
+        <h3 id={name}>{spec.title}</h3>
+        <p>{spec.context}</p>
+        <small>{en
+          ? "Starting covers this version only. Installation and publishing stay separate."
+          : "Le démarrage concerne uniquement cette version. L’installation et la publication restent séparées."}</small>
+        <small>{en ? "Expires" : "Expire le"} {when(item.expiresAt)}</small>
+        {editing && (
+          <label>
+            {en ? "What should change?" : "Que faut-il modifier ?"}
+            <textarea autoFocus required maxLength={2000} rows={4} disabled={busy}
+              value={text} onInput={(e) => setText(e.currentTarget.value)} />
+          </label>
+        )}
+        {error && <div role="alert">{error}</div>}
+        <footer>
+          {onOpenThread && inCenter && (
+            <Button size="small" disabled={busy} onClick={() => onOpenThread(item.threadId)}>
+              {en ? "Open conversation" : "Ouvrir le fil"}
+            </Button>
+          )}
+          {editing ? <>
+            <Button disabled={busy} onClick={() => { setError(""); setEditing(false) }}>{en ? "Back" : "Retour"}</Button>
+            <Button variant="contained" disabled={busy || !text.trim()}
+              onClick={(e) => { if (e.isTrusted) void send("changes") }}>
+              {en ? "Send changes" : "Envoyer les modifications"}
+            </Button>
+          </> : <>
+            <Button disabled={busy} onClick={(e) => { if (e.isTrusted) void send("pause") }}>
+              {en ? "Pause" : "Mettre en pause"}
+            </Button>
+            <Button variant="outlined" disabled={busy} onClick={() => { setError(""); setEditing(true) }}>
+              {en ? "Request changes" : "Demander des modifications"}
+            </Button>
+            <Button variant="contained" disabled={busy}
+              onClick={(e) => { if (e.isTrusted) void send("start") }}>
+              {en ? "Start development" : "Démarrer le développement"}
+            </Button>
+          </>}
+        </footer>
+      </article>
+    )
   }
   if (guardSpec) {
     const isFix = guardSpec.verdict === "fix"
@@ -1102,13 +1167,79 @@ export function QuestionsDialog({
   )
 }
 
+function planLabel(plan: PluginPlan, en: boolean) {
+  const effort = {
+    minimal: "Minimal · 7/10",
+    medium: en ? "Medium · 8.5/10" : "Moyen · 8,5/10",
+    high: en ? "High · 10/10" : "Élevé · 10/10",
+  }
+  return `Plan v${plan.version} · ${effort[plan.effort]}`
+}
+
+function PlanReceipt({ item, rows }: { item: SettledQuestion; rows: SettledQuestion[] }) {
+  const { lang, pending } = useQuestions()
+  const en = lang === "en"
+  const plan = item.spec.pluginPlan
+  if (!plan) return null
+  const newer = (q: Question | SettledQuestion) =>
+    q.threadId === item.threadId && q.spec.pluginPlan?.plugin === plan.plugin &&
+    q.spec.pluginPlan.version > plan.version
+  const superseded = rows.some(newer) || pending.some(newer)
+  const answer = planAnswer(item.answer)
+  const status = item.state === "rejected"
+    ? en ? "Paused" : "En pause"
+    : (en ? SETTLED_LABEL_EN : SETTLED_LABEL)[item.state] ?? (en ? "Unknown status" : "État inconnu")
+  return (
+    <details className="ob-plan-receipt" lang={lang} data-ob-ui-protected="true">
+      <summary>
+        <strong>{item.spec.title}</strong> · {planLabel(plan, en)}
+        {superseded && <span> · {en ? "Superseded" : "Remplacé"}</span>}
+        <span> · {status}</span>
+      </summary>
+      <small>{formatQuestionWhen(item.answeredAt ?? item.createdAt, en)}</small>
+      <p>{item.spec.context}</p>
+      {answer && <p><strong>{answer.action === "start"
+        ? en ? "Start development" : "Démarrer le développement"
+        : en ? "Changes requested" : "Modifications demandées"}</strong>
+        {answer.action === "changes" && `\n${answer.text}`}</p>}
+    </details>
+  )
+}
+
+/** Key by account and thread. Late reads must never land in a different conversation. */
+export function ThreadPlanReceipts({ threadId }: { threadId: string }) {
+  const { revision, lang } = useQuestions()
+  const [items, setItems] = useState<SettledQuestion[]>([])
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let live = true
+    api<{ items: SettledQuestion[] }>(`/api/questions/history?plansFor=${encodeURIComponent(threadId)}`)
+      .then(({ items }) => {
+        if (!live) return
+        // Older servers can ignore the filter.
+        setItems((items ?? []).filter(q => q.threadId === threadId && q.source === "thread" &&
+          supportedQuestion(q) && q.spec.pluginPlan))
+        setFailed(false)
+      })
+      .catch(() => { if (live) setFailed(true) })
+    return () => { live = false }
+  }, [revision, threadId])
+  if (!items.length) return null
+  return (
+    <div className="ob-thread-plans">
+      {failed && <small>{lang === "en" ? "History may be out of date" : "L’historique peut être incomplet"}</small>}
+      {items.map(q => <PlanReceipt key={q.id} item={q} rows={items} />)}
+    </div>
+  )
+}
+
 function QuestionHistory({
   onOpenThread,
 }: {
   onOpenThread?: (id: string) => void
 }) {
   const { tr } = useDashboardText()
-  const { revision, lang } = useQuestions()
+  const { revision, lang, refresh } = useQuestions()
   const [rows, setRows] = useState<SettledQuestion[] | null>(null)
   const [failed, setFailed] = useState(false)
   const [clearing, setClearing] = useState(false)
@@ -1122,6 +1253,7 @@ function QuestionHistory({
         body: JSON.stringify({ action: "clear" }),
       })
       setRows([])
+      void refresh().catch(() => {})
     } catch {
       setClearFailed(true)
     } finally {
@@ -1172,9 +1304,15 @@ function QuestionHistory({
             <div className="ob-request-note">
               {q.label} · {formatQuestionWhen(q.answeredAt ?? q.createdAt, en)}
             </div>
-            <h3>{q.spec.title}</h3>
-            <p>{q.spec.question}</p>
-            <p>{settledSummary(q, en)}</p>
+            {q.spec.pluginPlan ? <PlanReceipt item={q} rows={rows} /> : <>
+              <h3>{q.spec.title}</h3>
+              {q.spec.context && <details>
+                <summary>{en ? "Details" : "Détails"}</summary>
+                <p>{q.spec.context}</p>
+              </details>}
+              <p>{q.spec.question}</p>
+              <p>{settledSummary(q, en)}</p>
+            </>}
             {onOpenThread && (
               <Button
                 variant="text"

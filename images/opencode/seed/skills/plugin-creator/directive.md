@@ -25,42 +25,49 @@ These two decisions apply to every new build, even a fully specified one. Skip t
 
 ### Choose effort
 
-If the user already chose a level for this build, honor it. Otherwise ask before planning, even if a saved preference exists. Explain that extra review and correction rounds consume more AI tokens. The levels set review targets, with no guaranteed token count or cost. Safety and tests apply at every level.
+Start with the outcome in one sentence. Honor an explicit effort in the current request for this plugin. Otherwise explain why one level fits their task and ask with `ob-ask choice`. A saved preference, chat model setting, recommendation, silence or timeout never selects a level. Each reviewer has to reach the target. Higher targets can take more rounds and use more AI tokens. Safety, tests and required fixes apply at every level.
+
+Adapt this example and the recommended option to the task. The recommendation is a label, never a default selection.
 
 ```sh
-ob-ask choice --session SESSION --title "Plugin effort" \
-  --message "How much effort should I spend? Higher levels can take more review rounds and use more AI tokens." \
+ob-ask choice --session SESSION --title "Review effort for Stock Tracker" \
+  --context "You’ll preview a CSV before saving quantities. I recommend Medium because duplicate rows could overwrite stock. Every level includes safety checks and tests." \
+  --message "Which target should each reviewer reach? Higher targets can use more AI tokens." \
   --option "Minimal · 7/10 · economical, lowest expected AI usage" \
   --option "Medium · 8.5/10 · more refinement and AI usage" \
-  --option "High · 10/10 · most refinement and AI usage"
+  --option "High · 10/10 · most refinement and AI usage" --recommended 2
 ```
 
-Wait for a clear selection. Never infer effort from the chat model, a timeout or a preselected option.
+Wait for an unambiguous choice. Keep it across edits unless the user changes it.
 
-### Clarify the scope
+### Clarify only consequential gaps
 
-After checking the marketplace (`ob-plugin search`) and confirming you need to build a plugin, pause and check whether any product detail that materially changes the plugin is unclear:
+Ask only about unresolved decisions that change the workflow, data source, access, sharing or side effects. Skip this round when clear. Put reversible defaults like an adjustable threshold in the plan. Choose implementation details yourself with [shape.md](shape.md).
 
-- **What it should do & where it lives:** view-only summary vs interactive editing; on-demand in chat vs a dashboard page vs a side panel beside chat vs an automatic background check.
-- **Data & connections:** what inputs/services/accounts it uses, what it should remember between visits, and whether anything should be shared or kept strictly personal.
-- **Important edge cases & finish:** language/labels, alert thresholds, or whether it is local-only for them vs meant to be published later.
+For one decision use `ob-ask choice` or `ob-ask question`. For several independent decisions, load `ui` and use one short `ob-ask ui --session SESSION --json FILE` with a labeled field per decision. Use a temporary JSON file outside the plugin checkout. Never collect secrets or approvals in this form. Example for a request that leaves both decisions open.
 
-Rules for asking:
-
-- **Bundle all unclear points into one short, easy-to-answer round** (2–5 crisp questions max). Translate technical forks into everyday choices (e.g. "Should this page just show your summary, or do you also want to add and edit items right on the page?" instead of "`kind: page` vs `kind: app`?").
-- Use one `ob-ask choice` or `ob-ask question` card for any remaining scope decisions. Skip this clarification when the scope is clear.
-- **Do not ask about implementation details** (ports, SQLite vs files, TypeScript structure, Bun flags) — decide those yourself using the smallest-shape ladder (`shape.md`).
+```json
+{"title":"How should imports work?","components":[
+  {"type":"radio","id":"source","label":"Where will quantities come from?","options":["A CSV file","Manual entry"],"required":true},
+  {"type":"radio","id":"updates","label":"What should happen to existing products?","options":["Skip them","Preview changes before saving"],"required":true}
+]}
+```
 
 ### Show the plan and wait
 
-Before creating a directory, running a starter, copying a Worker example or writing any code, put a short user-facing plan in the question's context. Cover the goal, workflows, data and permissions, plugin dependencies, scope limits, checks, chosen effort and target. Replace PLAN with the actual plan.
+Before creating a plugin directory, scaffolding, copying a Worker example or writing code, use **the foreground conversation** to present the full plan in plain text (at most 2,000 characters in `--context`). Keep a stable proposed plugin ID across revisions. Include the user-visible workflow, defaults, data, privacy, permissions, dependencies, limits, tests, effort and target. Keep the engineering checklist below internal. Example after choosing Medium.
 
 ```sh
-ob-ask question --session SESSION --title "Review your plugin plan" --context "PLAN" \
-  --message "What would you like to change? If the plan looks right, reply ‘Start development’ and I’ll begin."
+ob-ask plugin-plan --session SESSION --plugin stock-tracker --effort medium \
+  --title "Your private stock tracker" \
+  --context "Preview a CSV and confirm before saving quantities. Five or fewer counts as low stock. You can adjust that threshold. Stock stays in your private plugin database. No external services or other plugins are needed. I’ll test duplicates, invalid quantities and cancellation with sample data. Medium means 8.5/10 per reviewer. Installation is a separate decision."
 ```
 
-Wait for an explicit start or equivalent instruction in the user's language. Incorporate edits and present the revised plan for a fresh decision. Silence, a dismissal, a timeout or a council wake never starts development. Starting development grants no publishing, installation or credential consent.
+Point to the card and end the turn. Wait for an explicit start on **this version**. Do not direct the user to type a phrase in the chat composer.
+
+- **Start development** on the current card starts only that scope. Installation, credentials and publishing each follow their own consent rules.
+- **Request changes** always means edits, even if the text mentions starting. Summarize the difference (“I changed the warning from five to ten units”), present the revised plan in full and wait for a fresh start. Do the same for a change of effort or scope.
+- **Pause** keeps the plan for later. To resume, present the full plan again and wait. A dismissal, expiry, failed request, ordinary message or council wake never starts the build. If the card is unavailable, explain the blocker and stop. Never retry an uncertain submission.
 
 ## 3. Write `DIRECTIVE.md` — the full breakdown to build and audit
 

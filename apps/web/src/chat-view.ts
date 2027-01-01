@@ -1,3 +1,4 @@
+import { asPlanAnswer } from "../../../packages/agent-ui/plugin-plan"
 import { parseCouncilReceipt } from "./council-receipt"
 
 const WORKSPACE = "/home/agent/workspace/"
@@ -71,19 +72,52 @@ function isCompaction(message: ChatMessage): boolean {
   return message.info?.summary === true
 }
 
+type ChatLanguage = "en" | "fr"
+
 /** A question's answer as the thread's next prompt: the control plane posts
  * `[ob-answer:<id>]` + the human wording + delivery rules + a JSON payload.
  * Display keeps only the human wording — the raw prompt is machine text. */
-export function answerReplyText(text: string): string | null {
+export function answerReplyText(text: string, lang: ChatLanguage = "fr"): string | null {
   if (!text.startsWith("[ob-answer:")) return null
-  const split = text.indexOf("\n")
-  const head = (split === -1 ? text : text.slice(0, split)).trim()
-  return head.replace(/^\[ob-answer:[^\]]*\]\s*/, "") || null
+  const en = lang === "en"
+  const body = text.replace(/^\[ob-answer:[^\]\n]*\][ \t]*/, "")
+  const head = body.split("\n", 1)[0]?.trim() ?? ""
+  const plan = /^Plugin plan v(\d+)\.$/.exec(head)
+  const prefix = "Réponse du tableau de bord : "
+  if (plan || head.startsWith(prefix)) {
+    try {
+      // Only the final serialized envelope can extend the first line.
+      // An answer can itself contain newlines, JSON or delivery wording.
+      const { request, response } = JSON.parse(body.slice(body.lastIndexOf("\n") + 1))
+      if (plan && request?.version === Number(plan[1])) {
+        const answer = asPlanAnswer(response)
+        if (answer?.action === "start")
+          return `Plan v${plan[1]} · ${en ? "Start development" : "Démarrer le développement"}`
+        if (answer?.action === "changes")
+          return `Plan v${plan[1]} · ${en ? "Changes requested" : "Modifications demandées"}\n${answer.text}`
+      }
+      if (!plan && request && !request.ui && !request.signIn && typeof response === "string" &&
+          body.startsWith(`${prefix}${response}.\nDashboard response for this run only.`))
+        return en ? `Answer: ${response}` : `${prefix}${response}.`
+      if (!plan && request?.kind === "approval" && response === "Approved once")
+        return en ? "Approved once" : "Approuvé une fois"
+      if (!plan && request?.screen === true)
+        return en ? "Screen task marked complete" : "Tâche à l’écran marquée comme terminée"
+    } catch {
+      // A partial transcript can still show the original human heading.
+    }
+    if (plan) return `Plan v${plan[1]}`
+    if (en) return `Answer: ${head.slice(prefix.length)}`
+  }
+  if (head.startsWith("Dashboard response for this run only."))
+    return en ? "Dashboard response" : "Réponse du tableau de bord"
+  if (head === "Form submitted.") return en ? head : "Formulaire envoyé."
+  return head || (en ? "Dashboard response" : "Réponse du tableau de bord")
 }
 
-export function visibleText(message: ChatMessage): string {
+function messageText(message: ChatMessage) {
   if (isCompaction(message)) return ""
-  const text = (message.parts ?? [])
+  return (message.parts ?? [])
     .filter(
       (part) =>
         !part.synthetic &&
@@ -93,7 +127,11 @@ export function visibleText(message: ChatMessage): string {
     )
     .map((part) => part.text ?? "")
     .join("\n\n")
-  return answerReplyText(text) ?? text
+}
+
+export function visibleText(message: ChatMessage, lang: ChatLanguage = "fr"): string {
+  const text = messageText(message)
+  return answerReplyText(text, lang) ?? text
 }
 
 // Speakable prose for read-aloud: plugin-card payloads, screen/tour/council
@@ -138,6 +176,8 @@ const COUNCIL_LINE =
   /(^|\n)\s*open-bot:\/\/council\/([a-z0-9][a-z0-9-]*)\s*(?=\n|$)/gi
 
 export type VisibleMessage = ChatMessage & {
+  /** Human answers are plain text, including any pasted markdown. */
+  dashboardReply?: true
   /** Synthetic or mixed-role output must never reach assistant renderers. */
   rendererExcluded?: true
   /** Original identities of a merged bubble. Never trust role promotion for speech. */
@@ -954,13 +994,16 @@ function safeDataImage(url: string, mime?: string): string | null {
 export function visibleMessages(
   messages: ChatMessage[],
   media?: MediaMap,
+  lang: ChatLanguage = "fr",
 ): VisibleMessage[] {
   const out: VisibleMessage[] = []
   for (const message of messages) {
     const messageId =
       typeof message.info?.id === "string" ? message.info.id : ""
-    const pinned = pinMediaUrls(
-      embedWorkspaceImages(visibleText(message)),
+    const raw = messageText(message)
+    const reply = answerReplyText(raw, lang)
+    const pinned = reply ?? pinMediaUrls(
+      embedWorkspaceImages(raw),
       messageId,
       media,
     )
@@ -991,6 +1034,7 @@ export function visibleMessages(
       continue
     out.push({
       ...message,
+      ...(reply !== null ? { dashboardReply: true as const } : {}),
       speechSources: [{
         id: messageId, role: message.info?.role,
         completed: message.info?.error ? undefined : message.info?.time?.completed,
@@ -1191,7 +1235,7 @@ export function transcriptBubbles(
 // Per pane, keep one immutable prefix. A visible user bubble is a hard
 // burst boundary; hidden prompts and cron results are not. Always rebuild
 // the open turn so a new assistant part can merge with its predecessor.
-export function createStreamingTranscript() {
+export function createStreamingTranscript(lang: ChatLanguage = "fr") {
   let prefix: ChatMessage[] = []
   let bubbles: VisibleMessage[] = []
   let manifest: MediaMap | undefined
@@ -1211,7 +1255,7 @@ export function createStreamingTranscript() {
       const message = messages[i]!
       let item = parsed.get(message)
       if (item === undefined) {
-        item = visibleMessages([message], media)[0] ?? null
+        item = visibleMessages([message], media, lang)[0] ?? null
         parsed.set(message, item)
       }
       if (item) visible.push(item)

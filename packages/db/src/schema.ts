@@ -786,6 +786,7 @@ export type GuardQuestionSpec = {
 
 export type QuestionSpec = {
   ui?: import("../../agent-ui").AgentUI
+  pluginPlan?: import("../../agent-ui/plugin-plan").PluginPlan
   kind: "approval" | "decision" | "information"
   title: string
   question: string

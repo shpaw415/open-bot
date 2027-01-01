@@ -1,4 +1,6 @@
-# Publish: dev tag while iterating, semver when green
+# Publish an authorized release
+
+Keep local builds private by default. Only publish when requested and separately authorized. Explain the repository, tag and release that will change. Even `--dev` can push source, move a remote tag and replace a release. A development start, review pass or local installation gives no publication consent.
 
 Set the intended version **before** review. Any edit (including a version bump) requires a fresh council and test ladder. Only publish after `testing.md` and [Cleanup](cleanup.md) pass on the installed snapshot. Verify `ob-plugin council check DIR` before any push, release or hand-over, including dev. The marketplace reviews the GitHub tag separately; it must match the reviewed files.
 
@@ -17,7 +19,7 @@ cd ~/plugins-create/NAME
 ob-plugin publish ~/plugins-create/NAME --dev   # --no-commit if already committed; --attach-asset uploads <id>-<version>.tar.gz (automatic when >64 MiB)
 ```
 
-Dev versions pass the same security review and consent as stable but stay out of marketplace search and never become "latest". Reinstalling the pinned version picks up a republish. Stay on dev tags through the whole stress-test phase.
+Dev versions pass the same security review and consent as stable but stay out of marketplace search and never become "latest". Reinstalling the pinned version picks up a republish. For an authorized dev release, repeat the stress tests on the pinned install.
 
 ## Pre-publish gate (every time)
 

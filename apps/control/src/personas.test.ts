@@ -1022,6 +1022,9 @@ describe("built-in roster", () => {
     expect(instruction).toContain("including when to pause")
     expect(instruction).toContain("personas[].instruction")
     expect(instruction).toContain("opencode.agentsMd for global behavior only")
+    expect(instruction).toContain("explicit effort in the current request")
+    expect(instruction).toContain("ob-ask plugin-plan")
+    expect(instruction).toContain("Deliver privately by default")
     expect(instruction).toContain("before scaffolding or coding")
     for (const part of [
       "7/10",

@@ -705,7 +705,9 @@ const CouncilBubble = memo(function CouncilBubble({
         className={`ob-bubble ${mine ? "ob-bubble-user" : "ob-bubble-assistant"}`}
       >
         <div className="ob-md">
-          {message.text.trim() ? <ChatMarkdown text={message.text} /> : null}
+          {message.dashboardReply
+            ? <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.text}</div>
+            : message.text.trim() ? <ChatMarkdown text={message.text} /> : null}
           {message.images.map((src) => (
             <MediaImage key={src} src={src} />
           ))}
@@ -735,8 +737,9 @@ function useCouncilTimelineRows(
   messages: ChatMessage[],
   startUserCount: number,
   running: boolean,
+  lang: CouncilLang = "en",
 ): TimelineRow[] {
-  const project = useMemo(createStreamingTranscript, [])
+  const project = useMemo(() => createStreamingTranscript(lang), [lang])
   const entries = useMemo(
     () => project(messages, [], undefined, startUserCount),
     [project, messages, startUserCount],
@@ -792,7 +795,7 @@ export function CouncilTimeline({
   running?: boolean
   lang?: CouncilLang
 }) {
-  const rows = useCouncilTimelineRows(messages, startUserCount, running)
+  const rows = useCouncilTimelineRows(messages, startUserCount, running, lang)
   return (
     <CouncilRows rows={rows} startUserCount={startUserCount} lang={lang} />
   )
@@ -1109,6 +1112,7 @@ function MemberTranscript({
     messages,
     pageMetaState.startUserCount,
     running,
+    lang,
   )
   if (loading) {
     return (

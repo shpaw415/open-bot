@@ -37,7 +37,7 @@ A scoped session failure never retries through a less restrictive transport. The
 
 ## Plugin Creator reviews
 
-Plugin Creator asks for effort and presents a plan for changes or an explicit start before scaffolding. Role-specific behavior belongs in the persona and its skills. Keep shared agent instructions for genuinely global rules.
+Plugin Creator honors an explicit effort in the current request or asks for one. In the foreground conversation it presents each revision with `ob-ask plugin-plan` and waits for an explicit start before scaffolding. Ship control and dashboard together, then refresh the desktop image for the CLI and seed skills. Older clients cannot start a plan. No database migration is required. Role-specific behavior belongs in the persona and its skills. Keep shared agent instructions for genuinely global rules.
 
 Use `ob-plugin council start DIR --from SESSION --effort medium` with the agreed level. The minimum score per role is 7/10 for minimal, 8.5/10 for medium and 10/10 for high. A caller that omits effort on a new council gets high. This setting controls refinement rounds, independently of the provider's reasoning settings. Higher effort can use more tokens. No level skips required fixes, source coverage or runtime tests.
 

@@ -22,6 +22,7 @@ Usage:
   File <= 96 KB, HTML <= 65536 characters, reply <= 8192 characters. No secrets or approvals.
   --display-only posts a view without waiting or returning data. Otherwise stop as below.
   ob-ask help-mode --session ID --title TASK --lang en|fr
+  ob-ask plugin-plan --session ID --plugin SLUG --effort minimal|medium|high --title TITLE --context PLAN [--ttl 30m|2h|1d]
   ob-ask question --session ID --title TITLE --message TEXT [--context DETAILS] [--ttl 30m|2h|1d]
   ob-ask choice --session ID --title TITLE --message TEXT [--context DETAILS] --option TEXT [--option TEXT]... [--recommended N] [--ttl 30m|2h|1d]
   ob-ask confirm --session ID --title TITLE --message TEXT [--context DETAILS] [--ttl 30m|2h|1d]
@@ -31,6 +32,9 @@ Asks the user of thread ID (your own session id — a conversation, a council
 member or a background job) and prints one JSON line. question is a free-text
 answer; choice is 2 to 8 options with an optional 1-based recommended one;
 help-mode asks who should do the named task, without granting approval;
+plugin-plan asks in the foreground conversation to start this revision,
+request changes or pause. Use a stable plugin ID and a complete plan of
+at most 2000 characters. No permission to install or publish is granted.
 confirm is ONE exact action — its targets and consequences in --message.
 attention asks the user to take control of the VNC screen and confirm when
 done. Never request a password, verification code, key or permission change.
@@ -61,6 +65,7 @@ kind="$1"
 shift
 case "$kind" in
   help-mode) mapped=help-mode ;;
+  plugin-plan) mapped=plugin-plan ;;
   ui) mapped=ui ;;
   question) mapped=information ;;
   choice) mapped=decision ;;
@@ -80,6 +85,8 @@ esac
 
 engine="" file="" size="" display=false
 session=""
+plugin=""
+effort=""
 lang=""
 title=""
 message=""
@@ -90,6 +97,13 @@ ttl=""
 extra=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --plugin|--effort)
+      [ "$kind" = plugin-plan ] && [ $# -ge 2 ] || { usage; exit 2; }
+      case "$1" in
+        --plugin) plugin=$2 ;;
+        --effort) effort=$2 ;;
+      esac
+      shift 2 ;;
     --html|--json|--react)
       [ "$kind" = ui ] && [ -z "$engine" ] && [ $# -ge 2 ] || { usage; exit 2; }
       engine=${1#--} file=$2
@@ -118,6 +132,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --message)
+      [ "$kind" != plugin-plan ] || { usage; exit 2; }
       [ $# -ge 2 ] || need "$1"
       message="$2"
       extra=1
@@ -188,6 +203,10 @@ else
 if [ "$kind" = ui ]; then
   [ -n "$session" ] && [ -f "$file" ] && [ -r "$file" ] && [ "$(wc -c < "$file")" -le 96000 ] &&
     [ -z "$context$options$recommended" ] || { usage; exit 2; }
+elif [ "$kind" = plugin-plan ]; then
+  [ -n "$session" ] && [ -n "$title" ] && [ -n "$plugin" ] && [ -n "$context" ] &&
+    [ -z "$options$recommended" ] || { usage; exit 2; }
+  case "$effort" in minimal|medium|high) ;; *) usage; exit 2 ;; esac
 elif [ -z "$session" ] || [ -z "$title" ] || [ -z "$message" ]; then
   echo "ob-ask: --session, --title and --message are required" >&2
   usage
@@ -230,6 +249,10 @@ if [ "$kind" = ui ]; then
      ui:(($doc|del(.title,.message)) + {engine:$engine,displayOnly:$display,
       size:(if $size!="" then $size else ($doc.size // "medium") end)})}
     | select((.title|type)=="string" and (.title|length)>0)') || { usage; exit 2; }
+elif [ "$kind" = plugin-plan ]; then
+  body=$(jq -cn --arg session "$session" --arg plugin "$plugin" --arg effort "$effort" \
+    --arg title "$title" --arg context "$context" --argjson ttl "$ttl_json" \
+    '{kind:"plugin-plan",session:$session,plugin:$plugin,effort:$effort,title:$title,context:$context,ttl:$ttl}')
 else
 screen_json=false
 [ "$kind" = attention ] && screen_json=true

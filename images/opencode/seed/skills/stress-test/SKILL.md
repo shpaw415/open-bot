@@ -54,7 +54,7 @@ Then re-run the case that failed **and** the whole plan again (regression). Cap 
 
 Remove any stress cron jobs you created, even if tests failed. Leave the `plugin:<slug>:guard` cron alone. After all reviews and cases pass, follow [Cleanup](../plugin-creator/cleanup.md) before local handoff or release.
 
-When publishing is intended, stage a dev tag only after Cleanup. Repeat the cases and Cleanup on the pinned install before handoff. A stable version needs its own review, tests and Cleanup.
+Deliver locally by default. Only when publication is requested and separately authorized, stage a dev tag after Cleanup. Repeat the cases and Cleanup on the pinned install before handoff. A stable version needs its own review, tests and Cleanup.
 
 ```sh
 cd ~/plugins-create/NAME

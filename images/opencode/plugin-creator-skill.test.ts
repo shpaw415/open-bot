@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { isAgentUI } from "../../packages/agent-ui"
 
 const skillDir = join(import.meta.dir, "seed/skills/plugin-creator")
 const index = readFileSync(join(skillDir, "SKILL.md"), "utf8")
@@ -39,7 +40,7 @@ describe("plugin-creator seed skill", () => {
     const plan = read("directive.md")
     const review = read("review.md")
     const choice = plan.indexOf("ob-ask choice --session SESSION")
-    const start = plan.indexOf("ob-ask question --session SESSION")
+    const start = plan.indexOf("ob-ask plugin-plan --session SESSION")
     expect(choice).toBeGreaterThan(0)
     expect(start).toBeGreaterThan(choice)
     expect(plan.indexOf("Right after scaffolding")).toBeGreaterThan(start)
@@ -89,6 +90,33 @@ describe("plugin-creator seed skill", () => {
     expect(read("publish.md")).toContain("ob-plugin info ID")
   })
 
+  test("the conversation comes first and setup and release stay separate", () => {
+    const read = (file: string) => readFileSync(join(skillDir, file), "utf8")
+    const directive = read("directive.md")
+    expect(index.indexOf("ob-ask plugin-plan")).toBeGreaterThan(0)
+    expect(index.indexOf("ob-ask plugin-plan")).toBeLessThan(index.indexOf("## What a plugin"))
+    expect(index).not.toContain("## Workflow cards")
+    for (const guide of [index, directive, read("../worker/create.md"), read("review.md")])
+      expect(guide).toContain("explicit effort in the current request")
+    expect(directive).toContain("--recommended 2")
+    expect(directive).toContain("ob-ask ui --session SESSION --json FILE")
+    const form = JSON.parse(directive.split("```json\n")[1]!.split("```")[0]!)
+    expect(form.components).toHaveLength(2)
+    expect(isAgentUI({
+      engine: "json", size: "medium", displayOnly: false, components: form.components,
+    })).toBe(true)
+    expect(directive).toContain("2,000 characters")
+    expect(directive).toContain("**Pause**")
+    expect(directive).toContain("**Request changes**")
+    expect(read("publish.md")).toContain("Only publish when requested")
+    expect(index).toContain("one safe first action")
+    expect(index).toContain("(/stock-tracker:inventory)")
+    for (const file of ["testing.md", "../preview/SKILL.md", "../plugin/reference/dashboard-pages.md"])
+      expect(read(file)).not.toContain("--entry ~/plugins-create")
+    expect(read("testing.md")).toContain("capture --content /home/agent/workspace/")
+    expect(read("testing.md")).toContain("Exercise a real interaction")
+  })
+
   test("the index is loadable and points at every card", () => {
     expect(index).toContain("name: plugin-creator")
     for (const card of [...CARDS, ...REFERENCE_DOCS]) {
@@ -99,12 +127,13 @@ describe("plugin-creator seed skill", () => {
 
   test("Cleanup follows review and testing before local handoff or release", () => {
     const read = (file: string) => readFileSync(join(skillDir, file), "utf8")
-    const steps = Array.from(index.matchAll(/^\d+\. \*\*([^*]+)\*\*/gm), match => match[1])
-    expect(steps.slice(-4)).toEqual([
+    const steps = Array.from(index.matchAll(/^\d+\. \*\*([^*]+)\*\*/gm), match => match[1]?.replace(/\.$/, ""))
+    expect(steps.slice(-5)).toEqual([
       "Review before execution",
       "Test & stress-test",
       "Cleanup",
-      "Publish",
+      "Deliver privately by default",
+      "Publish only when requested",
     ])
     for (const file of ["testing.md", "../stress-test/SKILL.md", "publish.md"]) {
       expect(read(file)).toContain("cleanup.md")

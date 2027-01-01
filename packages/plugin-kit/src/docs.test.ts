@@ -1118,7 +1118,9 @@ describe("docs drift", () => {
       cites(review, `ob-plugin council ${action}`)
       cites(cliSource, `ob-plugin council ${action}`)
     }
-    cites(testing, "ob-preview relay --session")
+    cites(testing, "ob-vnc --session SESSION capture --content")
+    cites(testing, "simulator capture")
+    expect(testing).not.toContain("--entry ~/plugins-create")
     expect(testing).not.toContain("OPEN_BOT_PAGE_TOKEN=dev-preview")
     expect(testing.indexOf("ob-plugin council check")).toBeLessThan(
       testing.indexOf("bun test"),
