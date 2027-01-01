@@ -44,6 +44,7 @@ import {
   VIEW_LINE_LIMIT,
 } from "./plugin-council"
 import { VIEW_ROOT } from "./plugin-review-state"
+import { recordReviewRequest } from "./plugin-review-progress"
 import * as local from "./plugin-local"
 import { pageCheckoutEntry, pageServerCmdline } from "./plugin-pages"
 import {
@@ -1143,6 +1144,8 @@ test("#378 buildSkillReviewBundle decodes long inline skills and paginates lines
 })
 
 type ReviewReads = {
+  dispatch?: (id: string) => boolean
+  check?: (args: readonly string[]) => { code: number; stdout: string; stderr: string }
   status?: () => unknown
   messages?: (id: string, rows: ReturnType<typeof transcript>) => unknown
 }
@@ -1198,6 +1201,10 @@ async function withReview(
       if (req.method === "PATCH") return Response.json({})
       if (route.endsWith("/prompt_async")) {
         const body = await req.json()
+        if (upstreamReads.dispatch && !upstreamReads.dispatch(id)) {
+          neverStarted.add(id)
+          return new Response(null, { status: 503 })
+        }
         prompts.set(id, body.parts[0].text)
         return new Response(null, { status: 204 })
       }
@@ -1230,6 +1237,7 @@ async function withReview(
       readme: null,
     }),
     spyOn(docker, "opencodeExec").mockImplementation(async (_, args) => {
+      if (args[0] === "sh" && upstreamReads.check) return upstreamReads.check(args)
       if (args[0] !== "python3") return { code: 0, stdout: "", stderr: "" }
       const run = Bun.spawnSync([
         ...args.slice(0, 4),
@@ -1265,6 +1273,297 @@ async function withReview(
     rmSync(home, { recursive: true, force: true })
   }
 }
+
+const restart = { action: "start", path, from: "ses_parent", effort: "minimal" }
+const score = (n: number, finding: string) =>
+  `Score: ${n}/10\nChecked: export\n${finding}`
+
+test("same revision, changed docs and renamed findings cannot keep a request running", async () => {
+  await withReview(async ({ db, started, verdicts, dir, prompts, upstreamReads }) => {
+    const act = (action: string) => pluginCouncil(db, user, { action, path })
+    let round = started
+    for (let i = 0; i <= 2; i++) {
+      if (i === 2) writeFileSync(join(dir, "README.md"), "typo")
+      if (i) round = await pluginCouncil(db, user, restart) as typeof started
+      const id = round.members.find(m => m.role === "UI/UX")!.sessionId
+      expect(prompts.get(id)).toContain("why: regression:")
+      verdicts.set(id, score(8, `Required: [label-${i}] ui.ts, no label, add one | why: missed: previously only tested mouse`))
+      const progress = { corrections: i, stalled: i, stop: i === 2 ? "stalled" : null }
+      for (let reread = 0; reread < 2; reread++)
+        await expect(act("finish")).rejects.toMatchObject({ extra: { progress } })
+      await expect(act("history")).resolves.toMatchObject({ progress })
+      if (i === 2) {
+        await expect(act("resume")).rejects.toMatchObject({ code: "review_paused" })
+        upstreamReads.status = () => ({ [id]: { type: "busy" } })
+        await expect(act("finish")).rejects.toMatchObject({ code: "review_paused" })
+        upstreamReads.status = () => ({})
+        await expect(act("finish")).rejects.toMatchObject({ code: "review_paused" })
+      }
+      db.deleteCouncil(round.councilId, user.id)
+    }
+    const reopened = openDatabase(join(dir, "../control.sqlite"))
+    try {
+      await expect(pluginCouncil(reopened, user, { ...restart, effort: "high" }))
+        .rejects.toMatchObject({ code: "review_paused" })
+      const reset = () => pluginCouncil(reopened, user, { ...restart, newRequest: true })
+      recordReviewRequest(db, user.id, "ses_parent", 1)
+      recordReviewRequest(db, user.id, "ses_other", Date.now())
+      await expect(reset()).rejects.toMatchObject({ code: "review_request_required" })
+      expect(prompts.size).toBe(9)
+      await Bun.sleep(3)
+      recordReviewRequest(db, user.id, "ses_parent", Date.now())
+      const race = await Promise.allSettled([reset(), reset()])
+      expect(race.filter(r => r.status === "fulfilled")).toHaveLength(1)
+      expect(prompts.size).toBe(12)
+      const next = await act("show") as { councilId: string }
+      expect(next).toMatchObject({ progress: { corrections: 0, stalled: 0, stop: null } })
+      db.deleteCouncil(next.councilId, user.id)
+      await expect(reset()).rejects.toMatchObject({ code: "review_request_required" })
+    } finally {
+      reopened.close()
+    }
+  }, "minimal")
+})
+
+for (const lastPass of [true, false]) {
+  test(`six improving corrections are allowed, last one passes = ${lastPass}`, async () => {
+    await withReview(async ({ db, started, verdicts, prompts, dir }) => {
+      let round = started
+      for (let i = 0; i <= 6; i++) {
+        if (i) {
+          writeFileSync(join(dir, "smoke.test.ts"), `// ${i}`)
+          round = await pluginCouncil(db, user, restart) as typeof started
+        }
+        const id = round.members.find(m => m.role === "Good practices")!.sessionId
+        const pass = lastPass && i === 6
+        verdicts.set(id, score(pass ? 7 : i, "Change: [help] app.ts, improve help"))
+        const finish = pluginCouncil(db, user, { action: "finish", path })
+        const progress = { corrections: i, remaining: 6 - i, stalled: 0 }
+        if (pass) await expect(finish).resolves.toMatchObject({ progress, approvedAt: expect.any(Number) })
+        else await expect(finish).rejects.toMatchObject({
+          code: i === 6 ? "review_paused" : "review_incomplete",
+          extra: { progress: { ...progress, stop: i === 6 ? "limit" : null } },
+        })
+        db.deleteCouncil(round.councilId, user.id)
+      }
+      const check = pluginCouncil(db, user, { action: "check", path })
+      if (lastPass) await expect(check).resolves.toMatchObject({ approved: true })
+      else await expect(check).rejects.toMatchObject({ code: "plugin_review_required" })
+      await expect(pluginCouncil(db, user, restart)).rejects.toMatchObject({ code: "review_paused" })
+      expect(prompts.size).toBe(21)
+    }, "minimal")
+  })
+}
+
+test("follow-up tracks IDs through incomplete rounds and pauses on unexplained new blockers", async () => {
+  await withReview(async ({ db, started, verdicts }) => {
+    const finish = () => pluginCouncil(db, user, { action: "finish", path })
+    const role = (row: typeof started) => row.members.find(m => m.role === "UI/UX")!.sessionId
+    verdicts.set(role(started), required("[label] ui.ts, add label\nChange: [font] ui.ts, font too small"))
+    await expect(finish()).rejects.toMatchObject({ code: "review_incomplete" })
+    db.deleteCouncil(started.councilId, user.id)
+    const incomplete = await pluginCouncil(db, user, restart) as typeof started
+    verdicts.set(role(incomplete), "no verdict")
+    await expect(finish()).rejects.toMatchObject({ code: "review_incomplete" })
+    db.deleteCouncil(incomplete.councilId, user.id)
+    const next = await pluginCouncil(db, user, restart) as typeof started
+    verdicts.set(role(next), required("[label] ui.ts, still missing name\nRequired: [modal] app.ts, fix dialog"))
+    await expect(finish()).rejects.toMatchObject({
+      code: "review_paused",
+      extra: { progress: {
+        corrections: 2, stop: "justification",
+        findings: { added: ["UI/UX/modal"], remaining: ["UI/UX/label"], resolved: ["UI/UX/font"], unjustified: ["UI/UX/modal"] },
+      } },
+    })
+    db.deleteCouncil(next.councilId, user.id)
+    await expect(pluginCouncil(db, user, { action: "resume", path })).rejects.toMatchObject({ code: "review_paused" })
+    await expect(pluginCouncil(db, user, { action: "check", path })).rejects.toMatchObject({ code: "plugin_review_required" })
+  }, "minimal")
+})
+
+for (const request of [{ action: "resume" }, { action: "finish", resume: true }]) {
+  test(`${request.action} charges a mixed dispatch once, preserves approvals and allows idle closure`, async () => {
+    await withReview(async ({ db, started, verdicts, upstreamReads, prompts }) => {
+      const retry = () => pluginCouncil(db, user, { path, ...request })
+      for (const m of started.members) if (m.role !== "Security") verdicts.set(m.sessionId, "invalid")
+      upstreamReads.dispatch = () => false
+      await expect(retry()).rejects.toMatchObject({ code: "review_resume" })
+      expect(db.councilMembers(user.id, started.councilId)).toHaveLength(3)
+      let failed = ""
+      upstreamReads.dispatch = (id) => {
+        if (failed) return true
+        failed = id
+        return false
+      }
+      await expect(retry()).rejects.toMatchObject({ code: "review_resume" })
+      const shown = await pluginCouncil(db, user, { action: "show", path }) as typeof started
+      expect(shown.members.some(m => m.sessionId === failed)).toBe(true)
+      expect(shown).toMatchObject({
+        savedReports: { Security: { approved: true } },
+        progress: { corrections: 0, canResume: false },
+      })
+      const member = db.councilMembers(user.id, started.councilId).find(m => m.sessionId === failed)!
+      db.clearCouncilMember(user.id, failed)
+      db.setCouncilMember({ ...member, briefAt: Date.now() - 601_000 })
+      await expect(retry()).rejects.toMatchObject({ code: "review_paused", extra: { progress: { stop: "recovery" } } })
+      expect(prompts.size).toBe(4)
+      const council = db.councilById(started.councilId, user.id)!
+      const url = new URL(`http://control/api/councils/${council.name}`)
+      const response = await handleCouncils(new Request(url, { method: "DELETE" }), url, db, user, new EventHub(async () => null))
+      expect(await response!.json()).toMatchObject({ closed: true })
+      await expect(retry()).rejects.toMatchObject({ code: "review_paused" })
+      await expect(pluginCouncil(db, user, { action: "check", path })).rejects.toMatchObject({ code: "plugin_review_required" })
+    })
+  })
+}
+
+test("a start with no dispatch can retry, a partial start persists the charged roster", async () => {
+  await withReview(async ({ db, started, upstreamReads, prompts }) => {
+    await pluginCouncil(db, user, { action: "finish", path })
+    db.deleteCouncil(started.councilId, user.id)
+    const start = () => pluginCouncil(db, user, restart)
+    const show = () => pluginCouncil(db, user, { action: "show", path })
+    upstreamReads.dispatch = () => false
+    await expect(start()).rejects.toMatchObject({ code: "review_start" })
+    await expect(show()).resolves.toMatchObject({ progress: { corrections: 0 }, open: false })
+    let sent = 0
+    upstreamReads.dispatch = () => ++sent === 1
+    await expect(start()).rejects.toMatchObject({ code: "review_start" })
+    await expect(show()).resolves.toMatchObject({ progress: { corrections: 1 }, open: true })
+    await expect(start()).rejects.toThrow("already open")
+    expect(prompts.size).toBe(4)
+  })
+})
+
+test("approved post-test edits use corrections without accumulating stalls", async () => {
+  await withReview(async ({ db, started, dir }) => {
+    let round = started
+    for (let n = 0; n <= 3; n++) {
+      if (n) {
+        writeFileSync(join(dir, "stress.test.ts"), `// stress fix ${n}`)
+        round = await pluginCouncil(db, user, restart) as typeof started
+        expect(round).toMatchObject({
+          progress: { corrections: n, stalled: 0, stop: null, canResume: true },
+        })
+      }
+      await expect(pluginCouncil(db, user, { action: "finish", path })).resolves.toMatchObject({
+        approvedAt: expect.any(Number),
+        progress: { corrections: n, stalled: 0, stop: null },
+      })
+      db.deleteCouncil(round.councilId, user.id)
+    }
+  }, "minimal")
+})
+
+for (const failure of ["invalid", "stalled", "never_started", "unbound", "missing"]) {
+  test(`replacement failure (${failure}) permits idle close without approval or another retry`, async () => {
+    await withReview(async ({ db, started, verdicts, upstreamReads, neverStarted, prompts }) => {
+      const act = (action: string) => pluginCouncil(db, user, { action, path })
+      const name = db.councilById(started.councilId, user.id)!.name
+      const close = async () => {
+        const url = new URL(`http://control/api/councils/${name}`)
+        const response = await handleCouncils(new Request(url, { method: "DELETE" }), url, db, user, new EventHub(async () => null))
+        return response!.json()
+      }
+      verdicts.set(started.members[0]!.sessionId, "not scored")
+      await expect(act("finish")).rejects.toMatchObject({ code: "review_incomplete" })
+      await expect(close()).resolves.toMatchObject({ code: "review_evidence_unrecorded" })
+      const resumed = await act("resume") as typeof started
+      const id = resumed.members[0]!.sessionId
+      const roster = db.councilMembers(user.id, started.councilId)
+      if (failure === "missing") {
+        for (const member of roster)
+          if (member.role === resumed.members[0]!.role)
+            db.clearCouncilMember(user.id, member.sessionId)
+      } else if (failure === "unbound") {
+        upstreamReads.messages = (session, rows) => session === id ? rows.slice(1) : rows
+      } else if (failure === "never_started") {
+        neverStarted.add(id)
+        await expect(act("finish")).rejects.toMatchObject({ code: "review_incomplete" })
+        await expect(close()).resolves.toMatchObject({ code: "review_evidence_unrecorded" })
+        const member = roster.find(m => m.sessionId === id)!
+        db.clearCouncilMember(user.id, id)
+        db.setCouncilMember({ ...member, briefAt: Date.now() - 601_000 })
+      } else if (failure === "stalled") {
+        upstreamReads.messages = (session, rows) => session === id
+          ? [...rows.slice(0, -1), { ...rows.at(-1), info: pendingReview() }]
+          : rows
+        upstreamReads.status = () => null
+        await expect(act("finish")).rejects.toMatchObject({ code: "review_incomplete" })
+        await expect(close()).resolves.toMatchObject({ code: "review_evidence_unrecorded" })
+        upstreamReads.status = () => ({})
+      } else {
+        verdicts.set(id, "still not scored")
+      }
+      const paused = { code: "review_paused", extra: { progress: { stop: "recovery", canResume: false } } }
+      await expect(act("finish")).rejects.toMatchObject(paused)
+      const active = failure === "missing" ? started.members[1]!.sessionId : id
+      upstreamReads.status = () => ({ [active]: { type: "busy" } })
+      await expect(close()).resolves.toMatchObject({ code: "council_not_idle" })
+      await expect(act("finish")).rejects.toMatchObject(paused)
+      upstreamReads.status = () => ({})
+      await expect(act("resume")).rejects.toMatchObject(paused)
+      expect(prompts.size).toBe(4)
+      await expect(close()).resolves.toMatchObject({ closed: true })
+      for (const op of ["check", "test"])
+        await expect(act(op)).rejects.toMatchObject({ code: "plugin_review_required" })
+      await expect(pluginCouncil(db, user, restart)).rejects.toMatchObject({ code: "review_paused" })
+    })
+  }, 15000)
+}
+
+test("unlabelled findings are stable and clipped reports never claim unseen issues were resolved", async () => {
+  await withReview(async ({ db, started, verdicts }) => {
+    const finish = () => pluginCouncil(db, user, { action: "finish", path })
+    verdicts.set(started.members[0]!.sessionId, required("keep this\nRequired: old one"))
+    await expect(finish()).rejects.toMatchObject({ code: "review_incomplete" })
+    db.deleteCouncil(started.councilId, user.id)
+    const next = await pluginCouncil(db, user, restart) as typeof started
+    verdicts.set(next.members[0]!.sessionId, required("keep this\nRequired: " + "x".repeat(70_000)))
+    await expect(finish()).rejects.toMatchObject({
+      code: "review_paused",
+      extra: { progress: { stop: "justification", findings: {
+        truncated: true, remaining: [expect.any(String)], resolved: [],
+      } } },
+    })
+  })
+})
+
+test("offline diagnostics run both checks in separate copies only after closed Security approval", async () => {
+  await withReview(async ({ db, started, dir, upstreamReads, verdicts }) => {
+    const calls: (readonly string[])[] = []
+    const secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
+    upstreamReads.check = (args) => {
+      calls.push(args)
+      return { code: calls.length === 1 ? 2 : 0, stdout: "x".repeat(5000), stderr: `${secret} result` }
+    }
+    const diagnose = () => pluginCouncil(db, user, { action: "test", path })
+    verdicts.set(started.members.find(m => m.role === "Security")!.sessionId, required("[security] fix permissions"))
+    await expect(pluginCouncil(db, user, { action: "finish", path })).rejects.toMatchObject({ code: "review_incomplete" })
+    db.deleteCouncil(started.councilId, user.id)
+    await expect(diagnose()).rejects.toThrow("Security approval")
+    writeFileSync(join(dir, "tsconfig.json"), "{}")
+    const next = await pluginCouncil(db, user, restart) as typeof started
+    verdicts.set(next.members.find(m => m.role === "UI/UX")!.sessionId, score(6, "Change: [help] fix help"))
+    await expect(pluginCouncil(db, user, { action: "finish", path })).rejects.toMatchObject({ code: "review_incomplete" })
+    await expect(diagnose()).rejects.toThrow("closed review")
+    expect(calls).toHaveLength(0)
+    db.deleteCouncil(next.councilId, user.id)
+    const result = await diagnose() as { output: string }
+    expect(result).toMatchObject({ code: 2, typecheckCode: 2, testCode: 0, offlineOnly: true })
+    expect(result.output).not.toContain(secret)
+    expect(result.output.length).toBeLessThan(6100)
+    expect(calls).toHaveLength(2)
+    for (const args of calls) expect(args[2]).toContain("ob-sandbox run --timeout 30 --copy")
+    expect(calls[0]).toContain("--noEmit")
+    expect(calls[1]).toContain("--tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json")
+    expect(calls[1]).toContain("--install=disable")
+    await expect(pluginCouncil(db, user, { action: "check", path })).rejects.toMatchObject({ code: "plugin_review_required" })
+    writeFileSync(join(dir, "foo.ts"), "")
+    await expect(diagnose()).rejects.toThrow("Stale test review")
+    expect(calls).toHaveLength(2)
+  }, "minimal")
+})
 
 const isolated = {
   providerID: "codex",
@@ -2444,11 +2743,14 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
     expect(systems.get(resumed.members[0]!.sessionId)).toContain("directive_not_read")
     expect(systems.size).toBe(4)
     directiveReadFile = true
-    const retry = (await pluginCouncil(db, user, { action: "resume", path })) as typeof resumed
-    expect(retry.resumedRoles).toEqual(["Directive"])
-    const retrySystem = systems.get(retry.members[0]!.sessionId)!
-    expect(retrySystem).toContain("invalid_score_field")
-    expect(retrySystem).not.toContain("untrusted reviewer content")
+    await expect(pluginCouncil(db, user, { action: "resume", path })).rejects.toMatchObject({
+      code: "review_paused",
+      extra: { progress: { stop: "recovery" }, diagnostics: expect.arrayContaining([
+        expect.objectContaining({ role: "Directive", reason: "invalid_score_field" }),
+      ]) },
+    })
+    expect(systems.get(resumed.members[0]!.sessionId)).not.toContain("untrusted reviewer content")
+    // A valid report can still be recorded without another dispatch.
     directiveReply = "Score: 10/10\nChecked: no personal information found"
     const finished = (await pluginCouncil(db, user, {
       action: "finish",
@@ -2461,7 +2763,7 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
         checked: ["no personal information found"],
       })]),
     })
-    expect(systems.size).toBe(5)
+    expect(systems.size).toBe(4)
     const history = await pluginCouncil(db, user, { action: "history", path })
     expect(JSON.stringify(history)).toContain(
       "no personal information found",
@@ -3005,6 +3307,7 @@ test("#659 large plugin council lifecycle, pre-upgrade partial/full resume, clos
     // 3. Pre-upgrade open council (inventoryPages === undefined) partial resume preserves legacy prompt binding!
     const stored = JSON.parse(db.getSetting(`plugin_reviews:${user.id}`) ?? "[]")
     const rev = stored[0]
+    delete rev.policy
     delete rev.inventoryPages
     rev.members = started.members
     // Rewrite prompts to legacy truncated form for untouched live siblings

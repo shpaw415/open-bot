@@ -319,6 +319,23 @@ test("export refuses malformed or mismatched history without producing a file", 
   }
 })
 
+test("only a successfully delivered dashboard prompt with authored text signals a new review task", async () => {
+  const cookie = await login()
+  const key = `plugin_review_requests:${user.id}`
+  db.setSetting(key, "[]")
+  const post = (session: string, synthetic = false) =>
+    call(`/api/opencode/session/${session}/prompt_async`, {
+      cookie,
+      method: "POST",
+      body: { parts: [{ type: "text", text: "private task", synthetic }] },
+    })
+  expect((await post("ses_error")).status).toBe(503)
+  expect((await post("ses_chat", true)).ok).toBe(true)
+  expect(db.getSetting(key)).toBe("[]")
+  expect((await post("ses_chat")).ok).toBe(true)
+  expect(JSON.parse(db.getSetting(key)!)).toEqual([{ sessionId: "ses_chat", at: expect.any(Number) }])
+})
+
 test("dashboard reviews authored text before sending or editing the queue", async () => {
   const middleware = await import("./message-middleware")
   const cookie = await login()

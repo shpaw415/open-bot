@@ -1332,6 +1332,7 @@ function desktopSettingKeys(userId: string) {
     `sub_usage_latches:${userId}`,
     `message_middleware:${userId}`,
     `plugin_interactions:${userId}`,
+    `plugin_review_requests:${userId}`,
     `plugin_embed_layout:${userId}`,
     `plugin_names:${userId}`,
     `plugin_appearance:${userId}`,

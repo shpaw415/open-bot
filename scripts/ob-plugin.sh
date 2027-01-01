@@ -43,12 +43,13 @@ Usage:
    ob-plugin doctor DIR               pre-publish gate in one pass: manifest, payload budget, declared
                                       sources, repo + v<version> tag, UI build (32 MB cap), bun test;
                                       warns on CONFIG.md placeholder, JavaScript, personal information
-   ob-plugin council start DIR --from SESSION [--effort minimal|medium|high]   each role needs 7, 8.5 or 10/10
+   ob-plugin council start DIR --from SESSION [--effort minimal|medium|high] [--new-request]
+                                      each role needs 7, 8.5 or 10/10. Use --new-request only for a new dashboard task
    ob-plugin council finish DIR [--rebind ROLE=SESSION] [--resume] [--json]   verify scores before ob-thread council close NAME
    ob-plugin council resume DIR       rerun only missing or unapproved review roles for this revision
    ob-plugin council show DIR [--role ROLE] [--json]   read full reports or the stored receipt
    ob-plugin council history DIR [--json]   per-role scores and changes in recent rounds
-   ob-plugin council test DIR         offline Bun tests on a closed Security-approved revision
+   ob-plugin council test DIR         offline TypeScript and Bun diagnostics on a closed Security-approved revision
    ob-plugin council check DIR        verify closed approval for these exact files
    ob-plugin dev DIR [--port N]       preview the approved app, server or theme
    ob-plugin dev DIR --theme [--port N]  inspect theme components without running the plugin
@@ -365,6 +366,16 @@ council_reports() {
     ((.unverified // [])[] | "  unverified: " + .)'
 }
 
+council_progress() {
+  jq -r '.progress // empty |
+    "Corrections used \(.corrections) · remaining \(.remaining) · consecutive stalls \(.stalled)",
+    (.message // empty),
+    (.findings // empty | to_entries[] |
+      if .key == "truncated" then (if .value then "Finding list truncated" else empty end)
+      elif (.value | length) > 0 then "\(.key): \(.value | join(", "))"
+      else empty end)'
+}
+
 fail_on_error() {
   if printf '%s' "$1" | jq -e '.code == "dependency_plan" and .dependencyPlan.digest' >/dev/null 2>&1; then
     printf '%s' "$1" | jq '.dependencyPlan'
@@ -375,6 +386,7 @@ fail_on_error() {
   msg=$(printf '%s' "$1" | jq -r 'if type == "object" then (.error // empty) else empty end' 2>/dev/null) || msg=""
   if [ -n "$msg" ]; then
     echo "ob-plugin: $msg" >&2
+    printf '%s' "$1" | jq -c 'del(.progress.message)' | council_progress >&2 2>/dev/null || true
     # A refusal may say what to do next (an install refused on its review,
     # #314): one indented line per step, never a value the body carries.
     printf '%s' "$1" | jq -r 'if type == "object" then ((.next // [])[] | "  " + .) else empty end' >&2 2>/dev/null || true
@@ -1219,6 +1231,7 @@ case "$cmd" in
       cdir="$2"
       cfrom=""
       cresume=false
+      cnew=false
       crebind='{}'
       crole=""
       cjson=false
@@ -1226,6 +1239,12 @@ case "$cmd" in
       if [ "$caction" = start ]; then
         shift 2
         while [ "$#" -gt 0 ]; do
+          if [ "$1" = --new-request ]; then
+            [ "$cnew" = false ] || { usage; exit 2; }
+            cnew=true
+            shift
+            continue
+          fi
           [ "$#" -ge 2 ] && [ -n "$2" ] || { usage; exit 2; }
           case "$1" in
             --from) [ -z "$cfrom" ] || { usage; exit 2; }; cfrom="$2" ;;
@@ -1293,14 +1312,20 @@ case "$cmd" in
         --arg from "$cfrom" \
         --arg caller "$caller" \
         --argjson resume "$cresume" \
+        --argjson newRequest "$cnew" \
         --argjson rebind "$crebind" \
         '{action:$action,path:$path,from:$from}
          + (if $effort != "" then {effort:$effort} else {} end)
          + (if $role != "" then {role:$role} else {} end)
          + (if $caller != "" then {callerSessionId:$caller} else {} end)
          + (if $resume then {resume:true} else {} end)
+         + (if $newRequest then {newRequest:true} else {} end)
          + (if ($rebind | length) > 0 then {rebind:$rebind} else {} end)')
       out=$(request POST /api/plugins/council "$body" 100)
+      if [ "$cjson" = true ] && printf '%s' "$out" | jq -e '.error and .progress' >/dev/null 2>&1; then
+        printf '%s\n' "$out" | jq .
+        exit 1
+      fi
       fail_on_error "$out"
       warning=$(printf '%s' "$out" | jq -r '.warning // empty' 2>/dev/null) || warning=""
       if [ -n "$warning" ]; then
@@ -1313,6 +1338,7 @@ case "$cmd" in
           exit 0
         fi
         printf '%s\n' "$out" | jq -r '(.summary // [])[] | "\(.role): \(if .verdict then (if .approved then "approved" else .verdict end) else (.status // "no verdict") end)\(if .score != null then " · \(.score)/10 · target \(.target)/10" else "" end)\(if .reason then " (" + .reason + ")" else "" end)"'
+        printf '%s\n' "$out" | council_progress
         printf '%s\n' "$out" | jq -c '.rounds[]' | while IFS= read -r round; do
           printf '%s\n' "$round" | jq -r '"\nRevision \(.revision[0:12])"'
           printf '%s\n' "$round" | jq -c '.reports' | council_reports
@@ -1325,6 +1351,7 @@ case "$cmd" in
         fi
         printf '%s\n' "$out" | jq -e '.found == true' >/dev/null || { echo "ob-plugin: no review recorded for $dir; run ob-plugin council start DIR --from SESSION --effort LEVEL" >&2; exit 1; }
         printf '%s\n' "$out" | jq -r '"review \(.name) · revision \(.revision[0:12]) · \(if .approvedAt then "approved" else "not approved" end)\(if .open then " · council open" else "" end)"'
+        if [ -z "$crole" ]; then printf '%s\n' "$out" | council_progress; fi
         printf '%s\n' "$out" | jq -c '.reports' | council_reports || exit 1
         exit 0
       elif [ "$caction" = test ]; then
@@ -1342,6 +1369,7 @@ case "$cmd" in
         printf '%s\n' "$checked"
       else
         printf '%s\n' "$checked" | jq -r '"\(.name) approved · revision \(.revision[0:12])"'
+        printf '%s\n' "$checked" | council_progress
         printf '%s\n' "$checked" | jq -c '.diagnostics // []' | council_reports
       fi
     fi

@@ -20,6 +20,7 @@ import {
 } from "./internal-prompt"
 import { interceptMessage, observeMessage, middlewareEnabled } from "./message-middleware"
 import { sendDashboardPrompt } from "./prompt-send"
+import { recordReviewRequest } from "./plugin-review-progress"
 import { withSessionSendLock } from "./session-send-lock"
 import { parseSessionStatusMap } from "./session-state"
 import { TAIL_MESSAGES } from "./stale-wake"
@@ -482,6 +483,8 @@ export async function flushThreadQueue(
               : false
           if (delivered === null) return false
           if (delivered) {
+            if (current.meta == null && current.text.trim())
+              recordReviewRequest(db, userId, sessionId, uncertain!.sentAt)
             forgetDispatch(key, current.id)
             db.deleteThreadQueueItem(userId, current.id)
             emitQueueChanged(hub, userId, sessionId)
@@ -558,6 +561,8 @@ export async function flushThreadQueue(
               )
           }
           if (sent || httpStatus === 404) {
+            if (sent && current.meta == null && text.trim())
+              recordReviewRequest(db, userId, sessionId, sentAt)
             forgetDispatch(key, current.id)
             db.acknowledgeThreadQueueItem(current)
             emitQueueChanged(hub, userId, sessionId)

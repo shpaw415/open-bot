@@ -1,6 +1,6 @@
 import type { Db } from "@open-bot/db"
 import { reviewReplayErrors } from "./cli-bridge/providers"
-import type { Review } from "./plugin-council"
+import type { Review, ReviewDiagnostic } from "./plugin-council"
 
 export const VIEW_ROOT = "/home/agent/.open-bot/review-views"
 export const VIEW_DIR_PATTERN =
@@ -12,22 +12,33 @@ export type ReviewRef = {
   councilId: string
   name: string
   members?: Review["members"]
+  policy?: Review["policy"]
   lastAttempt?: Review["lastAttempt"]
   approvedAt?: number
   outcome?: { revision: string }
   viewDir?: string
 }
 
-// A terminal bridge failure has no verdict. Its fixed diagnostic lets the
-// owner close after finish, but never acts as a receipt for tests or release.
+// A terminal bridge failure or a failed replacement after the one allowed
+// recovery lets the owner close after finish. Neither is a release receipt.
 // A resume changes session IDs, invalidating the prior attempt for closure.
-export function recordedReplayFailure(review: ReviewRef) {
+export function recordedTerminalFailure(review: ReviewRef) {
   const attempt = review.lastAttempt
+  const exhausted = review.policy?.resumed && review.policy.recoveryFailed
+  const terminal = ({ status, reason }: ReviewDiagnostic) => {
+    if (!reason) return false
+    if (status === "invalid_report")
+      return exhausted || Object.hasOwn(reviewReplayErrors, reason)
+    return exhausted && (
+      (status === "missing" && reason === "membership_changed") ||
+      (status === "unbound" && (reason === "prompt_mismatch" || reason === "model_mismatch"))
+    )
+  }
   if (
     !attempt ||
     attempt.revision !== review.revision ||
     !review.members?.length ||
-    !attempt.diagnostics.some((d) => d.status === "invalid_report") ||
+    !attempt.diagnostics.some(terminal) ||
     attempt.diagnostics.length !== review.members.length
   )
     return false
@@ -36,14 +47,12 @@ export function recordedReplayFailure(review: ReviewRef) {
       (d) => d.role === role && d.sessionId === sessionId,
     )
     if (!diagnostic || !sessionId) return false
-    const { status, reason } = diagnostic
+    const { status } = diagnostic
     return (
       status === "approved" ||
       status === "receipt" ||
       status === "changes_requested" ||
-      (status === "invalid_report" &&
-        !!reason &&
-        Object.hasOwn(reviewReplayErrors, reason))
+      terminal(diagnostic)
     )
   })
 }
