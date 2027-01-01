@@ -7,8 +7,13 @@ import {
   resolveScreenOutcome,
   SCREEN_DONE_PROMPT,
   screenCardState,
+  speakableText,
   transcriptBubbles,
+  visibleText,
 } from "./chat-view"
+import { parseCouncilReceipt } from "./council-receipt"
+import { freshReply } from "./notify"
+import { chatLesson } from "./teach"
 
 const at = "2026-12-19T18:10:52.178Z"
 const legacy = `[secret request] sr_1a: browser-approved. Emitted at ${at}. One plugin API key only. Load secret and desktop. Check ob-secret status sr_1a before acting. Verify this conversation, target, site and expiry. No key saved yet. Never print the key.`
@@ -128,6 +133,48 @@ test("the parent can arrive after the reply or in an earlier page", () => {
   expect(
     lastHandoffStamp(stream([user("approved", "Normal message"), prompt], [])),
   ).toBe("id:key")
+})
+
+test("a fragmented approval remains a receipt and does not complete an unrelated login", () => {
+  const parent = user("approved", current)
+  parent.parts = [current.slice(0, 50), current.slice(50)].map((text) => ({
+    type: "text",
+    text,
+  }))
+  const history = [reply("login", "setup", screen), parent, prompt]
+  for (const project of [transcriptBubbles, createStreamingTranscript()]) {
+    const bubbles = project(history, [])
+    expect(
+      parseCouncilReceipt(bubbles[1]?.message.text ?? "", "en")?.label,
+    ).toBe("One key approved")
+    expect(
+      resolveScreenOutcome({ bubbles, index: 0, lastHandoff: 0, stored: null }),
+    ).toBe("none")
+    expect(lastHandoffStamp(bubbles)).toBe("id:login")
+    expect(bubbles[2]?.message.keyHandoffBlocked).toBe(true)
+  }
+})
+
+test("speech, reply previews and teaching do not repeat a blocked screen instruction", () => {
+  const challenge = {
+    ...prompt,
+    info: { ...prompt.info, time: { completed: 1000 } },
+  }
+  for (const history of [
+    [user("approved", current), challenge],
+    [{ ...challenge, keyApprovalParent: "approved" }],
+  ]) {
+    expect(freshReply(history, 1000)).toBeNull()
+    expect(
+      speakableText(visibleText(history.at(-1) ?? {}, "en", history)),
+    ).toBe("")
+    expect(chatLesson(history, "key")?.source).toBe("")
+  }
+  const ordinary = [user("approved", "Sign in"), challenge]
+  expect(freshReply(ordinary, 1000)?.text).toContain("Unsafe instruction")
+  expect(speakableText(visibleText(challenge, "en", ordinary))).toBe(
+    "Unsafe instruction",
+  )
 })
 
 test("unrelated, quoted, malformed and hidden messages never suppress a real handoff", () => {

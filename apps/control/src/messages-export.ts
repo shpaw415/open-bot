@@ -1,9 +1,16 @@
 import {
+  answerReplyText,
+  splitScreenHandoff,
+} from "../../../packages/message-sync/chat-text"
+import {
   DIAGNOSTICS,
   EXPORT_HEADER,
   TRANSCRIPT,
 } from "../../../packages/message-sync/export"
-import { keyApprovalIds } from "../../../packages/message-sync/plugin-key"
+import {
+  isKeyReply,
+  keyApprovalIds,
+} from "../../../packages/message-sync/plugin-key"
 import { stepTitles, toolKind } from "./cli-bridge/activity"
 import { type HarnessSteps, projectHarnessParts } from "./harness-steps"
 import { isInternalPrompt, withoutBanners } from "./internal-prompt"
@@ -39,12 +46,10 @@ function withoutRecall(text: string) {
 
 function userText(text: string) {
   const { text: body } = withoutBanners(text)
-  if (body.startsWith("[ob-answer:")) {
-    // Only the first, human-facing line. The rest can contain a whole form.
-    const [firstLine = ""] = body.split(/\r?\n/, 1)
-    const head = firstLine.replace(/^\[ob-answer:[^\]]*\]\s*/, "")
-    return head.startsWith("Dashboard response for this run only.") ? "" : head
-  }
+  // Keep the same validated human answer as Chat, including multiline
+  // plan edits. A submitted form exposes only its confirmation.
+  const answer = answerReplyText(body, "en")
+  if (answer !== null) return withoutRecall(answer)
   if (body.startsWith("[secret request]")) {
     const status =
       /^\[secret request\] sr_[a-f0-9-]+: (accepted|browser-approved|refused|declined|expired|cancelled|unknown)\./.exec(
@@ -162,9 +167,11 @@ export function exportMessages(
     const text =
       info.role === "user"
         ? userText(clean)
-        : typeof info.parentID === "string" &&
-            approvals.has(info.parentID) &&
-            clean.includes("open-bot://screen")
+        : isKeyReply({ info }, approvals) &&
+            (splitScreenHandoff(clean).handoff ||
+              (texts.length > 1 &&
+                splitScreenHandoff(texts.map((p) => p.text).join("\n\n"))
+                  .handoff))
           ? "[Plugin key verification requires private entry]"
           : clean
     for (const part of parts) {

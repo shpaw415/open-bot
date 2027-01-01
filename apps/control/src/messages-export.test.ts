@@ -130,6 +130,34 @@ test("both export modes remove hidden context and machine continuations without 
   }
 })
 
+test("both exports retain validated multiline answers and plan decisions, never a private form", () => {
+  const edits = "Keep this line.\nAnd the next."
+  const rules = `Dashboard response for this run only. ${marker}`
+  const answer = (heading: string, response: unknown) =>
+    `[ob-answer:q] ${heading}\n${rules}\n${JSON.stringify({ request: { version: 2, context: marker }, response })}`
+  const messages = [
+    answer(`Réponse du tableau de bord : ${edits}.`, edits),
+    answer("Plugin plan v2.", { action: "changes", text: edits }),
+    answer("Plugin plan v2.", { action: "start" }),
+    answer("Plugin plan v2.", { action: "start", text: marker }),
+    answer("Form submitted.", { value: marker }),
+  ].map((body, i) => ({
+    info: { id: `m${i}`, role: "user" },
+    parts: [text(body)],
+  }))
+  for (const diagnostics of [true, false]) {
+    const exported = exportMessages(messages, sid, diagnostics)
+    expect(exported).toMatchObject([
+      { parts: [text(`Answer: ${edits}`)] },
+      { parts: [text(`Plan v2 · Changes requested\n${edits}`)] },
+      { parts: [text("Plan v2 · Start development")] },
+      { parts: [text("Plan v2")] },
+      { parts: [text("Form submitted.")] },
+    ])
+    expect(JSON.stringify(exported)).not.toContain(marker)
+  }
+})
+
 test("recall can be embedded, fragmented or incomplete in legacy text", () => {
   const history = [
     [

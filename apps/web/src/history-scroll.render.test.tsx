@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { act, useState } from "react"
+import { act, useRef, useState } from "react"
 import type { Root } from "react-dom/client"
 import { QuestionsProvider } from "./AgentQuestions"
 import { AppHeader } from "./AppHeader"
@@ -107,6 +107,7 @@ function installFakes() {
 
 function Harness({ chat = true }: { chat?: boolean }) {
   const [search, setSearch] = useState("")
+  const blankChatRef = useRef(true)
   return (
     <PaneNavContext.Provider
       value={{
@@ -141,7 +142,7 @@ function Harness({ chat = true }: { chat?: boolean }) {
                 me={ME}
                 tab="chat"
                 onTab={() => {}}
-                blankChatRef={{ current: true }}
+                blankChatRef={blankChatRef}
               />
             )}
           </QuestionsProvider>
@@ -303,8 +304,10 @@ describe("history list scroll box", () => {
     const pill = () => document.querySelector(".ob-header .ob-thread-deletion")
     const confirm = ".ob-thread-delete-confirm button:last-child"
 
-    for (const held of [false, true])
-      test(`a key challenge stays off screen after an ordinary login (held=${held})`, async () => {
+    for (const releaseFrom of ["none", "chat", "stage"])
+      test(`a key challenge stays off screen after login (release from ${releaseFrom})`, async () => {
+        const held = releaseFrom !== "none"
+        localStorage.setItem("ob-read-aloud", "1")
         await mountWithJob(held ? "fr" : "en")
         const fetchOther = globalThis.fetch
         const screen = "![screen](open-bot://screen)"
@@ -313,14 +316,14 @@ describe("history list scroll box", () => {
           { info: { role: "assistant", id: "login" }, parts: [{ type: "text", text: "Sign in " + screen }] },
           { info: { role: "user", id: "return" }, parts: [{ type: "text", text: SCREEN_DONE_PROMPT }] },
           { info: { role: "user", id: "key" }, parts: [{ type: "text", text: browserKeyApproval("sr_1a", time) }] },
-          { info: { role: "assistant", id: "challenge", parentID: "key" }, parts: [{ type: "text", text: "Unsafe instruction " + screen }] },
+          { info: { role: "assistant", id: "challenge", parentID: "key", time: { completed: Date.now() } }, parts: [{ type: "text", text: "Unsafe instruction " + screen }] },
         ]
         const changes: string[] = []
         globalThis.fetch = (async (input, init) => {
           const url = String(input)
           if (url.includes("/message?")) return Response.json(messages)
           if (url.startsWith("/api/desktop/screen/hold?")) return Response.json({ held })
-          if (url === "/api/desktop/screen/hold" || url.endsWith("/prompt_async")) {
+          if (url === "/api/desktop/screen/hold" || url.endsWith("/prompt_async") || url === "/api/tts") {
             changes.push(String(init?.method))
             return Response.json({})
           }
@@ -336,11 +339,50 @@ describe("history list scroll box", () => {
           .find(button => button.textContent?.includes("Rendre en silence"))
         expect(Boolean(release)).toBe(held)
         if (held) {
-          await act(async () => (release as HTMLElement).click())
+          if (releaseFrom === "stage") {
+            await click(".ob-screen-fab")
+            const button = Array.from(document.querySelectorAll<HTMLButtonElement>(".ob-screen-dock button"))
+              .find(el => el.textContent?.includes("Rendre la main"))
+            assert(button, "the held screen should offer Return control")
+            await act(async () => button.click())
+          } else {
+            await act(async () => (release as HTMLElement).click())
+          }
           expect(changes).toEqual(["DELETE"])
           expect(document.querySelector(".ob-screen-fab")).toBeNull()
         }
       })
+
+    test("native read-aloud skips a paged key challenge but speaks ordinary screen instructions", async () => {
+      localStorage.setItem("ob-read-aloud", "1")
+      await mountWithJob()
+      const fetchOther = globalThis.fetch
+      const spoken: string[] = []
+      globalThis.fetch = (async (input, init) => {
+        const url = String(input)
+        if (url.includes("/message?")) {
+          const key = url.includes("ses_1/")
+          return Response.json([{
+            info: { role: "assistant", id: key ? "challenge" : "login", parentID: "parent", time: { completed: Date.now() } },
+            ...(key ? { keyApprovalParent: "parent" } : {}),
+            parts: [{ type: "text", text: (key ? "Unsafe instruction" : "Ordinary login") + " ![screen](open-bot://screen)" }],
+          }])
+        }
+        if (url === "/api/tts") {
+          spoken.push(JSON.parse(String(init?.body)).text)
+          return Response.json({}, { status: 503 })
+        }
+        return fetchOther(input, init)
+      }) as typeof fetch
+      await click(".ob-thread-row-btn")
+      expect(document.body.textContent).toContain("private entry card")
+      expect(spoken).toEqual([])
+      const other = Array.from(document.querySelectorAll<HTMLElement>(".ob-thread-row-btn"))
+        .find(el => el.textContent?.includes(SESSIONS[0].title))
+      assert(other)
+      await act(async () => other.click())
+      expect(spoken).toEqual(["Ordinary login"])
+    })
 
     test("export downloads the chosen history row or open conversation without navigating", async () => {
       await mountWithJob()

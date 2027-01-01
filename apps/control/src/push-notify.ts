@@ -1,4 +1,6 @@
 import type { Db } from "@open-bot/db"
+import { splitScreenHandoff } from "../../../packages/message-sync/chat-text"
+import { isKeyReply, keyApprovalIds } from "../../../packages/message-sync/plugin-key"
 import type { NotifyChannel } from "../../../packages/notify-policy"
 import type { HubEvent, Upstream } from "./events"
 import { nativeNotificationAllowed } from "./notify-policy"
@@ -98,6 +100,7 @@ type OpencodeMessage = {
     id?: unknown
     sessionID?: unknown
     role?: unknown
+    parentID?: unknown
     summary?: unknown
     time?: { created?: unknown; completed?: unknown }
   }
@@ -125,7 +128,7 @@ function visibleAssistantText(message: OpencodeMessage): string {
     .join("\n\n")
 }
 
-function pickFreshReply(
+export function pickFreshReply(
   messages: unknown,
   armedAt: number,
   sessionId: string,
@@ -155,7 +158,18 @@ function pickFreshReply(
     ) {
       continue
     }
-    const text = preview(visibleAssistantText(msg))
+    const rawText = visibleAssistantText(msg)
+    let text = preview(rawText)
+    if (rawText.includes("open-bot://screen") && splitScreenHandoff(rawText).handoff) {
+      const parents = messages.filter(row => row?.info?.role === "user" &&
+        (row.info.sessionID === undefined || row.info.sessionID === sessionId))
+      if (isKeyReply(msg, keyApprovalIds(parents))) continue
+      // Web Push reads the daemon's last five messages directly. If the
+      // parent is outside that window, let Chat resolve the handoff.
+      const parent = msg.info.parentID
+      if (parent && !parents.some(row => row.info.id === parent))
+        text = "Open the conversation to view this reply."
+    }
     if (!text) continue
     const id = typeof msg.info.id === "string" ? msg.info.id : ""
     if (!id) continue

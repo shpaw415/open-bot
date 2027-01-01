@@ -68,6 +68,22 @@ export function keyApprovalIds(messages: readonly unknown[]) {
   return ids
 }
 
+export function isKeyReply(
+  message: {
+    info?: { role?: unknown; parentID?: unknown }
+    keyApprovalParent?: unknown
+  },
+  approvals: ReadonlySet<string>,
+) {
+  const parent = message.info?.parentID
+  return (
+    message.info?.role === "assistant" &&
+    typeof parent === "string" &&
+    parent !== "" &&
+    (message.keyApprovalParent === parent || approvals.has(parent))
+  )
+}
+
 /** Annotate the dashboard copy before a page boundary can separate a
  * reply from its parent. No request id or credential is copied. */
 export function linkKeyReplies(messages: unknown[]) {

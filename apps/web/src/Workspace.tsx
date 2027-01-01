@@ -1223,7 +1223,7 @@ const MessageBubble = memo(function MessageBubble({
           {copyButton}
           {sharing.button}
           {splitButton}
-          {onTeach && message.lastMessageId && !entry.pendingId && (
+          {onTeach && message.lastMessageId && !entry.pendingId && !message.keyHandoffBlocked && (
             <Tip title={teachLabel}>
               <IconButton
                 size="small"
@@ -5314,7 +5314,7 @@ export function Workspace({
       if (!completed) continue
       found = {
         id: message.info?.id ?? `i${i}`,
-        text: visibleText(message, fr ? "fr" : "en"),
+        text: visibleText(message, fr ? "fr" : "en", messages),
         completed,
       }
       break
@@ -8773,7 +8773,7 @@ export function Workspace({
   // Stage (pane/overlay) hand-back tells the agent when the hold began
   // in the chat; a Desktop-tab hold stays silent, as before.
   function toggleStageControl() {
-    if (held) void releaseControl(holdOrigin === "chat")
+    if (held) void releaseControl(holdOrigin === "chat" && !detachedHold)
     else void takeControl()
   }
 
@@ -10561,7 +10561,7 @@ export function Workspace({
               disabled={!running || sending || stopping}
               chromeProfiles={chromeProfiles}
               apps={screenApps}
-              notify={control.origin === "chat"}
+              notify={control.origin === "chat" && !detachedHold}
               classic={() => viewer.select(false)}
               onClose={closeScreenStage}
             />
