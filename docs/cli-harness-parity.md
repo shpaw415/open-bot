@@ -86,6 +86,8 @@ Run `ob-plugin council finish DIR` and inspect `ob-plugin council show DIR`. If 
 
 Once all reviewers are idle, use `ob-plugin council resume DIR` once on unchanged source. This preserves approvals and reruns unapproved roles. Never post a second prompt or retry a watchdog stop. If the failure persists, run `finish` and report the affected roles. Normal close is available when every current role has a verdict or one of these recorded failures. A failed review stays unapproved after close. Neither a checkpoint nor a failure grants offline tests, installation or publication.
 
+An interrupted turn can also be recorded as `invalid_report / turn_not_done`, including on councils started before recovery limits were added. Once every active role has a recorded verdict or terminal failure and all sessions are idle, use `ob-thread council close NAME` even if the checkout has since changed. The failure reasons remain in `ob-plugin council history DIR` after the next start. A changed revision requires independent review. Existing recovery limits and pauses still apply.
+
 Codex requires app-server 0.179.0 or later with explicit `sandbox: "read-only"`, `approvalPolicy: "never"`, isolated dynamic tools, empty environments, and read-only network-disabled sandbox confirmation; the bridge refreshes `account/read` once if needed and emits only the final `final_answer` message. Claude Code requires safe mode, restricted mode, strict MCP configuration and an empty tool list. Never enable ordinary chat transports as a fallback.
 
 ## Verification and deployment

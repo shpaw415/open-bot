@@ -43,8 +43,10 @@ import {
 } from "./plugin-revision"
 import {
   councilResumeCommand,
+  readReviews as reviews,
   reviewForCouncil as lookupReviewForCouncil,
   reviewKey,
+  terminalReviewError,
   VIEW_DIR_PATTERN,
   VIEW_ROOT,
 } from "./plugin-review-state"
@@ -162,7 +164,9 @@ export type Review = {
   members: Member[]
   approvedAt?: number
   hashes?: [string, string][]
-  history?: Round[]
+  history?: (Round & {
+    failures?: Pick<ReviewDiagnostic, "role" | "sessionId" | "status" | "reason">[]
+  })[]
   outcome?: Round
   focus?: string
   viewDir?: string
@@ -175,15 +179,11 @@ export type Review = {
     diagnostics: ReviewDiagnostic[]
   }
 }
-const key = reviewKey
-function reviews(db: Db, userId: string): Review[] {
-  return JSON.parse(db.getSetting(key(userId)) ?? "[]")
-}
 function save(db: Db, userId: string, row: Review) {
   const kept = reviews(db, userId).filter((r) => r.path !== row.path)
   if (row.policy && !db.getSetting(`plugin_review_requests:${userId}`))
     db.setSetting(`plugin_review_requests:${userId}`, "[]")
-  db.setSetting(key(userId), JSON.stringify([...kept, row].slice(-64)))
+  db.setSetting(reviewKey(userId), JSON.stringify([...kept, row].slice(-64)))
 }
 
 export function reviewForCouncil(
@@ -929,9 +929,20 @@ async function start(
   const policy = nextReviewPolicy(db, user.id, creatorId, previous, newRequest)
   if (previous?.viewDir) await discardReviewView(user.id, previous.viewDir)
   const prior = historyRound(previous)
+  // Archive failure codes for display only. A failed turn supplies no
+  // findings, prior comparison or authority to a new review.
+  const attempt = previous?.lastAttempt
+  const failures = attempt && attempt.revision === previous?.revision
+    ? attempt.diagnostics
+        .filter((d) => d.status === "invalid_report" && d.reason && terminalReviewError(d.reason))
+        .map(({ role, sessionId, status, reason }) => ({ role, sessionId, status, reason }))
+    : []
+  const archive = previous && failures.length
+    ? { revision: previous.revision, reports: [], ...prior, failures }
+    : prior
   const history = [
     ...(previous?.history ?? []),
-    ...(prior ? [prior] : []),
+    ...(archive ? [archive] : []),
   ].slice(-6)
   const before = new Map(previous?.hashes)
   const changed = [
@@ -1884,7 +1895,7 @@ async function finish(
         row.lastAttempt?.revision === source.revision &&
         prior?.sessionId === row.members.find((m) => m.role === role)?.sessionId &&
         prior?.status === "invalid_report" &&
-        prior.reason && Object.hasOwn(reviewReplayErrors, prior.reason)
+        prior.reason && terminalReviewError(prior.reason)
       ) return prior
       const s = savedForRevision(role)
       if (s?.approved)
@@ -2240,7 +2251,7 @@ async function finish(
     if (!inspected.ok) {
       // Closing a failed replay must not expose a previous roster's approval
       // through check, offline tests or a later finish on the closed council.
-      if (Object.hasOwn(reviewReplayErrors, inspected.reason)) {
+      if (terminalReviewError(inspected.reason)) {
         delete savedReports[m.role]
         delete row.outcome
         delete row.approvedAt

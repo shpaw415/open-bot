@@ -1366,7 +1366,7 @@ case "$cmd" in
         printf '%s\n' "$out" | council_progress
         printf '%s\n' "$out" | jq -c '.rounds[]' | while IFS= read -r round; do
           printf '%s\n' "$round" | jq -r '"\nRevision \(.revision[0:12])"'
-          printf '%s\n' "$round" | jq -c '.reports' | council_reports
+          printf '%s\n' "$round" | jq -c '.reports + (.failures // [])' | council_reports
         done
         exit 0
       elif [ "$caction" = show ]; then
