@@ -4,6 +4,7 @@ import {
   listPageTargets,
   type PageTarget,
 } from "./cdp"
+import { protectedTabs, shareRole } from "./share-tabs"
 
 // A renderer that never answers its probe is crashed or frozen (the OOM
 // "Aw Snap" class). Closing it frees the agent's CDP ladder from timeouts
@@ -79,7 +80,7 @@ async function defaultClose(
 }
 
 /**
- * Probe every page target with a trivial evaluate and close the ones that
+ * Probe each unprotected target with a trivial evaluate and close the ones that
  * do not answer. When nothing answers, the browser itself is wedged — tabs
  * are left alone so the screen heal path can restart Chromium wholesale.
  * Both hooks are injectable for tests.
@@ -87,20 +88,23 @@ async function defaultClose(
 export async function sweepZombies(
   port: number,
   hooks: SweepHooks = {},
+  session?: string,
 ): Promise<SweepResult> {
   const probe = hooks.probe ?? defaultProbe
   const close = hooks.close ?? ((target) => defaultClose(port, target))
   const targets = await (hooks.list ?? listPageTargets)(port)
   if (targets.length === 0) return { swept: 0, closed: [], kept: 0 }
+  const pair = await protectedTabs(port, session)
+  const candidates = targets.filter((target) => !shareRole(pair, target.id))
   const results = await Promise.all(
-    targets.map(async (target) => ({
+    candidates.map(async (target) => ({
       target,
       reason: await probe(port, target),
     })),
   )
   const zombies = results.filter((row) => row.reason !== null)
-  // Every target dead = a wedged browser, not a bad tab; heal owns that.
-  if (zombies.length === targets.length)
+  // Without a healthy probe we cannot distinguish a wedged browser.
+  if (zombies.length === candidates.length)
     return { swept: targets.length, closed: [], kept: targets.length }
   const closed: SweepResult["closed"] = []
   for (const zombie of zombies) {
@@ -115,12 +119,13 @@ export async function sweepZombies(
   return { swept: targets.length, closed, kept: targets.length - closed.length }
 }
 
-const USAGE = "usage: tab-sweep.ts PORT"
+const USAGE = "usage: tab-sweep.ts PORT SESSION"
 
 async function main() {
   const port = Number(process.argv[2])
-  if (!Number.isInteger(port)) throw new Error(USAGE)
-  console.log(JSON.stringify(await sweepZombies(port)))
+  const session = process.argv[3]
+  if (!Number.isInteger(port) || !session) throw new Error(USAGE)
+  console.log(JSON.stringify(await sweepZombies(port, {}, session)))
 }
 
 if (import.meta.main) {

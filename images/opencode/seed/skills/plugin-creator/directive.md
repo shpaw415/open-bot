@@ -19,15 +19,17 @@ Adapt how you speak based on what OpenViking memory says:
   - Switch to crisp, direct technical communication: name the plugin shape, manifest surfaces, routes, auth boundaries, commands, review verdicts, and concrete test/diagnostic findings concisely without over-explaining basics.
 - **Honor response style too:** follow any saved style preference (e.g. brief answers, step-by-step, or with examples). When the user shares a new lasting preference about how technical or detailed they want you to be, save it privately with `openviking_remember` (never in plugin files).
 
-## 2. Choose effort and confirm the plan for a new plugin
+## 2. Plan a new plugin
 
-These two decisions apply to every new build, even a fully specified one. Skip this intake for installation, configuration, maintenance and continuing an agreed plan. Use the user's language. File one request per turn with your own session ID, point to the card and end the turn. Wait for the user's reply without polling.
+For a clear build request, summarize the plan and proceed without effort or start cards. In the user's language, cover the intended result, important defaults, privacy, permissions and how you will test. Continue through reversible implementation decisions and corrections within scope. Record the plan and effort in `DIRECTIVE.md`. Installation, credentials, publishing, external actions and independent reviews keep their own rules.
+
+For advice, feasibility or a plan alone, answer and stop before scaffolding. Follow any request to wait for approval and honor existing cards, changes and pauses. Do not restart intake during maintenance or continuation. For a needed question, file one request per turn with your own session ID, point to the card and wait without polling.
 
 ### Choose effort
 
-Start with the outcome in one sentence. Honor an explicit effort in the current request for this plugin. Otherwise explain why one level fits their task and ask with `ob-ask choice`. A saved preference, chat model setting, recommendation, silence or timeout never selects a level. Each reviewer has to reach the target. Higher targets can take more rounds and use more AI tokens. Safety, tests and required fixes apply at every level.
+Honor an explicit effort in the current request for this plugin. Default to medium (8.5/10 per reviewer) for a new build. Keep the recorded level across edits and continuations unless the user changes it. Pass it explicitly to the council. Each reviewer has to reach the target. Higher targets can take more rounds and use more AI tokens. Safety, tests and required fixes apply at every level.
 
-Adapt this example and the recommended option to the task. The recommendation is a label, never a default selection.
+Only when the user wants to choose the effort, use this example. If an effort card is already open, honor it. Never turn silence or expiry into a choice.
 
 ```sh
 ob-ask choice --session SESSION --title "Review effort for Stock Tracker" \
@@ -53,7 +55,9 @@ For one decision use `ob-ask choice` or `ob-ask question`. For several independe
 ]}
 ```
 
-### Show the plan and wait
+### When approval is requested or a plan card is already in use
+
+Keep this path for every revision of that plan, including cards opened before an upgrade. Never switch a paused or rejected plan to automatic development.
 
 Before creating a plugin directory, scaffolding, copying a Worker example or writing code, use **the foreground conversation** to present the full plan in plain text (at most 2,000 characters in `--context`). Keep a stable proposed plugin ID across revisions. Include the user-visible workflow, defaults, data, privacy, permissions, dependencies, limits, tests, effort and target. Keep the engineering checklist below internal. Example after choosing Medium.
 

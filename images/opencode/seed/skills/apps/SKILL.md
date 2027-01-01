@@ -21,5 +21,5 @@ Apps open maximized on this screen. Outside sign-in, verify with `ob-vnc --sessi
 - Not installed? `sudo apt-get install -y PACKAGE` (extra packages come back after a desktop update), then launch again. Apps missing from Debian repos: download the vendor .deb and install it (`Discord`: https://discord.com/api/download?platform=linux&format=deb, then `sudo apt install ./discord.deb`).
 - If the app exits immediately, `ob-app` prints the log tail. Install the missing dependency and launch again. Do not retry blindly.
 - A standalone Chrome window is an app: `ob-app --session SESSION launch chrome [URL]` (add `--profile NAME` for a second identity). Thread pages still go through `ob-chrome navigate`. Never launch `chromium` or `google-chrome` directly; it is denied.
-- The screen has no audio: apps are silent. Say so when it matters (video, calls, music).
+- The VNC viewer carries no audio. For requested tab audio in managed Chrome follow [tab sharing](../desktop/tab-sharing.md).
 - For a choice only the person can make, stop input and end with `![screen](open-bot://screen)`.

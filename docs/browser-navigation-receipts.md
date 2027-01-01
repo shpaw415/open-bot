@@ -24,6 +24,24 @@ Additional metadata includes target/browser epoch, frame/loader IDs when observe
 
 Readability means an interactive/complete document with a readable root (and body for HTML). It does not promise application hydration, network idleness, or completed images/map tiles. Same-document navigation may omit a new loader ID.
 
+## Protecting an authorized tab share
+
+Follow the [desktop sharing guide](../images/opencode/seed/skills/desktop/tab-sharing.md) in a foreground conversation. Chrome can bring the source to the front while `tab list` marks the receiver as the active CLI target. Select by exact ID and verify focus before input.
+
+```sh
+ob-chrome --session SESSION tab list
+ob-chrome --session SESSION share protect SOURCE_ID RECEIVER_ID
+ob-chrome --session SESSION share status
+# Only after stopping the stream
+ob-chrome --session SESSION share release SOURCE_ID RECEIVER_ID
+```
+
+The commands reserve one pair per screen and browser lifetime. They neither start nor stop a stream. The reservation stores only the browser epoch and two target IDs. Status reports each target's presence and the tab list marks its role. Check both pages again before recovery because a navigation can reuse the same ID. A missing tab leaves its partner protected until release. A different browser invalidates the reservation.
+
+While reserved, close aliases require an unprotected target's exact ID. A protected or ambiguous close returns `share_protected` with exit 1 even with `--last`. The memory sweep skips the pair. Protection does not block reloads, user actions, operating system input or profile switches. Keep tests in a scratch tab and end the share before handing over for sign-in.
+
+Run `bun --no-env-file scripts/verify-browser-receipts.ts --share` with the local Chrome 159 desktop image. The isolated two-tab fixture exercises the native picker, the [private receiver helper](../images/opencode/seed/skills/desktop/tab-share.js), synthetic video and audio, scratch cleanup, a known receiver restart and hold refusals. Only that fixture assumes fixed chooser geometry. Ship the updated control prompt and desktop CLI, helper and seed guides together via `bun run images && bun run update`. No migration.
+
 ## Answering a native dialog
 
 `ob-chrome dialog stay|leave` is the explicit, agent-authored answer to a native `alert`, `confirm`, `prompt` or `beforeunload` dialog (#282). `stay` cancels (`accept:false`) and keeps the page and its draft; `leave` accepts (`accept:true`), which on a `beforeunload` lets the blocked navigation or reload proceed. A `prompt` that is accepted needs `--text TEXT`; an `alert` only has `leave`; a dialog type the recorder could not classify is cancelled but never accepted.

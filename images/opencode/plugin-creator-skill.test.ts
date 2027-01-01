@@ -35,7 +35,7 @@ const REFERENCE_DOCS = [
 ]
 
 describe("plugin-creator seed skill", () => {
-  test("new builds wait for effort and an explicit start before creating any files", () => {
+  test("clear builds start directly, opt-in choices and existing plans keep their gates", () => {
     const read = (file: string) => readFileSync(join(skillDir, file), "utf8")
     const plan = read("directive.md")
     const review = read("review.md")
@@ -44,7 +44,15 @@ describe("plugin-creator seed skill", () => {
     expect(choice).toBeGreaterThan(0)
     expect(start).toBeGreaterThan(choice)
     expect(plan.indexOf("Right after scaffolding")).toBeGreaterThan(start)
-    expect(plan).toContain("even a fully specified one")
+    for (const guide of [index, plan]) {
+      expect(guide).toContain("summarize the plan and proceed without effort or start cards")
+      expect(guide).toContain("a plan card is already in use")
+      expect(guide).not.toContain("every new build, even a fully specified one")
+    }
+    expect(plan).toContain("plan alone, answer and stop before scaffolding")
+    expect(plan).toContain("Only when the user wants to choose the effort")
+    expect(plan).toContain("cards opened before an upgrade")
+    expect(plan).toContain("Never switch a paused or rejected plan")
     expect(plan).toContain("use more AI tokens")
     expect(plan).toContain("Start development")
     expect(plan).toContain("present the revised plan")
@@ -96,8 +104,10 @@ describe("plugin-creator seed skill", () => {
     expect(index.indexOf("ob-ask plugin-plan")).toBeGreaterThan(0)
     expect(index.indexOf("ob-ask plugin-plan")).toBeLessThan(index.indexOf("## What a plugin"))
     expect(index).not.toContain("## Workflow cards")
-    for (const guide of [index, directive, read("../worker/create.md"), read("review.md")])
+    for (const guide of [index, directive, read("../worker/create.md"), read("review.md")]) {
       expect(guide).toContain("explicit effort in the current request")
+      expect(guide).toContain("Default to medium")
+    }
     expect(directive).toContain("--recommended 2")
     expect(directive).toContain("ob-ask ui --session SESSION --json FILE")
     const form = JSON.parse(directive.split("```json\n")[1]!.split("```")[0]!)
