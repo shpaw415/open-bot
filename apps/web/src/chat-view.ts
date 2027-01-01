@@ -1,6 +1,8 @@
 import {
   answerReplyText,
+  hasScreenHandoff,
   splitScreenHandoff,
+  visibleTextParts,
 } from "../../../packages/message-sync/chat-text"
 import {
   isBrowserKeyApproval,
@@ -86,17 +88,13 @@ function isCompaction(message: ChatMessage): boolean {
 
 type ChatLanguage = "en" | "fr"
 
-function messageText(message: ChatMessage) {
+function messageText(message: ChatMessage, history?: readonly ChatMessage[]) {
   if (isCompaction(message)) return ""
-  const parts = (message.parts ?? [])
-    .filter(
-      (part) =>
-        !part.synthetic &&
-        !part.ignored &&
-        (!part.type || part.type === "text") &&
-        Boolean(part.text),
-    )
-    .map((part) => part.text ?? "")
+  const parts = visibleTextParts(message.parts)
+  // Native speech, notifications and lessons read individual messages
+  // outside the bubble renderer. Never repeat a blocked instruction.
+  if (history && message.info?.role === "assistant" && hasScreenHandoff(parts) &&
+      isKeyReply(message, keyApprovalIds(history))) return ""
   // A fragmented receipt must stay machine text. An extra paragraph break
   // would make it look like a human reply to an unrelated handoff.
   if (message.info?.role === "user" && parts.length > 1) {
@@ -111,14 +109,7 @@ export function visibleText(
   lang: ChatLanguage = "fr",
   history: readonly ChatMessage[] = [],
 ): string {
-  const text = messageText(message)
-  // Native speech, notifications and lessons also read individual messages
-  // outside the bubble renderer. Never repeat a blocked screen instruction.
-  if (
-    text.includes("open-bot://screen") &&
-    splitScreenHandoff(text).handoff &&
-    isKeyReply(message, keyApprovalIds(history))
-  ) return ""
+  const text = messageText(message, history)
   return answerReplyText(text, lang) ?? text
 }
 
@@ -252,6 +243,23 @@ export function screenCardState(input: {
 export { RESUME_PROMPT, SCREEN_DONE_PROMPT } from "../../../packages/message-sync"
 
 export type ScreenOutcomeKind = "done" | "later"
+
+// A Chat hold can be resumed in either viewer, including the Desktop tab.
+// Keep the independent release controls when its key handoff was removed,
+// without sending a completion for a previous, already finished login.
+export function screenHoldActions(input: {
+  bubbles: TranscriptEntry[]
+  lastHandoff: number
+  outcome: "none" | ScreenOutcomeKind
+  held: boolean
+  fromChat: boolean
+}) {
+  const detachedHold = input.held &&
+    (input.lastHandoff < 0 || input.outcome === "done") &&
+    input.bubbles.some((row, index) =>
+      index > input.lastHandoff && row.message.keyHandoffBlocked)
+  return { detachedHold, notifyOnReturn: input.fromChat && !detachedHold }
+}
 
 export type ScreenOutcomeRecord = {
   stamp: string
@@ -1025,7 +1033,9 @@ export function visibleMessages(
 function guardKeyHandoffs(visible: VisibleMessage[], messages: ChatMessage[]) {
   let approvals: Set<string> | undefined
   for (const [index, message] of visible.entries()) {
-    if (!message.handoff || !message.info?.parentID) continue
+    if (!message.info?.parentID || message.info.role !== "assistant") continue
+    if (!message.handoff && ((message.parts?.length ?? 0) < 2 ||
+        !hasScreenHandoff(visibleTextParts(message.parts)))) continue
     approvals ??= keyApprovalIds(messages)
     if (!isKeyReply(message, approvals)) continue
     // Replace the instruction, including read-aloud text, without changing

@@ -1,5 +1,37 @@
 import { asPlanAnswer } from "../agent-ui/plugin-plan"
 
+type TextPart = {
+  type?: unknown
+  text?: unknown
+  synthetic?: unknown
+  ignored?: unknown
+}
+
+export function visibleTextParts(parts?: readonly TextPart[]) {
+  if (!Array.isArray(parts)) return []
+  return parts.flatMap((part: TextPart) =>
+    part &&
+    !part.synthetic &&
+    !part.ignored &&
+    (!part.type || part.type === "text") &&
+    typeof part.text === "string" &&
+    part.text
+      ? [part.text]
+      : [],
+  )
+}
+
+// A marker may span streamed parts or occupy its own paragraph. Recognize
+// both shapes for filtering, without joining ordinary paragraphs in Chat.
+export function hasScreenHandoff(parts: readonly string[]) {
+  const contains = (text: string) =>
+    text.includes("open-bot://screen") && splitScreenHandoff(text).handoff
+  return (
+    contains(parts.join("")) ||
+    (parts.length > 1 && contains(parts.join("\n\n")))
+  )
+}
+
 /** A question's answer as the thread's next prompt: the control plane posts
  * `[ob-answer:<id>]` + the human wording + delivery rules + a JSON payload.
  * Display keeps only the human wording — the raw prompt is machine text. */

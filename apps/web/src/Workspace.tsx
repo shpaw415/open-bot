@@ -129,6 +129,7 @@ import {
   type SendStatus,
   STALE_TURN_MS,
   screenCardState,
+  screenHoldActions,
   showLivePreview,
   splitPluginCards,
   type TranscriptEntry,
@@ -5564,10 +5565,10 @@ export function Workspace({
     : screen.sessionId === sessionId)
   // The agent still waits on a postponed share of this thread.
   const screenWaiting = lastHandoffOutcome === "later"
-  // A held legacy key handoff can lose its inline frame on upgrade. Keep the
-  // independent controls available without releasing or resuming the screen.
-  const detachedHold = held && (lastHandoff < 0 || lastHandoffOutcome === "done") &&
-    shown.some((row, index) => index > lastHandoff && row.message.keyHandoffBlocked)
+  const { detachedHold, notifyOnReturn } = screenHoldActions({
+    bubbles: shown, lastHandoff, outcome: lastHandoffOutcome, held,
+    fromChat: holdOrigin === "chat",
+  })
   const showHoldActions = (held && touch) || detachedHold
   const screenTitle =
     sessions.find((item) => item.id === sessionId)?.title || THREAD.untitled
@@ -8773,7 +8774,7 @@ export function Workspace({
   // Stage (pane/overlay) hand-back tells the agent when the hold began
   // in the chat; a Desktop-tab hold stays silent, as before.
   function toggleStageControl() {
-    if (held) void releaseControl(holdOrigin === "chat" && !detachedHold)
+    if (held) void releaseControl(notifyOnReturn)
     else void takeControl()
   }
 
@@ -10561,7 +10562,7 @@ export function Workspace({
               disabled={!running || sending || stopping}
               chromeProfiles={chromeProfiles}
               apps={screenApps}
-              notify={control.origin === "chat" && !detachedHold}
+              notify={notifyOnReturn}
               classic={() => viewer.select(false)}
               onClose={closeScreenStage}
             />
@@ -10650,7 +10651,7 @@ export function Workspace({
                   disabled={stopping}
                   chromeProfiles={chromeProfiles}
                   apps={screenApps}
-                  notify={control.origin === "chat"}
+                  notify={notifyOnReturn}
                   classic={() => viewer.select(false)}
                 />
               )

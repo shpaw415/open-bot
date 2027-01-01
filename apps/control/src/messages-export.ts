@@ -1,6 +1,6 @@
 import {
   answerReplyText,
-  splitScreenHandoff,
+  hasScreenHandoff,
 } from "../../../packages/message-sync/chat-text"
 import {
   DIAGNOSTICS,
@@ -162,16 +162,15 @@ export function exportMessages(
     )
     // Reassemble before filtering so a multi-part recall or continuation
     // cannot leave its body behind in a later part.
-    const combined = texts.map((p) => p.text).join("")
+    const strings = texts.map((p) => p.text as string)
+    const combined = strings.join("")
     const clean = withoutRecall(combined)
     const text =
       info.role === "user"
         ? userText(clean)
         : isKeyReply({ info }, approvals) &&
-            (splitScreenHandoff(clean).handoff ||
-              (texts.length > 1 &&
-                splitScreenHandoff(texts.map((p) => p.text).join("\n\n"))
-                  .handoff))
+            (hasScreenHandoff(strings) ||
+              (clean !== combined && hasScreenHandoff([clean])))
           ? "[Plugin key verification requires private entry]"
           : clean
     for (const part of parts) {

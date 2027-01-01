@@ -194,3 +194,34 @@ test("unrelated, quoted, malformed and hidden messages never suppress a real han
     )
   }
 })
+
+test("a split screen link never exposes a key instruction in a whole turn or a single-message page", () => {
+  const parent = user("approved", current)
+  const parts = ["Unsafe instruction ![screen](open-bot:", "//screen)"].map(
+    (text) => ({ type: "text", text }),
+  )
+  const challenge = {
+    ...prompt,
+    parts,
+    info: { ...prompt.info, time: { completed: 1000 } },
+  }
+  for (const history of [
+    [parent, challenge],
+    [{ ...challenge, keyApprovalParent: "approved" }],
+  ]) {
+    for (const project of [transcriptBubbles, createStreamingTranscript()]) {
+      expect(project(history, []).at(-1)?.message).toMatchObject({
+        keyHandoffBlocked: true,
+        text: "",
+        handoff: false,
+        speechSources: [],
+      })
+    }
+    expect(visibleText(history.at(-1) ?? {}, "en", history)).toBe("")
+    expect(freshReply(history, 1000)).toBeNull()
+    expect(chatLesson(history, "key")?.source).toBe("")
+  }
+  expect(
+    visibleText(challenge, "en", [user("approved", "Other"), challenge]),
+  ).toContain("Unsafe instruction")
+})

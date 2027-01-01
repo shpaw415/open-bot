@@ -158,6 +158,26 @@ test("both exports retain validated multiline answers and plan decisions, never 
   }
 })
 
+test("linked screen instructions stay hidden across text part boundaries", () => {
+  for (const parts of [
+    [text(`${marker} ![screen](open-bot:`), text("//screen)")],
+    [text(marker), text("open-bot://screen")],
+  ]) {
+    const history = [
+      {
+        info: { id: "key", role: "user" },
+        parts: [text(browserKeyApproval("sr_aa", new Date().toISOString()))],
+      },
+      { info: { id: "challenge", role: "assistant", parentID: "key" }, parts },
+    ]
+    for (const diagnostics of [false, true]) {
+      const json = JSON.stringify(exportMessages(history, sid, diagnostics))
+      expect(json).not.toContain(marker)
+      expect(json).toContain("private entry")
+    }
+  }
+})
+
 test("recall can be embedded, fragmented or incomplete in legacy text", () => {
   const history = [
     [
