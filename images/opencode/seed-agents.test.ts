@@ -27,6 +27,25 @@ test("the committed skills index in seed AGENTS.md is fresh", () => {
   expect(renderAgents(agents)).toBe(agents)
 })
 
+test("managed tab shares stay separate from personal device prompts", () => {
+  const read = (file: string) => readFileSync(join(seedDir, "skills/desktop", file), "utf8")
+  expect(agents).toContain("skills/desktop/tab-sharing.md")
+  expect(read("SKILL.md")).toContain("[tab sharing](tab-sharing.md)")
+  const guide = read("tab-sharing.md")
+  for (const part of [
+    "share protect SOURCE_ID RECEIVER_ID",
+    "share release SOURCE_ID RECEIVER_ID",
+    "ob-vnc --session SESSION --dialog",
+    "requesting origin",
+    "share.check()",
+    "No background recapture",
+    "Never restart after denial",
+    "owner's device",
+    "separate from any viewer",
+  ]) expect(guide).toContain(part)
+  expect(read("tab-share.js")).toContain("export function createTabShare")
+})
+
 test("screen handoff replaces the website login tools in all agent guidance", () => {
   const read = (name: string) =>
     readFileSync(join(seedDir, "skills", name, "SKILL.md"), "utf8")

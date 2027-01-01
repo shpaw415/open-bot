@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "${1:-}" != "--session" ] || [ -z "${2:-}" ]; then
-  echo "usage: ob-chrome --session SESSION navigate URL | tab [list [--full]|new [URL]|close [N] [--last]|switch N] | newtab URL | tabs [--full] | switch N | closetab [N] [--last] | dialog stay|leave [--text TEXT] | url [--frame[=MATCH]] | back | forward | reload [--fresh] [--frame[=MATCH]] | cache clear [--origin URL] [--cookies] [--reload] | console [--frame] [--level L] [--all | --since ISO|+5m] [--origin URL] [--limit N] [--clear] | network [--frame] [N] [--body] | metrics | dom | eval [--frame[=MATCH]] [--raw] [--timeout SEC] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]" >&2
+  echo "usage: ob-chrome --session SESSION navigate URL | tab [list [--full]|new [URL]|close [N] [--last]|switch N] | share protect SOURCE_ID RECEIVER_ID | share status | share release SOURCE_ID RECEIVER_ID | newtab URL | tabs [--full] | switch N | closetab [N] [--last] | dialog stay|leave [--text TEXT] | url [--frame[=MATCH]] | back | forward | reload [--fresh] [--frame[=MATCH]] | cache clear [--origin URL] [--cookies] [--reload] | console [--frame] [--level L] [--all | --since ISO|+5m] [--origin URL] [--limit N] [--clear] | network [--frame] [N] [--body] | metrics | dom | eval [--frame[=MATCH]] [--raw] [--timeout SEC] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]" >&2
   echo "SESSION is the screen id in the system instructions. Every call prints one JSON line; on a typed receipt exit 1 is a definite refusal, 2 sent-but-unverified, 3 waitable (usage and connection errors exit 1 with no JSON line)." >&2
   echo "       ob-chrome --session SESSION emulate color-scheme light|dark|auto" >&2
   exit 1
@@ -20,6 +20,13 @@ case "$session" in
 esac
 mode=demand
 case "${1:-}" in
+  share)
+    mode=existing
+    case "${2:-}" in
+      protect|release) guard_exclusive=1 ;;
+      status) ;;
+      *) exit 1 ;;
+    esac ;;
   tabs|closetab) mode=existing ;;
   tab)
     case "${2:-list}" in
@@ -64,4 +71,7 @@ case "$port" in
     exit 1
     ;;
 esac
+# Keep tab selection and cleanup reservations under the same managed home
+# as the verified screen bindings, even from a shell with a different HOME.
+export HOME=/home/agent
 exec bun /opt/open-bot/nav/chrome.ts "$port" "$session" "$@"

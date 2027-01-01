@@ -1,5 +1,6 @@
-# Source before resolving a CDP port or VNC host. The shared lock is held
-# through exec and child exit. A switch takes the same lock exclusively.
+# Source before resolving a CDP port or VNC host. The command lock is held
+# through exec and child exit. Profile switches and share protection changes
+# take it exclusively so cleanup cannot race a new reservation.
 # Heal before locking: the control allocator needs this lock too.
 guard_refuse() {
   echo "Screen changed or is reserved. Stop and check the current screen." >&2
@@ -28,7 +29,11 @@ elif ! guard_current $guard_ticket; then
   case "$guard_ticket" in ""|stopped|enrolled) guard_ticket=$next_ticket ;; esac
 fi
 exec 7<"$guard_path.lock"
-flock -s -w 3 7 || guard_refuse
+if [ "${guard_exclusive:-0}" = 1 ]; then
+  flock -x -w 3 7 || guard_refuse
+else
+  flock -s -w 3 7 || guard_refuse
+fi
 [ "$(cat "$guard_path.ticket")" = "$guard_ticket" ] || guard_refuse
 guard_current $guard_ticket || guard_refuse
 guard_free

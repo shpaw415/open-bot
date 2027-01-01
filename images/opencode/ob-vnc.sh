@@ -89,7 +89,7 @@ page_focused() {
 input_gate() {
   [ "$dialog_mode" = 1 ] && return 0
   if page_focused; then return 0; fi
-  printf '%s\n' '{"ok":false,"code":"browser-window-not-focused","hasFocus":false,"hint":"click into the page (ob-page click ID or ob-vnc move/click) and retry once; typing into a native dialog? focus it with ob-vnc focus WINDOW_ID and re-run with --dialog"}'
+  printf '%s\n' '{"ok":false,"code":"browser-window-not-focused","hasFocus":false,"hint":"Check the foreground first. For a requested managed tab share follow desktop/tab-sharing.md and use --dialog on the verified chooser. For page input use ob-chrome tab switch TARGET_ID. For a separate native dialog use ob-vnc focus WINDOW_ID and --dialog."}'
   exit 3
 }
 # Kill the xclip processes serving THIS screen's display only (#207). The old

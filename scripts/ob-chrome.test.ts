@@ -124,6 +124,9 @@ test("the wrapper passes the dialog, tab-close and console argv through untouche
   const box = sandbox()
   try {
     const cases: string[][] = [
+      ["--session", "s1", "share", "protect", "source", "receiver"],
+      ["--session", "s1", "share", "status"],
+      ["--session", "s1", "share", "release", "source", "receiver"],
       ["--session", "s1", "dialog", "stay"],
       ["--session", "s1", "dialog", "leave", "--text", "an answer"],
       ["--session", "s1", "tab", "close", "--last"],
@@ -207,6 +210,9 @@ test("screenless inspection and cleanup never request allocation", async () => {
       "tab rm",
       "tab remove",
       "closetab",
+      "share status",
+      "share protect source receiver",
+      "share release source receiver",
       "viewport",
       "viewport status",
       "viewport off",

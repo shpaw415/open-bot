@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto"
 import { unlinkSync } from "node:fs"
-import { requestMedia } from "./media"
 import {
   boundCdpPort,
   type CdpSocket,
@@ -38,6 +37,7 @@ import {
   writeDesiredViewport,
   writeDialogAnswer,
 } from "./devtools"
+import { requestMedia } from "./media"
 import {
   type DialogInfo,
   type DialogRecord,
@@ -54,6 +54,7 @@ import {
   redactBrowserText,
   redactBrowserUrl,
 } from "./privacy"
+import { isTabId, protectedTabs, shareCommand, shareRole } from "./share-tabs"
 import {
   expectedCssSize,
   orientationOf,
@@ -65,7 +66,7 @@ import {
 } from "./viewport"
 
 export const USAGE =
-  "usage: chrome.ts PORT SESSION navigate URL | tab [list [--full]|new [URL]|close [N] [--last]|switch N] | newtab URL | tabs [--full] | switch N | closetab [N] [--last] | dialog stay|leave [--text TEXT] | url [--frame[=MATCH]] | back | forward | reload [--fresh] [--frame[=MATCH]] | cache clear [--origin URL] [--cookies] [--reload] | console [--frame] [--level L] [--all | --since ISO|+5m] [--origin URL] [--limit N] [--clear] | network [--frame] [N] [--body] | metrics | dom | eval [--frame[=MATCH]] [--raw] [--timeout SECONDS] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]"
+  "usage: chrome.ts PORT SESSION navigate URL | tab [list [--full]|new [URL]|close [N] [--last]|switch N] | share protect SOURCE_ID RECEIVER_ID | share status | share release SOURCE_ID RECEIVER_ID | newtab URL | tabs [--full] | switch N | closetab [N] [--last] | dialog stay|leave [--text TEXT] | url [--frame[=MATCH]] | back | forward | reload [--fresh] [--frame[=MATCH]] | cache clear [--origin URL] [--cookies] [--reload] | console [--frame] [--level L] [--all | --since ISO|+5m] [--origin URL] [--limit N] [--clear] | network [--frame] [N] [--body] | metrics | dom | eval [--frame[=MATCH]] [--raw] [--timeout SECONDS] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]"
 
 export type PageState = {
   url: string
@@ -333,6 +334,7 @@ export type TabLine = {
     url: string
     title: string
     active: boolean
+    shareRole?: "source" | "receiver"
   }[]
 }
 
@@ -352,6 +354,7 @@ export async function tabsLine(
   const targets = await listPageTargets(port)
   const ordered = orderedTabs(targets)
   const active = pickPageTarget(targets, readActiveTabId(session))
+  const pair = await protectedTabs(port, session)
   return {
     tabs: ordered.map((target, index) => ({
       index: index + 1,
@@ -362,14 +365,13 @@ export async function tabsLine(
       url: options.full ? target.url : redactTabUrl(target.url),
       title: target.title,
       active: target.id === active?.id,
+      ...(pair && { shareRole: shareRole(pair, target.id) }),
     })),
   }
 }
 
-// Positional tab numbers stay stable across tab creation: /json/list is
-// newest-first, so the tab namespace reverses it — the oldest tab is 1 and
-// a new tab appends (#215). A fresh active tab can no longer steal
-// `tab close 1`; the id remains the durable handle for removals.
+// Preserve the historical listing order. Chrome may reorder targets on
+// focus changes, including when its native tab chooser brings a tab forward.
 export function orderedTabs(targets: PageTarget[]): PageTarget[] {
   return [...targets].reverse()
 }
@@ -389,6 +391,8 @@ export function matchTab(
     (item) => item.id.toLowerCase() === value.toLowerCase(),
   )
   if (byId) return byId
+  // A vanished target must never resolve to its ID in another tab's title.
+  if (isTabId(value)) return null
   if (/^\d+$/.test(value)) {
     const index = Number(value) - 1
     return targets[index] ?? null
@@ -451,6 +455,13 @@ export type LastTabRefusal = PageState & {
   nextAction: string
 }
 
+type ShareTabRefusal = PageState & {
+  refused: true
+  code: "share_protected"
+  dispatch: "not_sent"
+  note: string
+}
+
 // Closing the last page target exits Chromium: the screen keeps its Xvfb but
 // loses the browser, the emulated viewport and every open page (#302). The
 // guard needs a verified listing — an unreadable one is never read as "one
@@ -477,9 +488,24 @@ export async function closeTab(
   session: string | undefined,
   arg: string,
   options: { last?: boolean } = {},
-): Promise<PageState> {
+): Promise<PageState | ShareTabRefusal | LastTabRefusal> {
   const activeId = readActiveTabId(session)
   const targets = await listPageTargets(port)
+  const pair = await protectedTabs(port, session)
+  if (
+    pair &&
+    (!isTabId(arg) ||
+      !targets.some((t) => t.id === arg) ||
+      shareRole(pair, arg))
+  ) {
+    return {
+      ...shapeState(null),
+      refused: true,
+      dispatch: "not_sent",
+      code: "share_protected",
+      note: "Share tabs are protected. Close only a scratch tab by exact ID. Check share status.",
+    }
+  }
   const target = arg.trim()
     ? matchTab(orderedTabs(targets), arg)
     : pickPageTarget(targets, activeId)
@@ -1404,7 +1430,12 @@ async function networkCmd(
     if (flags.body === true)
       Object.assign(
         out,
-        await fetchBody(session, record.id, record.mime ?? "", record.sessionId),
+        await fetchBody(
+          session,
+          record.id,
+          record.mime ?? "",
+          record.sessionId,
+        ),
       )
     return out
   }
@@ -2146,7 +2177,12 @@ export async function withHeal<T>(
     const message = error instanceof Error ? error.message : String(error)
     // The shell owns a shared execution lock. A repair needs it exclusively.
     // Let the next call revalidate before dispatch instead of replaying.
-    if (!allowHeal || process.env.OB_COMMAND_TICKET || !UNREACHABLE.test(message)) throw error
+    if (
+      !allowHeal ||
+      process.env.OB_COMMAND_TICKET ||
+      !UNREACHABLE.test(message)
+    )
+      throw error
     heal(session)
     checkScreen()
     result = await run()
@@ -2165,8 +2201,12 @@ async function main() {
   // The verb itself arrives as the first positional; every verb that reads
   // positionals wants the rest.
   const args = positional[0] === verb ? positional.slice(1) : positional
-  const existingOnly = verb === "tabs" || verb === "closetab" ||
-    (verb === "viewport" && (!argv[1] || argv[1] === "status" || argv[1] === "off"))
+  const existingOnly =
+    verb === "tabs" ||
+    verb === "closetab" ||
+    verb === "share" ||
+    (verb === "viewport" &&
+      (!argv[1] || argv[1] === "status" || argv[1] === "off"))
   const onScreen = <T>(run: () => Promise<T>) => {
     const bound = () => {
       port = boundCdpPort(session, port)
@@ -2178,7 +2218,9 @@ async function main() {
   let state: PageState | TabLine | Record<string, unknown>
   // Nonzero exits that are typed receipts rather than thrown errors.
   let receiptExit = 0
-  if (verb === "navigate")
+  if (verb === "share")
+    state = await onScreen(() => shareCommand(port, session, argv.slice(1)))
+  else if (verb === "navigate")
     state = await onScreen(() => navigate(port, session, url ?? ""))
   else if (verb === "newtab")
     state = await onScreen(() => newTab(port, session, url ?? ""))
@@ -2251,9 +2293,10 @@ async function main() {
       return requestMedia(eventsDir(session), target.id, epoch, scheme)
     })
   } else if (verb === "viewport")
-    state = argv.length === 2 && argv[1] === "list"
-      ? await viewportCmd(port, session, ["list"])
-      : await onScreen(() => viewportCmd(port, session, argv.slice(1)))
+    state =
+      argv.length === 2 && argv[1] === "list"
+        ? await viewportCmd(port, session, ["list"])
+        : await onScreen(() => viewportCmd(port, session, argv.slice(1)))
   else throw new Error(USAGE)
   // eval --raw: the JSON value alone on the line, no {url, value} envelope.
   if (typeof state === "object" && state !== null && "__raw" in state) {

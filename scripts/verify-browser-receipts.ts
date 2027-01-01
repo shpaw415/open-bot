@@ -4,9 +4,12 @@ import { join } from "node:path"
 const root = join(import.meta.dir, "..")
 const name = `ob-nav-receipts-${crypto.randomUUID().slice(0, 8)}`
 const image = process.env.OB_BROWSER_FIXTURE_IMAGE || "open-bot-opencode:local"
-const fixture = process.argv.includes("--actions")
-  ? "browser-actions-fixture.ts"
-  : "browser-receipts-fixture.ts"
+const sharing = process.argv.includes("--share")
+const fixture = sharing
+  ? "browser-share-fixture.ts"
+  : process.argv.includes("--actions")
+    ? "browser-actions-fixture.ts"
+    : "browser-receipts-fixture.ts"
 async function docker(...args: string[]) {
   const proc = Bun.spawn(["docker", ...args], {
     cwd: root,
@@ -61,6 +64,23 @@ try {
   )
   await docker("exec", name, "chown", "-R", "agent:agent", "/home/agent")
   await docker("cp", `scripts/${fixture}`, `${name}:/tmp/${fixture}`)
+  if (sharing) {
+    for (const [src, dest] of [
+      ["images/opencode/seed/skills/desktop/tab-share.js", "/tmp/tab-share.js"],
+      ["images/opencode/screen-guard.sh", "/opt/open-bot/screen-guard.sh"],
+      ["images/opencode/ob-tab-sweep.sh", "/usr/local/bin/ob-tab-sweep"],
+      ["images/opencode/ob-vnc.sh", "/usr/local/bin/ob-vnc"],
+    ])
+      await docker("cp", src, `${name}:${dest}`)
+    await docker(
+      "exec",
+      name,
+      "chmod",
+      "755",
+      "/usr/local/bin/ob-tab-sweep",
+      "/usr/local/bin/ob-vnc",
+    )
+  }
   await docker(
     "exec",
     name,
@@ -97,17 +117,18 @@ try {
       await Bun.sleep(200)
     }
   }
-  console.log(
-    await docker(
-      "exec",
-      "-u",
-      "agent",
-      name,
-      "bun",
-      `/tmp/${fixture}`,
-      "--baseline",
-    ),
-  )
+  if (!sharing)
+    console.log(
+      await docker(
+        "exec",
+        "-u",
+        "agent",
+        name,
+        "bun",
+        `/tmp/${fixture}`,
+        "--baseline",
+      ),
+    )
   await docker(
     "exec",
     name,

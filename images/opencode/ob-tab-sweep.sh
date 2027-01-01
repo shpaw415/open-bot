@@ -2,7 +2,7 @@
 # ob-tab-sweep — close crashed/frozen Chromium tabs so the CDP ladder stops
 # timing out on them. With --session SESSION only that screen is swept;
 # without arguments every screen is swept, skipping user-held ones.
-# Memory pressure (control-plane sampler) runs the no-argument form.
+# The no-argument form checks all the screens in this desktop.
 set -eu
 
 port_ok() {
@@ -13,7 +13,7 @@ port_ok() {
 }
 
 sweep_port() {
-  bun /opt/open-bot/nav/tab-sweep.ts "$1" || true
+  HOME=/home/agent bun /opt/open-bot/nav/tab-sweep.ts "$1" "$session" || true
 }
 
 if [ "${1:-}" = "--session" ] || [ "${1:-}" = "-s" ]; then
@@ -27,7 +27,7 @@ if [ "${1:-}" = "--session" ] || [ "${1:-}" = "-s" ]; then
     exit 0
   fi
   guard_no_wake=1
-  [ ! -d /run/open-bot/screens/.commands ] || . /opt/open-bot/screen-guard.sh
+  . /opt/open-bot/screen-guard.sh
   port=$(cat "/home/agent/.open-bot/cdp/$session" 2>/dev/null || echo 0)
   if ! port_ok "$port"; then
     echo "no screen for $session" >&2

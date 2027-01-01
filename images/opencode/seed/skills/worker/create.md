@@ -12,7 +12,7 @@ Choose the [execution path](architecture.md) and [bindings](bindings.md) first. 
 | [live-room](socket.md) | Add owner sessions to the counter |
 | [occupancy](rooms.md) | Track count and peak with optional decrement, resets and [v2 sockets](socket.md) |
 
-For new plugins follow [the directive guide](../plugin-creator/directive.md). Honor an explicit effort in the current request or ask for it. Wait for Start development on the current plugin plan before copying a starter. Check for an existing solution with `ob-plugin search` and record the agreed scope, inputs, effects and grant boundaries in `DIRECTIVE.md` before coding. Use a new checkout. For example, from the desktop shell.
+For new plugins follow [the directive guide](../plugin-creator/directive.md). Honor an explicit effort in the current request. Default to medium. Proceed after a brief plan for a clear build request. For plan-only requests stop before copying a starter. Respect requested approvals and existing plan cards. Check for an existing solution with `ob-plugin search` and record the agreed scope, inputs, effects and grant boundaries in `DIRECTIVE.md` before coding. Use a new checkout. For example, from the desktop shell.
 
 ```sh
 base="$HOME/.config/opencode/skills/worker/examples"
