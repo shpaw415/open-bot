@@ -15,6 +15,8 @@ SESSION is the screen id in this thread's system instructions.
 
 Put the files under `/home/agent/workspace`. Use relative URLs (`style.css`, `./app.js`), not root-absolute `/style.css`. For plugins, follow [the reviewed simulator and capture workflow](../plugin-creator/testing.md). A raw React server entry lacks the build and dashboard bridge. Keep `ob-preview` for standalone pages.
 
+Write browser logic in strict TypeScript or TSX. For a static preview, keep the source and rebuild the JavaScript after edits, for example `bun build ./src/app.ts --target browser --outfile ./site/app.js`. Serve `site/` and reference `./app.js` from the HTML.
+
 ## Site or design
 
 One command starts the dev server. It watches the directory and reloads the page when files change. If it is already serving that directory, it stays up. Do not start it again on every edit.
