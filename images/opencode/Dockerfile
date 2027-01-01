@@ -18,7 +18,7 @@ RUN bun build packages/plugin-build/src/cli.ts --target=bun --outfile react-buil
     && bun build packages/plugin-build/src/new.ts --target=bun --outfile react-new.js
 COPY packages/plugin-server/ packages/plugin-server/
 COPY packages/nav-dom/ packages/nav-dom/
-COPY apps/control/src/plugin-frame-bridge.ts apps/control/src/plugin-frame-proxy.ts apps/control/src/plugin-media-shim.ts apps/control/src/plugin-db-engine.ts apps/control/src/plugin-db-process.ts apps/control/src/
+COPY apps/control/src/plugin-frame-bridge.ts apps/control/src/plugin-frame-proxy.ts apps/control/src/plugin-media-shim.ts apps/control/src/plugin-tab-stream-shim.ts apps/control/src/plugin-db-engine.ts apps/control/src/plugin-db-process.ts apps/control/src/
 COPY apps/control/src/plugin-artifact.ts apps/control/src/env.ts apps/control/src/http-error.ts apps/control/src/
 COPY apps/web/src/plugin-storage.ts apps/web/src/
 COPY apps/web/src/theme-studio/ apps/web/src/theme-studio/
