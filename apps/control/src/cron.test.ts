@@ -69,6 +69,8 @@ describe("cron publish", () => {
     }], started)
     expect(summary([text("Reading"), { type: "tool" }, text(ask)])).toBe(ask)
     expect(summary([text("Reading"), { ...text(ask), phase: "final_answer" }])).toBe(ask)
+    for (const empty of ["", "  "])
+      expect(summary([text(ask), { ...text(empty), phase: "final_answer" }])).toBeNull()
     expect(summary([{ ...text(ask), phase: "final_answer" }, text("trailing")])).toContain("invalide")
     expect(summary([text("Reading"), text(ask)])).toContain("invalide")
     expect(summary([text(ask), text(ask)])).toContain("invalide")

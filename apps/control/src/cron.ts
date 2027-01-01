@@ -593,13 +593,13 @@ function messageText(message: unknown, finalReply = false): string {
       continue
     }
     if (part.type && part.type !== "text") continue
-    if (typeof part.text !== "string" || !part.text) continue
     if (finalReply && part.phase === "commentary") continue
+    // Even an empty final answer supersedes earlier text and decisions.
     if (finalReply && part.phase === "final_answer" && !phased) {
       lines.length = 0
       phased = true
     }
-    lines.push(part.text)
+    if (typeof part.text === "string" && part.text) lines.push(part.text)
   }
   return lines.join("\n\n")
 }
