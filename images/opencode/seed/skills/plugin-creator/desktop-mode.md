@@ -31,10 +31,12 @@ Layout requests return `Promise<true>` on acceptance. Initiate layout and naviga
 
 ### Example for an optional snap button
 
-Call `const dispose = await bindSnap(window.openbot, button, message)` after rendering a button and a status element. Call `dispose()` when removing them. The rest of the UI should work independently.
+Copy the [SDK types](panels.md) beside this TypeScript module. Call `const dispose = await bindSnap(window.openbot, button, message)` after rendering a button and a status element. Call `dispose()` when removing them. The rest of the UI should work independently.
 
-```js
-async function bindSnap(ob, button, message) {
+```ts
+import type { OpenBot, WindowState } from "./sdk"
+
+async function bindSnap(ob: OpenBot | undefined, button: HTMLButtonElement, message: HTMLElement) {
   button.hidden = true
   if (!ob?.window) return () => {}
   try {
@@ -42,11 +44,11 @@ async function bindSnap(ob, button, message) {
   } catch {
     return () => {}
   }
-  function render(state) {
+  const render = (state: WindowState | null) => {
     button.hidden = !ob.supports("window.snap")
     button.disabled = !state?.active || !state.visible
   }
-  async function snap() {
+  const snap = async () => {
     try {
       await ob.window.snap("right")
       message.textContent = ""

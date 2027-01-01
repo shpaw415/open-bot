@@ -14,7 +14,15 @@ const seedDir = join(import.meta.dir, "seed")
 const agents = readFileSync(agentsPath, "utf8")
 const opencode = JSON.parse(
   readFileSync(join(seedDir, "opencode.json"), "utf8"),
-) as { agent: { build: { prompt: string } } }
+) as { instructions: string[]; agent: { build: { prompt: string } } }
+
+function expectTypedCode(prompt: string) {
+  expect(prompt).toContain(
+    "In every persona, always write code and scripts in a statically typed language",
+  )
+  expect(prompt).toContain("strict TypeScript")
+  expect(prompt).toContain("Rust or Blood for compiled programs")
+}
 
 test("every seed skill appears in the generated skills index", () => {
   const index = buildIndex()
@@ -25,6 +33,39 @@ test("every seed skill appears in the generated skills index", () => {
 
 test("the committed skills index in seed AGENTS.md is fresh", () => {
   expect(renderAgents(agents)).toBe(agents)
+})
+
+test("the build prompt and standing instructions require typed source across personas", () => {
+  expect(opencode.instructions).toContain("/home/agent/.config/opencode/AGENTS.md")
+  expectTypedCode(opencode.agent.build.prompt)
+  expect(opencode.agent.build.prompt).toContain("strict TypeScript for JavaScript targets")
+  const rule = agents.split("<!-- skills:auto:start")[0]
+  expectTypedCode(rule)
+  expect(rule).toContain("inline snippets, one-offs, tools, scheduled jobs and delegated work")
+  expect(rule).toContain("requires JavaScript, compile it from TypeScript")
+  expect(rule).toContain("Never fall back to untyped source")
+  expect(rule).toContain("run the type checker when available and permitted")
+})
+
+test("automation and Worker guides keep new logic in TypeScript", () => {
+  const read = (file: string) => readFileSync(join(seedDir, "skills", file), "utf8")
+  const cron = read("cron/SKILL.md")
+  const tools = read("plugin-creator/tools-cron.md")
+  const worker = read("worker/create.md")
+  const help = Bun.spawnSync(
+    ["sh", join(import.meta.dir, "../../scripts/ob-cron.sh"), "--help"],
+    { env: { OPEN_BOT_LLM_TOKEN: "unused" } },
+  )
+  expect(help.exitCode).toBe(0)
+  for (const guide of [cron, help.stderr.toString()]) {
+    expect(guide).toContain('--script "bun /home/agent/workspace/check-plugin.ts"')
+    expect(guide).not.toMatch(/--script [^\n]*\.sh\b/)
+  }
+  expect(tools).toContain("strict TypeScript")
+  expect(tools).not.toMatch(/Plain JS or shell|bash filter/i)
+  expect(read("plugin-creator/review.md")).toContain("Require a fix for new untyped logic")
+  expect(worker).toContain("strict TypeScript module")
+  expect(worker).not.toContain("JS or TS")
 })
 
 test("screen handoff replaces the website login tools in all agent guidance", () => {
@@ -174,8 +215,10 @@ test("Team mode advertises the team skill on boot and live switches only", () =>
     expect(team).toContain("- `team` — Team mode is enabled. Load")
     expect(team).toContain("Team Packs")
     expect(team).toContain("- `ui` —")
-    for (const installed of [personal, team])
+    for (const installed of [personal, team]) {
+      expectTypedCode(installed)
       expect(installed.match(/^- `passwords` — .*ob-password/gm)).toHaveLength(1)
+    }
     appendFileSync(path, "\nExtra instructions\n")
     expect(render("personal")).toBe(personal + "\nExtra instructions\n")
     expect(render("team")).toBe(team + "\nExtra instructions\n")
