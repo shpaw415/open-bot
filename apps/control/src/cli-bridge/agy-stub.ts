@@ -190,6 +190,14 @@ for await (const chunk of process.stdin) {
         }
         const answer = process.env.STUB_AGY_REPLY ?? `[${sessionId}] ${text}`
         const finish = () => {
+          if (process.env.STUB_AUTOMATION)
+            notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Checking first." },
+              },
+            })
           // A tool call is announced, then updated: reported once. Only
           // when asked (STUB_TOOLS): older tests count notifications.
           for (const status of process.env.STUB_TOOLS

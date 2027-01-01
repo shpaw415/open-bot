@@ -49,6 +49,7 @@ import {
   cliProviders,
   completionBody,
   completionChunk,
+  CRON_FINAL_REPLY,
   flattenMessages,
   localTitle,
   looksLoggedOut,
@@ -586,6 +587,7 @@ function sessionKeyFor(
     .update(
       JSON.stringify([
         threadSessionId,
+        opts.finalOnly,
         base,
         persona,
         // A session holds these instructions at startup even while the
@@ -709,6 +711,7 @@ async function runSession(
     model: route.model.cliModel,
     effort,
     scope,
+    finalOnly: opts.finalOnly,
   }
   const threadSessionId = threadSessionIdFromSystem(flat.system)
   const key = sessionKeyFor(
@@ -830,9 +833,15 @@ async function runSession(
     session.onDelta = (text) => {
       sawDelta = true
       streamed += text
-      handlers.onDelta(text)
+      if (!opts.finalOnly) handlers.onDelta(text)
     }
-    session.onActivity = activity.emit
+    session.onActivity = (event) => {
+      // ACP supplies chunks without message IDs. A new tool call ends
+      // the preamble. Repeated status updates do not start another call.
+      const before = activity.size
+      activity.emit(event)
+      if (opts.finalOnly && activity.size > before) streamed = ""
+    }
 
     // A prompt ends its turn on cancel; a harness that does not answer
     // it loses its process, and the turn with it.
@@ -856,6 +865,13 @@ async function runSession(
     const result = await session.prompt(prompt, ask).finally(() => settle?.())
     if (handlers.signal.aborted || result.stopReason === "cancelled") {
       throw new BridgeError(499, "request aborted")
+    }
+    if (opts.finalOnly) {
+      streamed = result.finalText || streamed
+      if (!streamed.trim())
+        throw new BridgeError(502, `${route.provider.label} ended the automation without a final reply`)
+      sawDelta = true
+      handlers.onDelta(streamed)
     }
     // An agent refused a skill often gives up without a word: the
     // refusal is the answer, not a failed turn.
@@ -999,6 +1015,7 @@ const scoped = (scope: PersonaScope | undefined) =>
   Boolean(scope && (scope.skills !== null || scope.mcp !== null))
 
 type RunOpts = Required<Pick<BridgeOptions, "workspace">> & {
+  finalOnly?: boolean
   env: Record<string, string | undefined>
   // How the turn was served, for the run's log line.
   trace?: Record<string, unknown>
@@ -1017,9 +1034,11 @@ async function runCli(
 ): Promise<RunOutcome> {
   const flat = flattenMessages(body.messages)
   const threadSessionId = threadSessionIdFromSystem(flat.system)
-  const runOpts = threadSessionId
-    ? { ...opts, env: { ...opts.env, OPEN_BOT_SESSION_ID: threadSessionId } }
-    : opts
+  const runOpts = {
+    ...opts,
+    finalOnly: flat.system.includes(CRON_FINAL_REPLY),
+    env: threadSessionId ? { ...opts.env, OPEN_BOT_SESSION_ID: threadSessionId } : opts.env,
+  }
   const effortRaw =
     typeof body.reasoning_effort === "string"
       ? body.reasoning_effort
@@ -1261,7 +1280,12 @@ async function runOnce(
             // non-json line
           }
         }
+        const before = activity.size
         headlessActivity(route.provider.id, line, activity.emit)
+        if (opts.finalOnly && activity.size > before) {
+          streamed = ""
+          assistantTexts.length = 0
+        }
         const event = parse(line)
         if (!event && line.trim()) {
           stdoutTail = `${stdoutTail}${line}\n`.slice(-2000)
@@ -1269,8 +1293,8 @@ async function runOnce(
         if (event?.delta) {
           sawDelta = true
           streamed += event.delta
-          handlers.onDelta(event.delta)
-        } else if (event?.assistantText) {
+          if (!opts.finalOnly) handlers.onDelta(event.delta)
+        } else if (event?.assistantText && (!opts.finalOnly || activity.size === before)) {
           assistantTexts.push(event.assistantText)
         } else if (event?.result) {
           result = event.result
@@ -1292,9 +1316,11 @@ async function runOnce(
     const code = await proc.exited
     await stderrDone
     if (handlers.signal.aborted) throw new BridgeError(499, "request aborted")
-    const fallback = sawDelta
-      ? streamed
-      : assistantTexts.join("") || result?.text || ""
+    const fallback = opts.finalOnly
+      ? result?.text || assistantTexts.at(-1) || streamed
+      : sawDelta
+        ? streamed
+        : assistantTexts.join("") || result?.text || ""
     if (result?.isError) {
       // A failed run whose own words say it needs a sign-in is a
       // logged-out CLI (Antigravity reports one as an error result).
@@ -1340,7 +1366,9 @@ async function runOnce(
         `${route.provider.label} is not logged in. Open Config → Providers and log in.`,
       )
     }
-    if (!sawDelta && fallback) handlers.onDelta(fallback)
+    if (opts.finalOnly && !fallback.trim())
+      throw new BridgeError(502, `${route.provider.label} ended the automation without a final reply`)
+    if ((opts.finalOnly || !sawDelta) && fallback) handlers.onDelta(fallback)
     return { text: fallback, usage: result?.usage }
   } finally {
     handlers.signal.removeEventListener("abort", onAbort)

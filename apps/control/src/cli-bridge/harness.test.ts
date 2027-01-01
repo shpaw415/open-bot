@@ -23,6 +23,7 @@ import {
   rememberedHarnessModels,
 } from "./harness"
 import { createBridgeFetch, refusalNote, refusalReply } from "./server"
+import { CRON_FINAL_REPLY } from "./providers"
 import type { OpenedSession } from "./session"
 
 const dir = mkdtempSync(join(tmpdir(), "ob-harness-"))
@@ -502,6 +503,40 @@ test("the bridge reports safe activity separately from replies on every transpor
     )
     expect(ofDelta(out.body, "content")).toBe(reply)
   }
+})
+
+test("#673 automation replies use provider boundaries, keep tool activity and never replay commentary", async () => {
+  const marker = '[ob-ask]{"kind":"decision","title":"Pick","question":"Which?","options":["a","b","c"]}'
+  const extra = { STUB_AUTOMATION: marker }
+  const system = { role: "system", content: CRON_FINAL_REPLY }
+  const model = "gpt-6.2-sol"
+  for (const provider of [model, "haiku", "default"]) {
+    const out = await stream({ model: provider, messages: [system, user("run")] }, extra)
+    expect(ofDelta(out.body, "content")).toBe(marker)
+    expectActivity(ofDelta(out.body, "reasoning_content"), "bash", "Run command", "ls -la")
+  }
+  const ask = await completions(extra)
+  const first = [system, user("COMPLETED_ONLY")]
+  expect(answer(await ask({ model, messages: first }))).toBe(marker)
+  expect(answer(await ask({ model, messages: [...first, reply(marker), user("UNPHASED")] }))).toBe(marker)
+  const turns = launches("codex").filter((r) => r.turnStart)
+  expect(turns.at(-1)?.pid).toBe(turns.at(-2)?.pid)
+  const empty = await ask({ model, messages: [system, user("ONLY_PROGRESS")] })
+  expect(empty.status).toBe(502)
+  expect(JSON.stringify(empty.body)).not.toContain("Checking first.")
+  expect(launches("codex").filter((r) => r.prompt?.includes("ONLY_PROGRESS"))).toHaveLength(1)
+  // A copied instruction in user data never changes ordinary chat streaming.
+  const ordinary = await stream({ model, messages: [user(CRON_FINAL_REPLY)] }, extra)
+  expect(ofDelta(ordinary.body, "content")).toBe("Checking first." + marker)
+  const headless = await completions({ ...extra, OPEN_BOT_CLI_TRANSPORT: "headless" })
+  expect(answer(await headless({ model: "haiku", messages: first }))).toBe(marker)
+  const agy = join(dir, "agy-cron")
+  writeFileSync(agy, `#!/bin/sh\nexec bun '${join(import.meta.dir, "agy-stub.ts")}' "$@"\n`, { mode: 0o755 })
+  const acp = await completions({
+    ...extra, OPEN_BOT_AGY_BIN: agy,
+    STUB_TOOLS: "1", STUB_AGY_REPLY: marker,
+  })
+  expect(answer(await acp({ model: "gemini-4-hydrogen-high", messages: first }))).toBe(marker)
 })
 
 test("a non-streaming answer carries the same activity", async () => {

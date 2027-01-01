@@ -37,6 +37,8 @@ export type SessionBlock =
 export type SessionTurnResult = {
   stopReason?: string
   usage?: Usage
+  // Some transports supply the final answer separately from progress deltas.
+  finalText?: string
 }
 
 export type SessionHandle = {
@@ -66,6 +68,7 @@ export type SessionOpenOptions = {
   // The desktop's opencode.json, for its MCP servers.
   config: unknown
   systemPrompt: string
+  finalOnly?: boolean
   model: string | null
   effort: string | undefined
   // The persona's scope for the thread, when it restricts anything.

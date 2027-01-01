@@ -5,6 +5,8 @@ import { join } from "node:path"
 import { openDatabase, type QuestionSpec } from "@open-bot/db"
 import { askLine, parseQuestion, questionAnswer } from "./agent-questions"
 import { fireCronJob, settleCronNotices, supervised } from "./cron"
+import { CRON_FINAL_REPLY } from "./cli-bridge/providers"
+import { EventHub } from "./events"
 import * as docker from "./docker"
 import { sha256 } from "./passwords"
 import * as screens from "./screens"
@@ -322,6 +324,75 @@ test("one popup across devices; deferral preserves pending state; exactly one si
   }
 })
 
+test("#673 only a standalone final decision creates a notification, malformed requests never become previews", async () => {
+  const db = openDatabase(":memory:")
+  seed(db)
+  const notice = db.cronNoticeById("run")!
+  const decision = { ...spec, kind: "decision", options: ["Publish", "Edit", "Cancel"], recommended: 2 }
+  const ask = `[ob-ask]${JSON.stringify(decision)}`
+  const parts: Record<string, unknown>[] = [
+    { type: "text", text: "Checking records. ".repeat(600) },
+    { type: "tool", state: { output: marker } },
+    { type: "text", text: "One more check.", phase: "commentary" },
+    { type: "text", text: ask, phase: "final_answer" },
+    { type: "text", text: marker, synthetic: true },
+  ]
+  const posted: string[] = []
+  const hub = new EventHub(async () => null)
+  const events = spyOn(hub, "emit")
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path.endsWith("/message"))
+        return Response.json([{
+          info: { role: "assistant", id: "final", finish: "stop", time: { created: Date.now(), completed: Date.now() } },
+          parts,
+        }])
+      if (path.endsWith("/prompt_async")) posted.push((await req.json()).parts[0].text)
+      return Response.json({})
+    },
+  })
+  const mocks = [
+    spyOn(docker, "desktopPhase").mockResolvedValue("running"),
+    spyOn(docker, "endpoint").mockResolvedValue(upstream.url.origin),
+    spyOn(screens, "stopThreadScreen").mockResolvedValue(undefined),
+  ]
+  try {
+    await settleCronNotices(db, hub)
+    await settleCronNotices(db, hub)
+    expect(db.latestRunQuestion("cron", "run")).toMatchObject({
+      spec: decision, threadId: "thread", messageId: "final", state: "pending",
+    })
+    expect(db.claimCronNotices("u")).toEqual([])
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).not.toContain("Checking records")
+    for (const [id, text] of [
+      ["choice", ask.replace('"decision"', '"choice"')],
+      ["mixed", "Checking first." + ask],
+      ["long", "A".repeat(8100) + ask],
+      ["malformed", "[ob-ask]{bad"],
+      ["trailing", ask + " trailing prose"],
+      ["guard", ask],
+    ] as const) {
+      db.createCronNotice({ ...notice, id, jobId: id, jobName: id === "guard" ? "plugin:test:guard" : id })
+      parts.splice(0, parts.length, { type: "text", text })
+      await settleCronNotices(db, hub)
+      expect(db.latestRunQuestion("cron", id)).toBeFalsy()
+      const summary = db.cronNoticeById(id)?.summary
+      expect(summary).toContain("Demande de décision invalide")
+      expect(summary).toContain("decision")
+      expect(summary).not.toContain("[ob-ask]")
+      expect(posted.at(-1)).toContain(summary!)
+    }
+    expect(events.mock.calls.filter(([, e]) => e.type === "questions.changed")).toHaveLength(1)
+  } finally {
+    for (const mock of mocks) mock.mockRestore()
+    upstream.stop(true)
+    db.close()
+  }
+})
+
 test("a paused run survives restart and a lost continuation receipt without resending approval", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ob-questions-"))
   const file = join(dir, "test.sqlite")
@@ -339,6 +410,7 @@ test("a paused run survives restart and a lost continuation receipt without rese
   const messages: unknown[] = [assistant("ask", marker)]
   const records: string[] = []
   let dispatches = 0
+  let resumeSystem = ""
   let reads = 0
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
@@ -352,10 +424,12 @@ test("a paused run survives restart and a lost continuation receipt without rese
           parts: { text: string }[]
           noReply?: boolean
           model?: { modelID: string }
+          system: string
         }
         if (body.noReply) records.push(body.parts[0]?.text ?? "")
         else {
           dispatches++
+          resumeSystem = body.system
           if (
             path !== "/session/child/prompt_async" ||
             body.model?.modelID !== "m"
@@ -401,6 +475,7 @@ test("a paused run survives restart and a lost continuation receipt without rese
     messages.push(assistant("done", "Report published"))
     await settleCronNotices(db)
     expect(dispatches).toBe(1)
+    expect(resumeSystem).toContain(CRON_FINAL_REPLY)
     expect(records).toHaveLength(3)
     expect(records[1]).toContain("Approuvé une fois")
     expect(db.claimCronNotices("u")[0]?.summary).toBe("Report published")

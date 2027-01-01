@@ -321,7 +321,7 @@ async function openClaudeSession(
       if (inner?.type === "message_start")
         state.synthetic = inner.message?.model === "<synthetic>"
     }
-    if (review && raw?.type === "assistant") {
+    if ((review || opts.finalOnly) && raw?.type === "assistant") {
       const content = (raw.message as { content?: unknown } | undefined)
         ?.content
       if (
@@ -333,8 +333,16 @@ async function openClaudeSession(
             (block as { type?: unknown }).type === "tool_use",
         )
       ) {
-        state.toolUsed = true
-        session.cancel()
+        if (review) {
+          state.toolUsed = true
+          session.cancel()
+        } else if (state.turn) {
+          // The assistant envelope can contain both a preamble and tool_use.
+          state.turn.deltas = ""
+          state.turn.texts.length = 0
+          if (session.onActivity) claudeActivity(raw, session.onActivity)
+          return
+        }
       }
     }
     if (raw && session.onActivity) claudeActivity(raw, session.onActivity)
@@ -434,7 +442,13 @@ async function openClaudeSession(
     ) {
       turn.reject(notLoggedIn("Claude Code"))
     } else {
-      turn.resolve({ stopReason: "end_turn", usage: event.result.usage })
+      turn.resolve({
+        stopReason: "end_turn",
+        usage: event.result.usage,
+        ...(opts.finalOnly && !state.synthetic
+          ? { finalText: event.result.text || turn.texts.at(-1) }
+          : {}),
+      })
     }
   }
   const stdoutDone = (async () => {
@@ -679,14 +693,23 @@ async function openMuseSession(
       if (slot.turnId && row.turnId && row.turnId !== slot.turnId) return
       if (method === "item/started" && row.item?.kind === "agentMessage") {
         const id = row.item.itemId ?? row.item.id
-        if (typeof id === "string") slot.messages.add(id)
+        if (typeof id === "string") {
+          if (opts.finalOnly && !slot.messages.has(id)) {
+            slot.messages.clear()
+            slot.deltas = ""
+          }
+          slot.messages.add(id)
+        }
       } else if (
         (method === "item/started" ||
           method === "item/updated" ||
           method === "item/completed") &&
         session.onActivity
       ) {
-        museActivity(method, row, session.onActivity)
+        museActivity(method, row, (event) => {
+          if (opts.finalOnly && method === "item/started") slot.deltas = ""
+          session.onActivity?.(event)
+        })
       } else if (method === "item/delta") {
         const text =
           typeof row.itemId === "string" &&
@@ -717,7 +740,10 @@ async function openMuseSession(
           )
         else if (!slot.deltas)
           slot.reject(new Error("Muse ended the turn without a reply"))
-        else slot.resolve({ stopReason: "end_turn" })
+        else slot.resolve({
+          stopReason: "end_turn",
+          ...(opts.finalOnly ? { finalText: slot.deltas } : {}),
+        })
       }
     },
     // Nobody can answer for the user in a headless turn: tool use is
@@ -1277,7 +1303,7 @@ function ensureCodexMessage(slot: CodexSlot, id: string): CodexMessageBuffer {
   return buf
 }
 
-function selectCodexReviewReply(slot: CodexSlot): string {
+function selectCodexFinalReply(slot: CodexSlot): string {
   const textFor = (id: string) => {
     const buf = slot.messages.get(id)
     if (!buf) return ""
@@ -1307,6 +1333,7 @@ async function openCodexSession(
   onStage?: (stage: ReviewErrorStage) => void,
 ): Promise<OpenedSession> {
   const bin = opts.env.OPEN_BOT_CODEX_BIN || "codex"
+  const collectReply = review || opts.finalOnly
   const timeoutMs = setupTimeout(opts.env)
   const state = { live: true, slot: null as CodexSlot | null }
   let threadId: string | null = null
@@ -1366,10 +1393,16 @@ async function openCodexSession(
             slot.error = row.error.message
         }
         if (slot && session.onActivity)
-          codexActivity(method, row.item, session.onActivity)
+          codexActivity(method, row.item, (event) => {
+            if (opts.finalOnly && method === "item/started") {
+              slot.messages.clear()
+              slot.messageOrder.length = 0
+            }
+            session.onActivity?.(event)
+          })
         if (!slot) return
         if (
-          review &&
+          collectReply &&
           method === "item/started" &&
           row.item?.type === "agentMessage"
         ) {
@@ -1381,7 +1414,7 @@ async function openCodexSession(
           return
         }
         if (
-          review &&
+          collectReply &&
           method === "item/completed" &&
           row.item?.type === "agentMessage"
         ) {
@@ -1398,7 +1431,7 @@ async function openCodexSession(
           method === "item/agentMessage/delta" &&
           typeof row.delta === "string"
         ) {
-          if (review) {
+          if (collectReply) {
             const buf = ensureCodexMessage(
               slot,
               textOf(row.itemId) ?? "__default__",
@@ -1421,8 +1454,8 @@ async function openCodexSession(
             slot.reject(
               classifyCodexTurnError(terminalError, slot.error, review),
             )
-          } else if (review) {
-            const replyText = selectCodexReviewReply(slot)
+          } else if (collectReply) {
+            const replyText = selectCodexFinalReply(slot)
             if (!replyText)
               slot.reject(
                 new SessionTurnError("Codex ended the turn without a reply", {

@@ -16,6 +16,7 @@ import {
   questionRecord,
 } from "./agent-questions"
 import { readBoundedText } from "./body-limit"
+import { CRON_FINAL_REPLY } from "./cli-bridge/providers"
 import { wakeDesktop } from "./desktop-wake"
 import { noteCronRunSession } from "./ui-control"
 import {
@@ -495,7 +496,11 @@ export function cronRunBody(input: {
   scriptOutput?: string
   scriptExit?: number | null
 }) {
-  const system = [input.screenSystem, input.personaLine]
+  const system = [
+    input.screenSystem,
+    GUARD_JOB_RE.test(input.name) ? null : CRON_FINAL_REPLY,
+    input.personaLine,
+  ]
     .filter((item): item is string => Boolean(item))
     .join("\n\n")
   const body: {
@@ -569,25 +574,34 @@ function clip(text: string): string {
   return `${trimmed.slice(0, SUMMARY_LIMIT - 1)}…`
 }
 
-function messageText(message: unknown): string {
+const INVALID_DECISION =
+  "Demande de décision invalide. Aucune autorisation accordée. Le résultat final doit contenir uniquement le marqueur et un objet JSON valide. Pour 2 à 8 options, utilisez le type « decision »."
+
+function messageText(message: unknown, finalReply = false): string {
   if (!message || typeof message !== "object") return ""
   const parts = (message as { parts?: unknown }).parts
   if (!Array.isArray(parts)) return ""
-  return parts
-    .filter((part): part is { text: string } => {
-      if (!part || typeof part !== "object") return false
-      const row = part as {
-        type?: string
-        text?: string
-        synthetic?: boolean
-        ignored?: boolean
-      }
-      if (row.synthetic || row.ignored) return false
-      if (row.type && row.type !== "text") return false
-      return typeof row.text === "string" && row.text.length > 0
-    })
-    .map((part) => part.text)
-    .join("\n\n")
+  // Only an explicit boundary separates a tool preamble from the reply.
+  // Adjacent plain text parts still form one answer, including any prose.
+  const lines: string[] = []
+  let phased = false
+  for (const part of parts) {
+    if (!part || part.ignored || part.synthetic) continue
+    if (finalReply && part.type === "tool") {
+      lines.length = 0
+      phased = false
+      continue
+    }
+    if (part.type && part.type !== "text") continue
+    if (typeof part.text !== "string" || !part.text) continue
+    if (finalReply && part.phase === "commentary") continue
+    if (finalReply && part.phase === "final_answer" && !phased) {
+      lines.length = 0
+      phased = true
+    }
+    lines.push(part.text)
+  }
+  return lines.join("\n\n")
 }
 
 /** Last finished assistant reply posted after the cron prompt. */
@@ -604,17 +618,23 @@ export function publishedSummary(
         info?: {
           role?: string
           summary?: unknown
+          error?: unknown
+          finish?: string
           time?: { created?: number; completed?: number }
         }
       }
     ).info
     if (!info || info.role !== "assistant" || info.summary === true) continue
-    if (info.time?.completed == null) continue
+    if (info.time?.completed == null || info.error || info.finish === "tool-calls") continue
     const created = info.time.created ?? 0
     if (created < afterMs - 5_000) continue
-    const text = messageText(message).trim()
+    const text = messageText(message, true).trim()
     if (!text) continue
-    if (!best || created >= best.at) best = { at: created, text }
+    if (!best || created >= best.at) {
+      const invalid = text.includes(ASK_MARKER) &&
+        ((info.finish != null && info.finish !== "stop") || !parseQuestion(text))
+      best = { at: created, text: invalid ? INVALID_DECISION : text }
+    }
   }
   return best ? clip(best.text) : null
 }
@@ -1049,6 +1069,7 @@ async function resumeCronRun(
     parts: [{ type: "text", text: continuation(q) }],
     system: [
       screen,
+      CRON_FINAL_REPLY,
       ASK_GUIDE,
       personaLine,
     ]
@@ -1500,7 +1521,7 @@ async function settleCronNotice(
         }
         return { done: true, busy: false }
       }
-      text = "Demande de décision invalide. Aucune autorisation accordée."
+      text = INVALID_DECISION
     }
     await postCronResult(base, headers, delivery, current.jobName, text)
     // An accepted post must be receipted even if the account was disabled

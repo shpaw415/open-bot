@@ -14,6 +14,12 @@ Control's `HarnessSteps` handles fragments on the per-user event pump and sends 
 
 OpenCode can turn reasoning into assistant text on a model change. The desktop’s seeded `tool-guards.ts` plugin filters CLI assistant reasoning from the model view before OpenCode converts messages or compacts history. This also handles legacy `[tool]` events. Saved dashboard steps, native reasoning, tool results and literal examples in chat text stay intact.
 
+## Automation results
+
+Control marks the initial prompt and each answer continuation for an ordinary cron job. The CLI bridge keeps tool activity separate and publishes the final answer once. It uses Codex message phases, Claude Code’s final result, Muse message boundaries and tool events when only text chunks are available. The saved reply and the next turn’s conversation fingerprint must agree. Ordinary chat still streams progress.
+
+The scheduler checks the whole final reply before clipping the preview. Only a standalone, valid `[ob-ask]` object creates a request. Mixed prose and malformed decisions produce an explicit result without echoing the payload. Check the persisted reply with `bun scripts/verify-harness-transfer.ts`. Roll out control and the rebuilt desktop together.
+
 ## Switching providers
 
 Switch between turns in the same dashboard conversation. The first turn on a CLI receives the available OpenCode transcript and supported images. A return to a live CLI session sends only the intervening exchanges and the new request. This preserves its own tool context. The bridge requires a matching thread ID, launch settings, and conversation prefix ending in a completed reply. The session must be idle. A changed project, screen hold, persona or catalog can require a fresh session. After eviction, a restart, a fork or history compaction, a new session receives the available history, including any summary supplied by OpenCode.

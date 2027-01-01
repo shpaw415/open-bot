@@ -37,7 +37,7 @@ if (process.argv[2] !== "--inside") {
 }
 
 const bridge = "/opt/open-bot/cli-bridge"
-const { mergeCliProviderConfig } = await import(`${bridge}/providers.ts`)
+const { CRON_FINAL_REPLY, mergeCliProviderConfig } = await import(`${bridge}/providers.ts`)
 const { createBridge } = await import(`${bridge}/server.ts`)
 const workspace = `${homedir()}/workspace`
 mkdirSync(workspace, { recursive: true })
@@ -371,8 +371,25 @@ try {
   }
   await reader.cancel()
   await collect
+  // OpenCode must forward the automation system instruction and persist
+  // exactly the final reply, even when the CLI streamed progress first.
+  const decision = '[ob-ask]{"kind":"decision","title":"Pick","question":"Which?","options":["A","B","C"]}'
+  process.env.STUB_AUTOMATION = decision
+  await server.stop(true)
+  server = createBridge({ workspace, logPath: "/tmp/bridge.log" })
+  const run = await call("session", { title: "cron-run: test" })
+  const result = await call(`session/${run.id}/message`, {
+    model: { providerID: "codex", modelID: "gpt-6.2-sol" },
+    system: `${system}\n\n${CRON_FINAL_REPLY}`,
+    parts: [{ type: "text", text: "[cron: test]\nCheck files and ask for a decision." }],
+  })
+  assert.ifError(result.info.error)
+  assert.equal(result.info.finish, "stop")
+  const saved = (await call(`session/${run.id}/message?limit=1`)).at(-1)
+  assert.equal(saved.info.id, result.info.id)
+  assert.deepEqual(saved.parts.filter((p: any) => p.type === "text").map((p: any) => p.text), [decision])
   console.log(
-    "Passed all 20 switches, persisted activity, restart and compaction",
+    "Passed all 20 switches, persisted activity, restart, compaction and cron final reply",
   )
 } finally {
   oc.kill()
