@@ -1131,8 +1131,8 @@ async function runCli(
     )
   }
   if (runOpts.trace) runOpts.trace.transport = "headless"
-  // Muse fails the whole run when a configured MCP server cannot
-  // start; drop the named server and retry while nothing streamed yet.
+  // Retry Muse startup only before the CLI has emitted text or activity,
+  // including progress buffered for an automation.
   const servers = scopeMcpServers(
     bridgeMcpServers(config, runOpts.env),
     runOpts.scope?.mcp,
@@ -1152,30 +1152,23 @@ async function runCli(
         "Muse exec cannot address this MCP server name. Use the default Muse session transport.",
       )
     plan.args.push(...scopeArgs)
-    let emitted = 0
+    let started = false
     try {
       return await runOnce(
         prepareMuse(route, flat, effort, runOpts.workspace, plan),
         bin,
         route,
         runOpts,
-        {
-          signal: handlers.signal,
-          onActivity: (line) => {
-            emitted++
-            handlers.onActivity?.(line)
-          },
-          onDelta: (text) => {
-            emitted++
-            handlers.onDelta(text)
-          },
+        handlers,
+        () => {
+          started = true
         },
       )
     } catch (error) {
       const failed =
         error instanceof BridgeError ? museFailedMcpServer(error.message) : null
       if (
-        emitted > 0 ||
+        started ||
         !failed ||
         !plan.names.includes(failed) ||
         dropped.has(failed)
@@ -1193,6 +1186,7 @@ async function runOnce(
   route: CliRoute,
   opts: RunOpts,
   handlers: RunHandlers,
+  markStarted?: () => void,
 ): Promise<RunOutcome> {
   const spawnHome = opts.env.HOME || homedir()
   const spawnMarker =
@@ -1224,7 +1218,10 @@ async function runOnce(
     }
   }
   handlers.signal.addEventListener("abort", onAbort, { once: true })
-  const activity = activityWriter(handlers.onActivity)
+  const activity = activityWriter((line) => {
+    markStarted?.()
+    handlers.onActivity?.(line)
+  })
   const parse = LINE_PARSERS[route.provider.id] ?? parseNothing
   let streamed = ""
   let sawDelta = false
@@ -1293,6 +1290,7 @@ async function runOnce(
           stdoutTail = `${stdoutTail}${line}\n`.slice(-2000)
         }
         if (event?.delta) {
+          if (!sawDelta) markStarted?.()
           sawDelta = true
           streamed += event.delta
           if (!opts.finalOnly) handlers.onDelta(event.delta)
