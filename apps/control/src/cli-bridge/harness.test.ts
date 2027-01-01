@@ -525,11 +525,16 @@ test("#673 automation replies use provider boundaries, keep tool activity and ne
   expect(empty.status).toBe(502)
   expect(JSON.stringify(empty.body)).not.toContain("Checking first.")
   expect(launches("codex").filter((r) => r.prompt?.includes("ONLY_PROGRESS"))).toHaveLength(1)
+  // An explicit empty final answer must not revive an earlier decision.
+  const missing = await ask({ model, messages: [system, user("EMPTY_FINAL")] })
+  expect(missing.status).toBe(502)
+  expect(JSON.stringify(missing.body)).not.toContain(marker)
   // A copied instruction in user data never changes ordinary chat streaming.
   const ordinary = await stream({ model, messages: [user(CRON_FINAL_REPLY)] }, extra)
   expect(ofDelta(ordinary.body, "content")).toBe("Checking first." + marker)
   const headless = await completions({ ...extra, OPEN_BOT_CLI_TRANSPORT: "headless" })
   expect(answer(await headless({ model: "haiku", messages: first }))).toBe(marker)
+  expect(answer(await headless({ model: "default", messages: first }))).toBe(marker)
   const agy = join(dir, "agy-cron")
   writeFileSync(agy, `#!/bin/sh\nexec bun '${join(import.meta.dir, "agy-stub.ts")}' "$@"\n`, { mode: 0o755 })
   const acp = await completions({
@@ -903,6 +908,28 @@ test("a scoped Antigravity session asks before each call and refuses a skill out
     })
     expect(out.status).toBe(200)
     expect(answer(out)).toContain("a skill outside its scope (web-perf)")
+  }
+  // Cron still explains a silent refusal. A real final reply must not
+  // acquire the host's ordinary chat footnote and break strict validation.
+  const marker = '[ob-ask]{"kind":"decision","title":"Next step","question":"Which?","options":["Skip","Wait"]}'
+  for (const reply of [marker, ""]) {
+    rmSync(log, { force: true })
+    const run = await completions({
+      OPEN_BOT_AGY_BIN: agy, STUB_LOG: log, STUB_AGY_REPLY: reply,
+    })
+    const out = await run({
+      model: "gemini-4-hydrogen-high",
+      messages: [
+        { role: "system", content: CRON_FINAL_REPLY },
+        scopedSystem("apps", undefined),
+        user("SKILL:web-perf"),
+      ],
+    })
+    expect(agyLog().find((row) => row.permission)?.permission).toMatchObject({
+      outcome: { outcome: "selected", optionId: "reject" },
+    })
+    expect(out.status).toBe(200)
+    expect(answer(out)).toBe(reply || refusalReply(["web-perf"]))
   }
   expect(await ask("apps", "ASK")).toMatchObject({
     outcome: { outcome: "selected", optionId: "allow" },

@@ -867,21 +867,23 @@ async function runSession(
       throw new BridgeError(499, "request aborted")
     }
     if (opts.finalOnly) {
-      streamed = result.finalText || streamed
-      if (!streamed.trim())
+      // A silent refusal still needs an explanation. Chat footnotes must
+      // never be appended to a structured automation reply.
+      streamed = result.finalText ?? streamed
+      if (!streamed.trim()) streamed = refusalReply(conversation.refused)
+      if (!streamed)
         throw new BridgeError(502, `${route.provider.label} ended the automation without a final reply`)
       sawDelta = true
       handlers.onDelta(streamed)
-    }
-    // An agent refused a skill often gives up without a word: the
-    // refusal is the answer, not a failed turn.
-    const refusal = sawDelta
-      ? refusalNote(conversation.refused)
-      : refusalReply(conversation.refused)
-    if (refusal) {
-      sawDelta = true
-      streamed += refusal
-      handlers.onDelta(refusal)
+    } else {
+      const refusal = sawDelta
+        ? refusalNote(conversation.refused)
+        : refusalReply(conversation.refused)
+      if (refusal) {
+        sawDelta = true
+        streamed += refusal
+        handlers.onDelta(refusal)
+      }
     }
     if (sawDelta) {
       conversation.turns.push(
@@ -1308,11 +1310,8 @@ async function runOnce(
       eat(decoder.decode(value, { stream: true }))
     }
     eat(decoder.decode())
-    if (buffer.trim()) {
-      headlessActivity(route.provider.id, buffer, activity.emit)
-      const event = parse(buffer)
-      if (event?.result) result = event.result
-    }
+    // The last JSONL record may be a reply delta without a trailing newline.
+    if (buffer.trim()) eat("\n")
     const code = await proc.exited
     await stderrDone
     if (handlers.signal.aborted) throw new BridgeError(499, "request aborted")

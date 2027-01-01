@@ -1303,10 +1303,11 @@ function ensureCodexMessage(slot: CodexSlot, id: string): CodexMessageBuffer {
   return buf
 }
 
-function selectCodexFinalReply(slot: CodexSlot): string {
+function selectCodexFinalReply(slot: CodexSlot, automation = false): string {
   const textFor = (id: string) => {
     const buf = slot.messages.get(id)
     if (!buf) return ""
+    if (automation && buf.completedText !== undefined) return buf.completedText
     return buf.completedText || buf.deltas
   }
   for (let i = slot.messageOrder.length - 1; i >= 0; i--) {
@@ -1315,13 +1316,15 @@ function selectCodexFinalReply(slot: CodexSlot): string {
     if (buf?.phase === "final_answer") {
       const text = textFor(id)
       if (text.trim()) return text
+      // An explicitly empty final reply supersedes all earlier candidates.
+      if (automation) return ""
     }
   }
   for (let i = slot.messageOrder.length - 1; i >= 0; i--) {
     const id = slot.messageOrder[i]!
-    if (slot.messages.get(id)?.phase === "commentary") continue
-    const text = textFor(id)
+    const text = slot.messages.get(id)?.phase === "commentary" ? "" : textFor(id)
     if (text.trim()) return text
+    if (automation) return ""
   }
   return ""
 }
@@ -1455,7 +1458,7 @@ async function openCodexSession(
               classifyCodexTurnError(terminalError, slot.error, review),
             )
           } else if (collectReply) {
-            const replyText = selectCodexFinalReply(slot)
+            const replyText = selectCodexFinalReply(slot, opts.finalOnly)
             if (!replyText)
               slot.reject(
                 new SessionTurnError("Codex ended the turn without a reply", {

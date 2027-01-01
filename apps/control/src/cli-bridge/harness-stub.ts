@@ -37,12 +37,18 @@ if (kind === "muse" && process.argv[4] === "list") {
 }
 if (kind === "muse" && process.argv[3] === "exec") {
   record({ argv: process.argv.slice(3) })
-  console.log(
-    JSON.stringify({
-      payload_type: "run.output.delta",
-      payload: { kind: "run_output_delta", text: "headless" },
-    }),
-  )
+  const output = (text: string) => JSON.stringify({
+    payload_type: "run.output.delta",
+    payload: { kind: "run_output_delta", text },
+  })
+  if (automation) {
+    console.log(output("Checking first."))
+    console.log(JSON.stringify({
+      payload_type: "run.tool_call.started", payload: { id: "check", tool: "bash" },
+    }))
+    // A valid last JSONL record need not be followed by a newline.
+    process.stdout.write(output(automation))
+  } else console.log(output("headless"))
   process.exit(0)
 }
 const claudeSystem = () => {
@@ -491,7 +497,10 @@ if (kind === "codex") {
           },
         })
         if (automation) {
-          if (!prompt.includes("ONLY_PROGRESS")) {
+          if (prompt.includes("EMPTY_FINAL")) {
+            codexItem("preliminary", undefined, automation)
+            codexItem("answer", "final_answer", "")
+          } else if (!prompt.includes("ONLY_PROGRESS")) {
             const phase = prompt.includes("UNPHASED") ? undefined : "final_answer"
             if (!prompt.includes("COMPLETED_ONLY")) {
               codexItem("answer", phase)

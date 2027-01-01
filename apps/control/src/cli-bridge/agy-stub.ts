@@ -241,13 +241,13 @@ for await (const chunk of process.stdin) {
           agentRequestId += 1
           waiting.set(agentRequestId, (result) => {
             record({ permission: result })
-            // Like the real agent when a call is refused: it gives up
-            // without a word.
+            // A refused agent can give up silently or answer without the skill.
             const outcome = (result as { outcome?: { outcome?: string } })
               ?.outcome
             if (
-              outcome?.outcome === "cancelled" ||
-              /reject/.test(JSON.stringify(outcome))
+              !process.env.STUB_AGY_REPLY &&
+              (outcome?.outcome === "cancelled" ||
+                /reject/.test(JSON.stringify(outcome)))
             )
               reply(id, {
                 stopReason: "end_turn",
