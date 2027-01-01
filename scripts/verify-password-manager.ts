@@ -136,13 +136,147 @@ async function run(fr: boolean) {
             login: { username, password, uris: [{ uri }] },
           })),
         })
-    await page.locator("input[type=file]").setInputFiles({
-      name: fr ? "demo.csv" : "demo.json",
-      mimeType: fr ? "text/csv" : "application/json",
-      buffer: Buffer.from(content),
+    const picker = dialog.locator("input[type=file]")
+    const checkboxes = dialog.getByRole("checkbox")
+    const search = dialog.getByRole("searchbox")
+    const submit = (n: number) =>
+      button(text(`Import selected (${n})`, `Importer la sélection (${n})`))
+    const load = (data = content) =>
+      picker.setInputFiles({
+        name: fr ? "demo.csv" : "demo.json",
+        mimeType: fr ? "text/csv" : "application/json",
+        buffer: Buffer.from(data),
+      })
+    const focused = (locator: typeof picker) =>
+      locator.evaluate((el: HTMLElement) => document.activeElement === el)
+    const beforeImport = history.length
+    assert.ok(await focused(picker))
+    assert.equal(await dialog.getAttribute("data-ob-ui-protected"), "true")
+    await load("invalid")
+    await dialog.getByRole("alert").waitFor()
+    assert.equal(await checkboxes.count(), 0)
+    // Exercise a real file chooser and a large list with a wrapping username.
+    const chooser = page.waitForEvent("filechooser")
+    await picker.press("Enter")
+    const large = Array.from(
+      { length: 501 },
+      (_, i) =>
+        `${site},${i === 0 ? "x".repeat(150) : "person"}-${i},synthetic`,
+    )
+    await (await chooser).setFiles({
+      name: "many.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(["Url,Username,Password", ...large].join("\n")),
     })
-    for (let i = 0; i < 3; i++) await page.getByRole("checkbox").nth(i).check()
-    await click(text("Import selected (3)", "Importer la sélection (3)"))
+    await checkboxes.first().waitFor()
+    assert.ok(await button(text("Select 501", "Cocher 501")).isDisabled())
+    assert.ok(await submit(0).isDisabled())
+    await checkboxes.first().press("Space")
+    const viewport = page.viewportSize()
+    for (const size of [
+      viewport,
+      { width: 527, height: 892 },
+      { width: 320, height: 568 },
+    ]) {
+      await page.setViewportSize(size)
+      assert.ok(
+        await dialog.evaluate((el: HTMLElement) => {
+          const body = el.querySelector(".ob-pw-import-content")
+          const list = el.querySelector(".ob-pw-results")
+          const actions = el.querySelector(".ob-pw-import-actions")
+          if (!body || !list || !actions) return false
+          return (
+            [el, body, list].every(
+              (node) => node.scrollWidth <= node.clientWidth + 1,
+            ) &&
+            [el, body].every(
+              (node) => node.scrollHeight <= node.clientHeight + 1,
+            ) &&
+            list.scrollHeight > list.clientHeight &&
+            actions.getBoundingClientRect().bottom <=
+              el.getBoundingClientRect().bottom
+          )
+        }),
+        `Import layout at ${size.width}x${size.height}`,
+      )
+    }
+    await page.setViewportSize({ width: 740, height: 360 })
+    assert.ok(
+      await submit(1).evaluate((el: HTMLElement) => {
+        const rect = el.getBoundingClientRect()
+        return (
+          rect.top >= 0 &&
+          rect.bottom <= window.innerHeight &&
+          document.elementFromPoint(
+            rect.x + rect.width / 2,
+            rect.y + rect.height / 2,
+          ) === el
+        )
+      }),
+    )
+    await page.setViewportSize(viewport)
+    // The skip action reaches Import without 501 Tab presses or submitting.
+    const skip = button(text("Jump to import", "Aller au bouton d’importation"))
+    await skip.focus()
+    await page.keyboard.press("Enter")
+    assert.ok(await focused(submit(1)))
+    await search.fill("absent")
+    await dialog
+      .getByText(text("No matching logins.", "Aucun compte correspondant."))
+      .waitFor()
+    await picker.setInputFiles([])
+    assert.equal(await search.inputValue(), "absent")
+    assert.ok(await submit(1).isEnabled())
+
+    // Conflicting copies need an explicit choice, and the other stays unavailable.
+    await load(
+      [
+        "Url,Username,Password",
+        `${site},duplicate,${password}`,
+        `${site},duplicate,synthetic-copy`,
+      ].join("\n"),
+    )
+    await dialog.getByText(/Duplicate 2|Doublon 2/).waitFor()
+    assert.equal(await dialog.locator(".ob-pw-bulk").count(), 0)
+    await checkboxes.last().check()
+    assert.ok(await checkboxes.first().isDisabled())
+    await checkboxes.last().uncheck()
+    assert.ok(await checkboxes.first().isEnabled())
+    await checkboxes.first().check()
+    await search.fill("absent")
+
+    // A different file resets the filter, visible accounts and all selections.
+    await load()
+    await dialog.getByText(username, { exact: true }).waitFor()
+    assert.equal(await search.inputValue(), "")
+    assert.ok(await submit(0).isDisabled())
+    assert.equal(await checkboxes.count(), 4)
+    assert.ok(!(await dialog.innerHTML()).includes(password))
+    await search.fill("family")
+    await click(text("Select 1", "Cocher 1"))
+    await search.fill("ignored")
+    await click(text("Select 1", "Cocher 1"))
+    await click(text("Clear 1", "Décocher 1"))
+    await click(text("Selected 1", "Sélection 1"))
+    assert.equal(await checkboxes.count(), 1)
+    assert.ok(await checkboxes.first().isChecked())
+    await click(text("All 4", "Tous 4"))
+    await search.fill("login.example.test")
+    await click(text("Select 2", "Cocher 2"))
+    await click(text("Clear search", "Effacer la recherche"))
+    assert.ok(await focused(search))
+    await submit(3).evaluate((el: HTMLButtonElement) => el.click())
+    await Bun.sleep(120)
+    assert.equal(history.length, beforeImport)
+    refuseSave = true
+    await submit(3).click()
+    await dialog.getByRole("alert").waitFor()
+    assert.equal(await dialog.locator("input:checked").count(), 3)
+    refuseSave = false
+    await submit(3).click()
+    await dialog
+      .getByText(text("3 logins imported.", "3 comptes importés."))
+      .waitFor()
     await button(text("Add login", "Ajouter un compte")).waitFor()
     assert.equal(await dialog.getByText("ignored", { exact: true }).count(), 0)
     await click(text("Add login", "Ajouter un compte"))
@@ -206,7 +340,6 @@ async function run(fr: boolean) {
       .waitFor()
     refuseSave = false
     await account(username, primary).waitFor()
-    const search = dialog.getByRole("searchbox")
     await search.fill(preferred)
     assert.equal(await group.getByRole("group").count(), 1)
     await action.click()
@@ -308,6 +441,35 @@ async function run(fr: boolean) {
       await dialog.getByText("port-user", { exact: true }).count(),
       0,
     )
+    await click(text("Import", "Importer"))
+    await load()
+    await checkboxes.first().waitFor()
+    assert.equal(await checkboxes.count(), 2)
+    assert.equal(await dialog.getByText(otherSite, { exact: true }).count(), 0)
+    assert.equal(
+      await dialog.locator("input[type=checkbox]:disabled").count(),
+      2,
+    )
+    assert.ok(await submit(0).isDisabled())
+    assert.ok(await dialog.locator(".ob-pw-warning").isVisible())
+    assert.ok(
+      await button(text("Deny request", "Refuser la demande")).isVisible(),
+    )
+    assert.equal(await button(send).count(), 0)
+    assert.ok(
+      await dialog.evaluate((el: HTMLElement) => {
+        const actions = el.querySelector(".ob-pw-import-actions")
+        const deny = el.querySelector(".ob-pw-panel > button:last-child")
+        return (
+          actions &&
+          deny &&
+          actions.getBoundingClientRect().bottom <=
+            deny.getBoundingClientRect().top
+        )
+      }),
+    )
+    assert.equal(byDefault.exitCode, null)
+    await click(text("Back", "Retour"))
     await click(text("Back", "Retour"))
     await click(`${preferred} ${primary}`)
     await click(send)
@@ -396,6 +558,10 @@ async function run(fr: boolean) {
     assert.ok(encrypted)
     for (const secretValue of [
       master,
+      "many.csv",
+      "demo.csv",
+      "demo.json",
+      "person-500",
       ...rows.flatMap(([, user, pass]) => [user, pass]),
       preferred,
       preferredPassword,
@@ -408,7 +574,7 @@ async function run(fr: boolean) {
     }
     console.log(
       fr ? "French mobile" : "English desktop",
-      "passed: create, import, unlock, filtered promotion, rejected save, trusted click, default and secondary delivery, fallback, live item, denial, account switch, logout, privacy",
+      "passed: create, import layout, keyboard, replace, filter, bulk, scoped duplicates, unlock, filtered promotion, rejected save, trusted click, default and secondary delivery, fallback, live item, denial, account switch, logout, privacy",
     )
   } finally {
     if (child?.exitCode === null) child.kill()
