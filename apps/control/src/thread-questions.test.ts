@@ -1063,6 +1063,7 @@ test("#671 detach cancels only the standalone relay and its unanswered question 
     expect(queue()[0]?.text).toContain("waiting for the user's answer")
     for (const [id, kind, subject] of [
       ["user", "", SESSION], ["keep", "holder", "other-subject"], ["fact", "notice", SESSION],
+      ["setup", "plugin", SESSION],
       ["progress", "interim", SESSION], ["done", "delegation", SESSION],
     ] as const) {
       db.enqueueThreadMessage({
@@ -1074,7 +1075,8 @@ test("#671 detach cancels only the standalone relay and its unanswered question 
     expect(JSON.parse((await thread("detach")).stdout).detached).toBe(false)
     expect((await thread("parent")).code).toBe(1)
     expect(db.delegationWatchesBySubject("other", SESSION)).toHaveLength(1)
-    expect(queue().map((r) => r.id)).toEqual(["user", "keep", "fact"])
+    const kept = ["user", "keep", "fact", "setup"]
+    expect(queue().map((r) => r.id)).toEqual(kept)
     expect(db.questionInbox("u", false).questions).toMatchObject([
       { id: q.id, threadId: SESSION },
     ])
@@ -1090,14 +1092,14 @@ test("#671 detach cancels only the standalone relay and its unanswered question 
     await handleDelegationIdle(db, "u", SESSION, hub)
     expect(db.questionInbox("u", false).questions).toMatchObject([{ threadId: SESSION }])
     expect(db.threadQuestion("u", SESSION)?.state).toBe("pending")
-    expect(queue().map((r) => r.id)).toEqual(["user", "keep", "fact"])
+    expect(queue().map((r) => r.id)).toEqual(kept)
     expect(send).toHaveBeenCalledTimes(1)
     // A sweep that already read the watch must also respect a racing detach.
     recordDelegation(db, "u", "persona", parent, SESSION, null)
     const flight = handleDelegationIdle(db, "u", SESSION)
     expect(detachStandalone(db, "u", SESSION)).toBe(true)
     await flight
-    expect(queue().map((r) => r.id)).toEqual(["user", "keep", "fact"])
+    expect(queue().map((r) => r.id)).toEqual(kept)
   } finally {
     await w.close()
   }

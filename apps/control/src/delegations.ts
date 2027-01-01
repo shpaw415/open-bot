@@ -391,7 +391,9 @@ export function detachStandalone(db: Db, userId: string, id: string, hub?: Event
     for (const creator of new Set(watches.map((row) => row.creatorSessionId))) {
       for (const row of db.threadQueue(userId, creator, { internalOnly: true })) {
         const meta = parseQueueMeta(row.meta)
-        if (meta?.subject !== id || meta.councilId || meta.kind === "notice") continue
+        if (meta?.subject !== id || meta.councilId) continue
+        if (meta.kind !== "holder" && meta.kind !== "interim" && meta.kind !== "delegation")
+          continue
         db.deleteThreadQueueItem(userId, row.id)
         changed.add(creator)
       }
