@@ -62,6 +62,49 @@ Every `IntentPayload` is strictly `{ format, data }` with **no extra keys**:
 
 ---
 
+## Share a custom configuration preset
+
+Prefer a standard representation such as `data/table` when another app can use the data directly. For a domain-specific preset, define a shared schema inside the `data.value` of a `data/json` payload. Use a canonical verb. The bridge rejects custom names such as `config.apply` and extra envelope fields.
+
+For example, a stock app can offer **Preview in another app** for the selected low-stock filter. The receiving app previews its own rows with units **at or below** `maxUnits`. Version 1 has exactly three keys, for example `{"schema":"inventory.low-stock","version":1,"maxUnits":10}`. The limit must be an integer from 0 through 10000. The request carries no rows or saved configuration. The result is a receipt. Publish these details and an example in the plugin README. Reject unknown versions and extra fields before any effect, including on payloads returned to the sender.
+
+Copy [low-stock.ts](low-stock.ts) into the frontend and use the relevant half below in each app. Declare frontend sources in `files[]` with `exec: false`.
+
+- In the [React starter](../plugin-creator/react.md), import the `OpenBot` type from `@open-bot/plugin-kit/sdk` in place of `./sdk`. Use `const ob = useBridge()` under `PluginProvider` and register with `useEffect(() => receivePreset(ob, showPreview), [ob, showPreview])`. Keep the callback stable to avoid replacing a pending handler.
+- In plain TypeScript, copy `~/.config/opencode/skills/plugin/sdk.ts`, call `getOpenBot()` and await `ob.system.info()` if present. Disable sharing if discovery or registration fails. Register while mounted and call the returned cleanup on unmount.
+- If the app already handles `data.open`, dispatch by format and schema inside that handler.
+
+```ts
+import type { OpenBot } from "./sdk"
+import { lowStockRequest, lowStockSpec, previewLowStock } from "./low-stock"
+
+export function receivePreset(ob: OpenBot | undefined, showPreview: (limit: number) => void | Promise<void>) {
+  if (!ob?.supports("apps.intents.v2") || !ob.supports("apps.handle")) return () => {}
+  return ob.apps.handle("data.open", lowStockSpec, payload =>
+    previewLowStock(payload.data.value, showPreview))
+}
+
+// Call only from the user's Share action. Show the selected limit first.
+export async function sharePreset(ob: OpenBot | undefined, maxUnits: number) {
+  if (!ob?.supports("apps.intents.v2") || !ob.supports("apps.listIntents") ||
+      !ob.supports("apps.request")) return "unavailable"
+  try {
+    const request = lowStockRequest(maxUnits)
+    const peers = await ob.apps.listIntents({ intent: "data.open", accepts: "data/json" })
+    if (!peers.length) return "unavailable"
+    await ob.apps.request(request)
+    return "acknowledged"
+  } catch {
+    return "unconfirmed"
+  }
+}
+```
+
+- **Discovery matches only the verb and format here.** Describe the schema and version to help the user choose. Leave `target` unset for the host chooser. Never assume the first match understands the preset or trust a description as proof. Keep local work available if there is no peer.
+- **Approval is per exchange.** Declining the send prevents delivery. Declining the return can leave the preview visible. On refusal, timeout or failure, report the unconfirmed result and stop. Never retry automatically or bypass review through launch params, shared storage or direct frame messages.
+- **Send only selected fields.** Build a fresh value. Never spread settings, vault data, credentials, thread context, identifiers or private records into presets, descriptions or receipts. Keep paths in the verified file formats. Render untrusted values safely.
+- **Separate preview from persistence.** Use `data.pick` for a user selection, `data.edit` or `data.convert` for returned data and `data.import` for an explicit import. Keep a saved default such as `threshold` in the receiving plugin’s own `configs[]` and [CLI setup and verification](../plugin/configure.md). No intent silently applies settings or grants future access. For background calls use [versioned services](../plugin-creator/manifest.md) with an operator pin and owner-approved methods.
+
 ## 3. Receiver Examples
 
 Copy `~/.config/opencode/skills/plugin/sdk.ts` into your plugin frontend and import from `./sdk`.

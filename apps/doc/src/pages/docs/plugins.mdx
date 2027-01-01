@@ -285,9 +285,33 @@ From a repository checkout, `bun scripts/plugin-dev.ts dev examples/stock-dashbo
 
 Open two apps in split view. After `await openbot.system.info()`, check `openbot.supports("apps.intents.v2")` before using canonical intents. Both the dashboard and injected bridge must support v2. This capability is versioned independently of the platform API.
 
-Both peers must use the canonical protocol. Declare the receiver's supported formats and send a matching `payload` or `offers`. For `data.pick`, send `returns` and an optional `prompt`. Registering again for the same verb replaces the previous handler and cancels its pending exchanges.
+Both peers must use the canonical protocol and check support for the methods they use. Declare the receiver's supported formats and send a matching `payload` or `offers`. For `data.pick`, send `returns` and an optional `prompt`. Registering again for the same verb replaces the previous handler and cancels its pending exchanges.
 
 Cross-plugin intents use **5 strict canonical verbs** (`"data.open"`, `"data.import"`, `"data.edit"`, `"data.convert"`, `"data.pick"`) and **11 strict canonical formats** (`"text/plain"`, `"text/markdown"`, `"text/html"`, `"text/csv"`, `"text/code"`, `"data/table"`, `"data/json"`, `"link/url"`, `"media/data-url"`, `"file/ref"`, `"file/refs"`), each with a host-enforced closed-key payload shape (`{ format, data }`). Receivers declare what they accept/produce: `const off = openbot.apps.handle("data.import", { accepts: ["text/markdown", "text/plain"] }, (payload, ctx) => ({ ok: true, count: 1 }))`. Senders that do not know the receiver's format either pass multiple representations in `offers` (`await openbot.apps.request({ intent: "data.import", offers: [...] })`) so the host negotiates the best match automatically, or discover live handlers via `await openbot.apps.listIntents({ intent: "data.import" })` and convert lazily. Users review the exact negotiated payload and response separately (60 s deadline, 64 KiB JSON cap). Call `off()` to unregister.
+
+#### Share a preset between plugins
+
+When another app could reuse a selection or result, document what your plugin can send and receive. Prefer a standard format such as `data/table` for rows. For a custom configuration preset, give the value inside `data/json` a schema and version. The bridge rejects custom verbs such as `config.apply`.
+
+For example, a stock app can share just the user’s selected threshold with a reporting app. The report previews its own inventory and leaves saved settings unchanged. A limit of 10 units produces this request.
+
+```json
+{
+  "intent": "data.open",
+  "payload": {
+    "format": "data/json",
+    "data": { "value": { "schema": "inventory.low-stock", "version": 1, "maxUnits": 10 } }
+  }
+}
+```
+
+1. **Receiver.** Register `data.open` with `accepts: ["data/json"]` and describe the supported schema and version. Check the three exact keys in `payload.data.value`, the schema, version and integer range (0–10000) before showing local rows with at most that many units. Reject other values. Return a receipt such as `{ ok: true }`. The [TypeScript example](https://github.com/shpaw415/open-bot/blob/main/images/opencode/seed/skills/intent/low-stock.ts) validates both sides.
+2. **Sender.** On the user’s action, build a fresh request from just the selected limit. Never copy private context, credentials or the entire configuration. `apps.listIntents({ intent: "data.open", accepts: "data/json" })` finds candidates. It cannot check the schema. Call `apps.request` without a target so the user can pick the recipient and review the transfer.
+3. **Verify the effect.** Check the preview in two visible apps in the same account and tab. Declining the send prevents delivery. If the user declines the return, the preview may already be visible. Never replay an unconfirmed request. Keep the local workflow available without a peer. Use [CLI configuration](/docs/ob-plugin#configure-and-verify) for saved defaults. Each transfer still requires consent.
+
+For other capabilities, use `data.pick` for a selection, `data.edit` or `data.convert` for a returned result, and `data.import` for a deliberate import. For background operations use versioned services with operator-pinned providers and explicit owner grants for the methods.
+
+#### Launch and embed apps
 
 To build OS-like **Open with…** workflows across plugins, declare `extensions` on any `kind: "app"` entry in `dashboard.tabs[]` — supporting file extensions (`".pdf"`, `".md"`), URLs/schemes (`"url"`, `"url:https"`, `"url:mailto"`), encodings/formats (`"base64"`, `"base64:image"`, `"data-url"`, `"json"`, `"jwt"`, `"hex"`, …), and MIME types (`"image/*"`, `"application/pdf"`, …). Existing `dashboard.fileHandlers` targeting an app tab also contribute their extensions:
 

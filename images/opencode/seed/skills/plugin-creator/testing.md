@@ -125,6 +125,12 @@ For navigation, native controls, STT, TTS or draft insertion, run the [dashboard
 
 For camera, microphone and screen sharing, `ob-plugin dev` simulates denial. Follow the [media checklist](media-capture.md#verify-capture) for the success path and track cleanup.
 
+## Cross-plugin intents
+
+Test [both sides](../intent/SKILL.md) with synthetic data. Cover unavailable support, no peer, malformed or unsupported values, cleanup and refusal without retries. Verify the exact outbound fields. Check that a temporary preview leaves saved settings unchanged.
+
+When sharing is a requested outcome, include it in `configuration.workflows`. After authorized installation, test with two visible apps in one account and tab (Classic split or Desktop Mode). For a low-stock limit of 10, check that 10 appears and 11 does not. Decline the send and confirm no delivery. Separately decline the return after approving the send. The preview may already be visible. Keep both approvals with the user. A simulator pass or receipt alone cannot prove the result. Use [installed verification](../plugin/configure.md), reserving an owner check for an outcome only the user can judge.
+
 ## Desktop Mode checks for window-aware apps
 
 Use the installed checklist in `desktop-mode.md` for multiple copies, cancellation, visibility and same-tab recovery. The single-app `ob-plugin dev` simulator lacks Desktop-only capabilities. Exercise the Classic fallback there. Stub the supported and refused window requests in unit tests. A simulator pass alone cannot verify host window behavior.
