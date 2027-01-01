@@ -1,19 +1,17 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   siteOrigin,
   validPair,
 } from "../../../control/src/password-manager/protocol"
-import {
-  accountsBySite,
-  makeDefault,
-  matchesAccount,
-  saveAccount,
-} from "./accounts"
-import { importLimit, readLogins } from "./imports"
+import { accountsBySite, makeDefault, saveAccount } from "./accounts"
+import { ImportLogins } from "./ImportLogins"
+import { loginId, vaultLimit } from "./import-selection"
 import type { Text } from "./PasswordManager"
 import { api, type Entry, prepareSave, type Unlocked } from "./vault"
 
 type Props = {
+  mode: EditorMode
+  view: (mode: EditorMode) => void
   vault: Unlocked
   setVault: (value: Unlocked) => void
   t: Text
@@ -22,7 +20,7 @@ type Props = {
   origin?: string
   done?: () => void
 }
-type Mode = "list" | "edit" | "delete" | "import" | "rotate"
+export type EditorMode = "list" | "edit" | "delete" | "import" | "rotate"
 
 export function AccountLabel({
   username,
@@ -44,6 +42,8 @@ export function AccountLabel({
 }
 
 export function VaultEditor({
+  mode,
+  view,
   vault,
   setVault,
   t,
@@ -52,14 +52,17 @@ export function VaultEditor({
   origin,
   done,
 }: Props) {
-  const [mode, view] = useState<Mode>("list")
   const [idx, index] = useState(-1)
   const [addSite, setAddSite] = useState<string>()
   const [filter, search] = useState("")
   const [busy, wait] = useState(false)
   const [message, note] = useState("")
-  const [candidates, show] = useState<Entry[]>([])
-  const [chosen, select] = useState(new Set<number>())
+  const importButton = useRef<HTMLButtonElement>(null)
+  const previousMode = useRef(mode)
+  useEffect(() => {
+    if (previousMode.current === "import") importButton.current?.focus()
+    previousMode.current = mode
+  }, [mode])
   const lock = useRef(false)
   const site = useRef<HTMLInputElement>(null)
   const user = useRef<HTMLInputElement>(null)
@@ -67,20 +70,15 @@ export function VaultEditor({
   const confirm = useRef<HTMLInputElement>(null)
   const { entries } = vault
   const current = entries[idx]
-  function reset(mode: Mode = "list", i = -1, website?: string) {
+  function reset(mode: EditorMode = "list", i = -1, website?: string) {
     note("")
     index(i)
     setAddSite(website)
     view(mode)
-    show([])
-    select(new Set())
     search("")
   }
   async function save(items: Entry[], master?: string) {
-    if (
-      new Set(items.map((item) => JSON.stringify([item.origin, item.username])))
-        .size !== items.length
-    ) {
+    if (new Set(items.map(loginId)).size !== items.length) {
       note(
         t(
           "Only one login per username and site. Edit the existing login or deselect the duplicate.",
@@ -89,7 +87,7 @@ export function VaultEditor({
       )
       return
     }
-    if (items.length > 500) {
+    if (items.length > vaultLimit) {
       note(
         t(
           "Select fewer logins. The vault holds up to 500.",
@@ -108,11 +106,20 @@ export function VaultEditor({
       await api("vault", prepared.payload, life.signal)
       setVault(prepared.vault)
       if (mode !== "list") reset()
-      note(
-        mode === "list"
-          ? t("Default account updated.", "Compte par défaut mis à jour.")
-          : t("Saved.", "Enregistré."),
-      )
+      if (mode === "import") {
+        const n = items.length - entries.length
+        note(
+          n === 1
+            ? t("1 login imported.", "1 compte importé.")
+            : t(`${n} logins imported.`, `${n} comptes importés.`),
+        )
+      } else {
+        note(
+          mode === "list"
+            ? t("Default account updated.", "Compte par défaut mis à jour.")
+            : t("Saved.", "Enregistré."),
+        )
+      }
       done?.()
     } catch {
       note(
@@ -160,41 +167,27 @@ export function VaultEditor({
     }
     void save(saveAccount(entries, idx, { origin: target, ...item }))
   }
-  async function read(file: File) {
-    note("")
-    show([])
-    select(new Set())
-    wait(true)
-    try {
-      if (file.size > importLimit) throw new Error()
-      const data = new TextDecoder("utf-8", { fatal: true }).decode(
-        await file.arrayBuffer(),
-      )
-      const items = readLogins(data).filter(
-        (i) => !origin || origin === i.origin,
-      )
-      if (!items.length) throw new Error()
-      show(items)
-    } catch {
-      note(
-        t(
-          "Use a supported UTF-8 file up to 4 MB with matching HTTPS logins.",
-          "Choisissez un fichier UTF-8 compatible de 4 Mo maximum avec des comptes HTTPS correspondants.",
-        ),
-      )
-    } finally {
-      wait(false)
-    }
+  if (mode === "import") {
+    return (
+      <ImportLogins
+        t={t}
+        entries={entries}
+        origin={origin}
+        life={life}
+        expires={expires}
+        saving={busy}
+        message={message}
+        note={note}
+        back={() => reset()}
+        save={(selected) => void save([...entries, ...selected])}
+      />
+    )
   }
-  const list = mode === "import" ? candidates : entries
   const sites = accountsBySite(entries, origin, filter)
   const deleting =
     mode === "delete" && current ? sites.get(current.origin) : undefined
   const successor =
     deleting?.[0]?.index === idx ? deleting[1]?.entry : undefined
-  const imports = candidates
-    .map((entry, i) => ({ entry, i }))
-    .filter(({ entry }) => matchesAccount(entry, filter))
   return (
     <>
       {message && <output>{message}</output>}
@@ -208,7 +201,12 @@ export function VaultEditor({
           >
             {t("Add login", "Ajouter un compte")}
           </button>
-          <button type="button" disabled={busy} onClick={() => reset("import")}>
+          <button
+            ref={importButton}
+            type="button"
+            disabled={busy}
+            onClick={() => reset("import")}
+          >
             {t("Import", "Importer")}
           </button>
           {!origin && (
@@ -222,33 +220,9 @@ export function VaultEditor({
           )}
         </div>
       )}
-      {mode === "import" && (
+      {mode === "list" && (
         <>
-          <strong>{t("Import selected logins", "Importer des comptes")}</strong>
-          <p>
-            {t(
-              "Choose an unencrypted Bitwarden JSON or CSV file, or 1Password CSV. Your browser reads it locally. Only selected HTTPS logins are saved. Use Bitwarden JSON for multiple sites. Ambiguous CSV addresses are skipped. Securely remove the unencrypted file afterward.",
-              "Choisissez un fichier JSON ou CSV Bitwarden non chiffré ou un CSV 1Password. Lecture locale dans le navigateur. Seuls les comptes HTTPS choisis seront enregistrés. Pour plusieurs sites, utilisez le JSON de Bitwarden. Les adresses CSV ambiguës sont ignorées. Supprimez ensuite le fichier non chiffré de façon sécurisée.",
-            )}
-          </p>
-          <label>
-            {t("Local export", "Exportation locale")}
-            <input
-              type="file"
-              accept=".csv,.json"
-              disabled={busy}
-              onChange={(e) => {
-                const file = e.currentTarget.files?.[0]
-                e.currentTarget.value = ""
-                if (file) void read(file)
-              }}
-            />
-          </label>
-        </>
-      )}
-      {(mode === "list" || mode === "import") && (
-        <>
-          {mode === "list" && !!entries.length && (
+          {!!entries.length && (
             <p>
               {t(
                 "The default appears first. You choose which account to share each time.",
@@ -256,7 +230,7 @@ export function VaultEditor({
               )}
             </p>
           )}
-          {list.length > 3 && (
+          {entries.length > 3 && (
             <label>
               {t("Find an account", "Rechercher un compte")}
               <input
@@ -268,10 +242,10 @@ export function VaultEditor({
               />
             </label>
           )}
-          {!sites.size && mode === "list" && (
+          {!sites.size && (
             <p>{t("No matching logins yet.", "Aucun compte correspondant.")}</p>
           )}
-          {mode === "list" && !!sites.size && (
+          {!!sites.size && (
             <div className="ob-pw-list">
               {Array.from(sites, ([website, accounts]) => (
                 <section
@@ -335,48 +309,6 @@ export function VaultEditor({
                 </section>
               ))}
             </div>
-          )}
-          {mode === "import" && !!imports.length && (
-            <div className="ob-pw-list">
-              {imports.map(({ entry, i }) => (
-                <label key={i} className="ob-pw-row">
-                  <input
-                    type="checkbox"
-                    disabled={busy}
-                    checked={chosen.has(i)}
-                    onChange={(e) => {
-                      const next = new Set(chosen)
-                      if (e.currentTarget.checked) next.add(i)
-                      else next.delete(i)
-                      select(next)
-                    }}
-                  />
-                  <span>
-                    <strong>
-                      <bdi>{entry.origin}</bdi>
-                    </strong>
-                    <br />
-                    <bdi>{entry.username}</bdi>
-                  </span>
-                </label>
-              ))}
-            </div>
-          )}
-          {mode === "import" && (
-            <button
-              type="button"
-              className="ob-pw-main"
-              disabled={!chosen.size || busy}
-              onClick={(e) => {
-                if (e.isTrusted)
-                  void save([
-                    ...entries,
-                    ...candidates.filter((_, i) => chosen.has(i)),
-                  ])
-              }}
-            >
-              {t("Import selected", "Importer la sélection")} ({chosen.size})
-            </button>
           )}
         </>
       )}

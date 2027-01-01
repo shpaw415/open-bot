@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import type {
   RecordEnvelope,
   Ticket,
@@ -8,9 +8,10 @@ import AccessibleDialog, {
   DialogTitle,
 } from "../AccessibleDialog"
 import type { EventStream } from "../hooks"
+import { CloseIcon, LockIcon, VpnKeyIcon } from "../icons"
 import { accountsBySite } from "./accounts"
 import { LiveSource } from "./LiveSource"
-import { AccountLabel, VaultEditor } from "./VaultEditor"
+import { AccountLabel, type EditorMode, VaultEditor } from "./VaultEditor"
 import {
   api,
   type Entry,
@@ -196,7 +197,7 @@ async function sameOwner(owner: string, signal: AbortSignal) {
 }
 
 function PasswordDialog({ owner, fr, ticket, title, close, sent }: ModalProps) {
-  const t: Text = (en, french) => (fr ? french : en)
+  const t = useCallback<Text>((en, french) => (fr ? french : en), [fr])
   const label = useId()
   const [concealed, conceal] = useState(false)
   const [record, setRecord] = useState<RecordEnvelope | null>()
@@ -211,6 +212,9 @@ function PasswordDialog({ owner, fr, ticket, title, close, sent }: ModalProps) {
     return () => clearTimeout(timer)
   }, [selected])
   const [editing, edit] = useState(!ticket)
+  const [mode, view] = useState<EditorMode>("list")
+  const importing = !!vault && editing && mode === "import"
+  const personalImport = importing && !ticket
   const [busy, wait] = useState(false)
   const [error, fail] = useState("")
   const [expires] = useState(() =>
@@ -374,6 +378,13 @@ function PasswordDialog({ owner, fr, ticket, title, close, sent }: ModalProps) {
       )
     }
   }
+  const countdown = (
+    <span>
+      {t("Locks in", "Verrouillage dans")} {Math.floor(left / 60)}:
+      {String(left % 60).padStart(2, "0")}
+    </span>
+  )
+  const closeLabel = t("Close and lock", "Fermer et verrouiller")
   const matching =
     vault && ticket
       ? (accountsBySite(vault.entries, ticket.origin).get(ticket.origin) ?? [])
@@ -388,7 +399,7 @@ function PasswordDialog({ owner, fr, ticket, title, close, sent }: ModalProps) {
       slotProps={{
         paper: {
           style: {
-            width: "510px",
+            width: importing ? "590px" : "510px",
             maxWidth: "calc(100vw - 24px)",
             maxHeight: "calc(100dvh - 32px)",
             margin: 0,
@@ -399,12 +410,14 @@ function PasswordDialog({ owner, fr, ticket, title, close, sent }: ModalProps) {
         },
       }}
     >
-      <DialogTitle id={label}>
-        {ticket
-          ? t("Share one login", "Partager un identifiant")
-          : t("Passwords", "Mots de passe")}
-      </DialogTitle>
-      <DialogContent>
+      {!personalImport && (
+        <DialogTitle id={label}>
+          {ticket
+            ? t("Share one login", "Partager un identifiant")
+            : t("Passwords", "Mots de passe")}
+        </DialogTitle>
+      )}
+      <DialogContent className={importing ? "ob-pw-import-content" : undefined}>
         <div
           className="ob-pw ob-pw-panel"
           style={concealed ? { visibility: "hidden" } : undefined}
@@ -412,26 +425,50 @@ function PasswordDialog({ owner, fr, ticket, title, close, sent }: ModalProps) {
           data-ob-ui-protected="true"
           data-ob-ui-sensitive="true"
         >
-          <div className="ob-pw-head">
-            <div>
-              {ticket ? (
-                <>
-                  <strong>
-                    <bdi>{ticket.origin}</bdi>
-                  </strong>
-                  <p>
-                    <bdi>{title}</bdi> · {ticket.sessionId}
-                  </p>
-                </>
-              ) : (
-                t("Personal vault", "Coffre personnel")
-              )}
+          {personalImport ? (
+            <header className="ob-pw-import-head">
+              <span className="ob-pw-emblem">
+                <VpnKeyIcon />
+              </span>
+              <div>
+                <h2 id={label}>{t("Import logins", "Importer des comptes")}</h2>
+                <div className="ob-pw-context">
+                  <span>{t("Personal vault", "Coffre personnel")}</span>
+                  <span>
+                    <LockIcon width={14} height={14} />
+                    {countdown}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="ob-pw-icon"
+                onClick={close}
+                aria-label={closeLabel}
+                title={closeLabel}
+              >
+                <CloseIcon />
+              </button>
+            </header>
+          ) : (
+            <div className="ob-pw-head">
+              <div>
+                {ticket ? (
+                  <>
+                    <strong>
+                      <bdi>{ticket.origin}</bdi>
+                    </strong>
+                    <p>
+                      <bdi>{title}</bdi> · {ticket.sessionId}
+                    </p>
+                  </>
+                ) : (
+                  t("Personal vault", "Coffre personnel")
+                )}
+              </div>
+              {countdown}
             </div>
-            <span>
-              {t("Locks in", "Verrouillage dans")} {Math.floor(left / 60)}:
-              {String(left % 60).padStart(2, "0")}
-            </span>
-          </div>
+          )}
           {ticket && (
             <div className="ob-pw-warning">
               {t(
@@ -503,6 +540,8 @@ function PasswordDialog({ owner, fr, ticket, title, close, sent }: ModalProps) {
           {vault &&
             (editing ? (
               <VaultEditor
+                mode={mode}
+                view={view}
                 vault={vault}
                 setVault={setVault}
                 t={t}
@@ -584,11 +623,11 @@ function PasswordDialog({ owner, fr, ticket, title, close, sent }: ModalProps) {
                 </>
               )
             ))}
-          <button type="button" onClick={close} disabled={busy}>
-            {ticket
-              ? t("Deny request", "Refuser la demande")
-              : t("Close and lock", "Fermer et verrouiller")}
-          </button>
+          {!personalImport && (
+            <button type="button" onClick={close} disabled={busy}>
+              {ticket ? t("Deny request", "Refuser la demande") : closeLabel}
+            </button>
+          )}
         </div>
       </DialogContent>
     </AccessibleDialog>
