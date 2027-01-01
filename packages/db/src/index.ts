@@ -5297,7 +5297,23 @@ function databaseClient(
     clearQuestionHistory(userId: string) {
       this.setSetting(`question_history:${userId}`, String(Date.now()))
     },
-    questionHistory(userId: string) {
+    // A cleared history hides receipts but never reuses a revision number.
+    nextPluginPlanVersion(userId: string, threadId: string, plugin: string) {
+      const { source, runId, spec } = agentQuestions
+      const row = orm
+        .select({ last: sql<number | null>`max(json_extract(${spec}, '$.pluginPlan.version'))` })
+        .from(agentQuestions)
+        .where(and(
+          eq(source, "thread"),
+          eq(runId, `${userId}:${threadId}`),
+          eq(agentQuestions.userId, userId),
+          eq(agentQuestions.threadId, threadId),
+          sql`json_extract(${spec}, '$.pluginPlan.plugin') = ${plugin}`,
+        ))
+        .get()
+      return (row?.last ?? 0) + 1
+    },
+    questionHistory(userId: string, plansFor?: string) {
       const clearedAt = Number(this.getSetting(`question_history:${userId}`))
       const {
         id,
@@ -5318,7 +5334,8 @@ function databaseClient(
           // History shows receipts. Keep compiled views and field definitions
           // in the stored request without loading them for every inbox refresh.
           spec: sql`json_remove(${spec}, '$.ui')`.mapWith(spec),
-          answer,
+          hasForm: sql`json_type(${spec}, '$.ui') = 'object'`.mapWith(Boolean),
+          answer: sql<string | null>`case when json_type(${spec}, '$.ui') is null then ${answer} end`,
           state,
           createdAt,
           answeredAt,
@@ -5328,12 +5345,18 @@ function databaseClient(
           and(
             eq(agentQuestions.userId, userId),
             sql`json_type(${spec}, '$.signIn') IS NULL`,
+            plansFor === undefined ? undefined : and(
+              eq(agentQuestions.source, "thread"),
+              eq(agentQuestions.runId, `${userId}:${plansFor}`),
+              eq(threadId, plansFor),
+              sql`json_type(${spec}, '$.pluginPlan') = 'object'`,
+            ),
             sql`${agentQuestions.state} <> 'pending'`,
             // Expired requests have no answer timestamp.
             sql`coalesce(${answeredAt}, ${agentQuestions.expiresAt}) > ${clearedAt}`,
           ),
         )
-        .orderBy(desc(answeredAt), desc(createdAt))
+        .orderBy(desc(sql`coalesce(${answeredAt}, ${agentQuestions.expiresAt})`), desc(createdAt), sql`rowid desc`)
         .limit(100)
         .all()
     },

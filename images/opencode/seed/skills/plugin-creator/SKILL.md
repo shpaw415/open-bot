@@ -5,13 +5,18 @@ description: Create, extend or publish OpenBot plugins under ~/plugins-create/<s
 
 # Plugin creator
 
-For a new plugin, read [directive.md](directive.md) first, including for Worker plugins. Ask for effort, show the plan and wait for the user to start development before creating files. Reuse what fits and **load ONLY the cards, reference docs, and companion skills for the features the user actually asked for**. Never preload unrelated cards, skills, or the full manifest schema "just in case".
+For setup alone, including “help me configure it” after a build, go straight to [plugin configuration](../plugin/configure.md). Skip the build workflow. For a one-time dialog load `ui`. For a modal inside a plugin see the shell surfaces guide below.
 
-For setup alone, including “help me configure it” after a build, go straight to [plugin configuration](../plugin/configure.md). Skip the build workflow.
+## From the user's request to first use
 
-For a one-time dialog to gather preferences in the current conversation, load `ui` and use `ob-ask ui`. For a modal that belongs to the installed app, use the shell surfaces guide below.
-
-Card paths are relative to `~/.config/opencode/skills/plugin-creator/<card>`.
+1. **Understand the task.** Read [directive.md](directive.md) first for new builds, including Workers. Check the user's OpenViking preferences. In their language, reflect what they'll be able to do in one sentence. Search with `ob-plugin search <keywords>` and `ob-plugin info <id>`. Offer [reuse](../plugin/install.md) when it fits. Honor explicit requests to build.
+2. **Agree on the plan.** For a new plugin, honor an explicit effort in the current request. Otherwise recommend a level for this task and wait for their choice. Clarify only consequential gaps. Use `ob-ask plugin-plan` for the full plan and every revision. Wait for **Start development** on the current version before creating files. Follow [the intake examples](directive.md) for edits, pauses and separate consent.
+3. **Build the agreed scope.** Choose the [smallest shape](shape.md). Follow [Workers](../worker/SKILL.md) for the Worker pilot. Otherwise use `ob-plugin new <slug>` for a React dashboard, [React starters](react.md) for other interfaces, `--template theme` for appearance packs or `--template plain` for plain TypeScript. Check project registration (see below), write `DIRECTIVE.md` with the effort before coding, strip unused parts, and fill [the manifest and configuration](manifest.md).
+4. **Review before execution.** Follow [review.md](review.md) and `council` for Security, Good practices, Directive and UI/UX for dashboards, textbox buttons or renderers. Use `ob-plugin council start DIR --from SESSION --effort LEVEL`. On wake run `ob-plugin council finish DIR` before closing. Lead with what changed for the user, then each score, remaining issues and next step. A passing review alone says nothing about whether the app is installed or working.
+5. **Test & stress-test.** Follow [testing.md](testing.md) for isolated checks and the framed simulator. Show a safe simulator capture for React. Follow [install consent](../plugin/install.md) separately. If declined, keep the private source and explain what remains unverified. After installation verify the installed snapshot and load `stress-test`.
+6. **Cleanup.** Follow [cleanup.md](cleanup.md) after tests, including for local-only work. Any edit restarts review at the agreed effort within the same budget.
+7. **Deliver privately by default.** Once installation is verified, link to the actual app, e.g. `[Open Stock Tracker](/stock-tracker:inventory)` using its plugin and app tab IDs, or give a working sample chat command. Suggest one safe first action, say what you verified, and identify limits or remaining setup. Offer “I can help configure it too. Just ask.” in their language or [configure it](../plugin/configure.md) now if already requested.
+8. **Publish only when requested.** Follow [publish.md](publish.md) and `plugin-privacy` with separate authorization even for `--dev`. Declare all dependencies and verify matching passed versions with `ob-plugin info ID` before any release.
 
 ## What a plugin can do (capability → load on demand)
 
@@ -19,7 +24,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 
 | Feature / capability | Load only when needed |
 | --- | --- |
-| Build a Worker plugin, webhook, durable room or hosted site API. Use the Worker workflow instead of the desktop release steps below | `../worker/SKILL.md` |
+| Build a Worker plugin, webhook, durable room or hosted site API. Use the Worker workflow instead of the desktop release steps | `../worker/SKILL.md` |
 | Choose or use an AI model, add a provider or connect a custom protocol | [ai-connectors.md](ai-connectors.md) |
 | **Agent skills, personas & standing instructions** (`skills[]`, `personas[]`, `agentsMd`) | `shape.md`, `manifest.md` |
 | **Desktop CLI tools, scripts & system setup** (`tools[]`, `files[]`, `setup`) | `tools-cron.md` |
@@ -49,34 +54,6 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 | **Marketplace publishing, paid & Team Pack org pricing, privacy check, or multi-plugin stacks** (`pricing.organization`) | `publish.md` + load **`plugin-privacy`** / **`stack`** skill (+ `reference/manifest-advanced.md`) |
 | **Operator CLI & full manifest/page reference** (only when a card does not cover your case) | load **`plugin`** skill or read only the needed section of `~/.config/opencode/skills/plugin/reference/manifest-fields.md` / `reference/dashboard-pages.md` |
 
-## Workflow cards (read only as you reach each step)
-
-| Step | Card / skill |
-| --- | --- |
-| 1. Check the user's technical level and search for an existing solution | `directive.md` |
-| 2. On new builds, ask for effort, plan the smallest shape and wait for an explicit start | `shape.md` |
-| 3. Choose the starter, scaffold once, verify the project, write `DIRECTIVE.md`, strip unused parts, fill manifest & `CONFIG.md` | `manifest.md` + `react.md` for React |
-| 4. Read-only review council **before executing code, installing, or publishing** — Security, Good practices, Directive, and UI/UX (for dashboards, textbox buttons/renderers or `chat.renderers`) | `review.md` (+ `council` skill; `watchdog` on watchdog stop) |
-| 5. Isolated tests, static checks, live framed simulator & installed checks | `testing.md` (+ `sandbox`, `processes`, `desktop` skills as needed) |
-| 6. Install locally, stress-test from user's seat, file defects, iterate | load **`stress-test`** (+ `report` / `improve` skills when filing) |
-| 7. **Cleanup** after all reviews and tests pass, including local-only work | `cleanup.md` |
-| 8. Publish dev tag (`--dev`) while iterating; semver when green | `publish.md` (+ `plugin-privacy`) |
-
-## Operating loop
-
-1. **Adapt to the user** (`directive.md`): check `viking://~/memories/preferences/open-bot-setup.md` (and `preferences/`). Default to plain everyday language (no manifest/CLI/council jargon); switch to concise technical detail only when memory confirms or they ask.
-2. **Search first.** `ob-plugin search <keywords>` (+ `ob-plugin info <id>`). If a maintained plugin fits, offer reuse. Follow [installation](../plugin/install.md) if chosen. Honor an explicit request to create a new plugin.
-3. **Clarify & plan** (`directive.md`): for each new plugin use `ob-ask choice` for minimal (economical, 7/10), medium (8.5/10) or high (10/10), explaining that higher effort uses more AI. Wait for the choice. Clarify any open product questions. Present the plan, including dependencies. Ask for edits or an explicit start with `ob-ask question`. Revise and ask again after edits. Wait for an explicit start before scaffolding. Then use `ob-plugin new <slug>` for the default React dashboard or choose another [React starter](react.md) for a widget or FAB. Use `--template theme` for appearance packs or `--template plain` for plain TypeScript or other plugins without a UI, strip unused parts, and write `~/plugins-create/<slug>/DIRECTIVE.md` (NOT in `files[]`, zero secrets/PII) with the agreed effort before coding.
-   - **If the plugin needs an AI model**, read [ai-connectors.md](ai-connectors.md) before choosing a provider. Check Open-bot AI first. Use a third-party model only if no available Open-bot AI model fits the task. Honor the user's explicit choice.
-   - **Check Projects.** Run the starter before creating the folder. For a manual or cloned checkout, or if the starter did not confirm registration, run `ob-plugin project DIR` as soon as the manifest exists. Use the actual checkout under `~/plugins-create`. This checks the exact folder and adds a missing entry. Never recreate an existing folder to repair its link.
-4. **Implement** strictly from `DIRECTIVE.md` + only the surface card(s) from the table above. Strict TypeScript for Bun; page servers use `@open-bot/plugin-server` with `compatibility.minApiVersion` of at least `1.1.0` (React requires `1.5.0`, dashboard actions require `1.7.0`, provider accounts require `1.8.0`, tab-backed modals require `1.9.0`, personal projects require `1.11.0`) and a hermetic `selfTest(t)`; never declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules` in `files[]`. Every `kind: "app"` tab requires a bilingual (`en`/`fr`) guided tour unless opted out in `DIRECTIVE.md`.
-5. **Review before execution** (`review.md`): `ob-plugin council start DIR --from SESSION --effort LEVEL` with the agreed level. On wake run `ob-plugin council finish DIR` before closing. Explain each score and concrete changes. Every reviewer must meet the target with no required fixes. Close and run `ob-plugin council check DIR`. Check `ob-plugin council history DIR` before editing. Stop on pause and report the decision needed. Otherwise run `ob-plugin council test DIR` on a closed Security-approved rejection, batch required and below-target fixes, and defer optional changes at target. Any edit returns here at the same effort within the same request budget.
-6. **Test & stress-test** (`testing.md` → `stress-test`): sandboxed `tsc` + `bun test`, `ob-plugin compat-test` / `test` / `validate` / `doctor`, `ob-plugin dev` (4 live browser gates for dashboards), `ob-plugin install --path`, installed checks, then stress-test.
-7. **Cleanup** (`cleanup.md`) — remove mock and fake data from normal use and verify the installed plugin before handoff or release. Any checkout edit restarts review at step 5.
-8. **Publish** (`publish.md`): declare all plugin dependencies and verify matching passed versions with `ob-plugin info ID` before any release. Use `--dev` while iterating, semver when green.
-
-**Final reply after creation.** For both local and published plugins, briefly offer in the user's language, “I can help configure it too. Just ask.” Leave setup to a follow-up unless already requested. If they asked for both, [configure it](../plugin/configure.md) and report what you verified instead of asking again.
-
 ## Hard rules & token discipline
 
 - **Scope behavior to its role.** Give a plugin's contextual behavior to its `personas[]` entry and put procedures in a skill. Reserve `opencode.agentsMd` for a change intended for every thread. Never edit the shared `AGENTS.md` to teach a plugin workflow.
@@ -85,3 +62,11 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 - **Read narrowly:** extract single manifest fields with `jq '.properties.dashboard' ~/.config/opencode/skills/plugin/open-bot.plugin.schema.json` — never print the whole file. Write once; batch independent edits; keep files small (~300 lines max per concern).
 - **Deterministic work in code:** loops, paging, retries, and diffing belong in scripts/tools — never as repeated agent steps.
 - **Paths & safety:** plugin repos live in `~/plugins-create/<slug>/` (never hand-edit installed payloads). Zero secrets or real PII in any file (placeholders only). Never restart OpenCode to activate MCP/pages. Helper sessions use `worker:` titles.
+
+## Build and review checks
+
+- **If the plugin needs an AI model**, read [ai-connectors.md](ai-connectors.md) before choosing a provider. Check Open-bot AI first. Use a third-party model only if no available Open-bot AI model fits the task. Honor the user's explicit choice.
+- **Check Projects.** Run the starter before creating the folder. For a manual or cloned checkout, or if the starter did not confirm registration, run `ob-plugin project DIR` as soon as the manifest exists. Use the actual checkout under `~/plugins-create`. This checks the exact folder and adds a missing entry. Never recreate an existing folder to repair its link.
+- Strict TypeScript for Bun; page servers use `@open-bot/plugin-server` with `compatibility.minApiVersion` of at least `1.1.0` (React requires `1.5.0`, dashboard actions require `1.7.0`, provider accounts require `1.8.0`, tab-backed modals require `1.9.0`, personal projects require `1.11.0`) and a hermetic `selfTest(t)`; never declare `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, `.bunfig.toml`, `package.json`, or `node_modules` in `files[]`. Every `kind: "app"` tab requires a bilingual (`en`/`fr`) guided tour unless opted out in `DIRECTIVE.md`.
+- Every reviewer must meet the target with no required fixes. Close and run `ob-plugin council check DIR`. Check `ob-plugin council history DIR` before edits. Stop on pause and report the decision needed. On a closed Security-approved rejection follow `review.md` for `ob-plugin council test DIR`, batch required and below-target fixes and defer optional changes at target. Load `watchdog` on a watchdog stop.
+- Load only the needed cards under `~/.config/opencode/skills/plugin-creator/` and companion skills (`sandbox`, `processes`, `desktop`, `report` or `improve`). Never preload the full schema.

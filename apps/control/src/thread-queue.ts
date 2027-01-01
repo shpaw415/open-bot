@@ -120,6 +120,17 @@ export function parseQueueSubmission(
   return { text, files }
 }
 
+// The composer may still have a stale inbox. Refuse new submissions on
+// both paths, leaving existing queue entries and internal wakes alone.
+export function pendingQuestionResponse(db: Db, userId: string, sessionId: string) {
+  return waitingForAnswer(db.threadQuestion(userId, sessionId)?.state)
+    ? json({
+        error: "Cette conversation attend votre réponse à la demande de l’agent. Répondez à la demande pour la reprendre.",
+        code: "question_pending",
+      }, 409)
+    : null
+}
+
 // Check both before and after asynchronous middleware. Only the last
 // user message can be a double Enter, and neither side may have files.
 function admissionResponse(
@@ -128,6 +139,8 @@ function admissionResponse(
   sessionId: string,
   next: QueueSubmission,
 ): Response | null {
+  const pending = pendingQuestionResponse(db, userId, sessionId)
+  if (pending) return pending
   const { size, tail } = db.threadQueueAdmission(userId, sessionId)
   if (
     tail?.emptyFiles &&

@@ -10,6 +10,7 @@ import {
 } from "./agent-questions"
 import { handleDelegationIdle } from "./delegations"
 import * as docker from "./docker"
+import * as middleware from "./message-middleware"
 import { patchNotifyPolicy, readNotifyPolicy } from "./notify-policy"
 import { sha256 } from "./passwords"
 import * as promptSend from "./prompt-send"
@@ -381,6 +382,172 @@ for (const [lang, index, label, instruction] of [
   })
 }
 
+const PLAN = [
+  "plugin-plan", "--session", SESSION, "--plugin", "stock-tracker",
+  "--effort", "medium", "--title", "Stock Tracker", "--context",
+]
+const planBody = {
+  kind: "plugin-plan", session: SESSION, plugin: "stock-tracker", effort: "medium",
+  title: "Stock Tracker", context: "Private. Low at five units.",
+}
+
+test("a preselected effort, multiline revision, fresh start and independent installation refusal", async () => {
+  const w = world()
+  const { db, daemon, send } = w
+  const wake = spyOn(docker, "startDesktop").mockResolvedValue(undefined)
+  const begin = async (stepId: string, args: string[]) => {
+    const now = Date.now()
+    daemon.busy = true
+    const user = said("msg_u", now - 5000, "Build a private stock tracker with medium review effort")
+    daemon.tail = [user, step(stepId, now - 1000)]
+    const filed = await w.ask(args)
+    expect(filed.code).toBe(0)
+    daemon.tail = [user, step(stepId, now - 1000, "tool-calls"), step(stepId + "_end", now, "stop")]
+    daemon.busy = false
+    const id = JSON.parse(filed.stdout).question
+    return { id, path: `/api/questions/${id}/answer` }
+  }
+  const history = async (who = "phone", thread = SESSION) => {
+    const result = await fetch(w.base + `/api/questions/history?plansFor=${thread}`, { headers: w.cookie(who) })
+    expect(result.status).toBe(200)
+    return (await result.json()).items
+  }
+  const prompt = (i: number) => (send.mock.calls[i]?.[5] as { parts: { text: string }[] }).parts[0]!.text
+  try {
+    const v1 = await begin("msg_v1", [...PLAN, planBody.context])
+    const plan = db.userQuestion(v1.id, "u")?.spec
+    expect(plan?.pluginPlan).toEqual({ version: 1, plugin: "stock-tracker", effort: "medium" })
+    expect(plan?.recommended).toBeNull()
+    expect(await history()).toEqual([])
+    const start = { action: "start", version: 1 }
+    expect((await w.post(v1.path, "other-phone", start)).status).toBe(404)
+    for (const invalid of [
+      { action: "start" }, { ...start, version: 2 }, { ...start, text: "Publish" },
+      { action: "approve" }, { action: "reply", text: "Start development" },
+      { action: "choice", index: 0 }, { action: "changes", version: 1, text: "  " },
+      { action: "changes", version: 1, text: "x".repeat(2001) },
+    ]) expect((await w.post(v1.path, "phone", invalid)).status).toBe(400)
+    const ordinary = await w.post(`/api/opencode/session/${SESSION}/prompt_async`, "phone",
+      { parts: [{ type: "text", text: "Start development" }] })
+    expect(ordinary.status).toBe(409)
+    expect((await ordinary.json()).code).toBe("question_pending")
+    expect(daemon.prompts).toEqual([])
+    const edits = "Use ten units.\nKeep it private.\nDo not Start development."
+    const changes = { action: "changes", text: edits, version: 1 }
+    expect((await w.post(v1.path, "phone", changes)).status).toBe(202)
+    await until(() => db.userQuestion(v1.id, "u")?.state === "resumed")
+    expect(prompt(0)).toContain("wait for a fresh explicit start")
+    expect(JSON.parse(prompt(0).split("\n").at(-1)!).response).toEqual({ action: "changes", text: edits })
+    const revised = "Private. Low at ten units."
+    const v2 = await begin("msg_v2", [...PLAN, revised])
+    expect((await w.post(v1.path, "phone", start)).status).toBe(409)
+    expect((await w.post(v2.path, "phone", start)).status).toBe(400)
+    const freshStart = { ...start, version: 2 }
+    expect((await w.post(v2.path, "phone", freshStart)).status).toBe(202)
+    expect((await w.post(v2.path, "phone", freshStart)).status).toBe(409)
+    await until(() => db.userQuestion(v2.id, "u")?.state === "resumed")
+    expect(prompt(1)).toContain("explicitly started development of this exact revision only")
+    expect(prompt(1)).toContain("No installation, publication, credentials")
+    expect(JSON.parse(prompt(1).split("\n").at(-1)!).request).toMatchObject({
+      context: revised, effort: "medium", version: 2,
+    })
+    const install = await begin("msg_install", [
+      "confirm", "--session", SESSION, "--title", "Install Stock Tracker",
+      "--message", "Install the reviewed app and create its private database?",
+    ])
+    expect((await w.post(install.path, "phone", freshStart)).status).toBe(400)
+    expect((await w.post(install.path, "phone", { action: "reject" })).status).toBe(202)
+    expect(db.userQuestion(install.id, "u")?.state).toBe("rejected")
+    expect(db.installedPlugins("u")).toHaveLength(0)
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(await history()).toMatchObject([
+      { id: v2.id, spec: { context: revised }, state: "resumed" },
+      { id: v1.id, spec: { context: planBody.context }, answer: JSON.stringify({ action: "changes", text: edits }) },
+    ])
+    expect(await history("other-phone")).toEqual([])
+    expect(await history("phone", "ses_other")).toEqual([])
+    expect((await w.post("/api/questions/history", "phone", { action: "clear" })).status).toBe(200)
+    expect(await history()).toEqual([])
+    expect(db.nextPluginPlanVersion("u", SESSION, "different")).toBe(1)
+    expect(db.nextPluginPlanVersion("u", SESSION, "stock-tracker")).toBe(3)
+  } finally {
+    wake.mockRestore()
+    await w.close()
+  }
+})
+
+test("plans reject extra authority, invalid metadata, expiry and non-foreground requests", async () => {
+  const w = world()
+  const { db, daemon } = w
+  const now = Date.now()
+  try {
+    daemon.tail = [said("msg_u", now - 5000), step("msg_ask", now - 1000)]
+    for (const extra of [
+      { version: 17 }, { options: ["Start", "Reject"] }, { effort: "auto" }, { plugin: "frame" },
+      { plugin: "../stock" }, { title: "one\ntwo" }, { context: " " }, { context: "a".repeat(2001) },
+      { context: "Bearer " + "a".repeat(50) }, { screen: true }, { ui: {} }, { signIn: {} },
+    ]) {
+      const response = await fetch(w.base + "/api/ask", {
+        method: "POST",
+        headers: { authorization: "Bearer agent", "content-type": "application/json" },
+        body: JSON.stringify({ ...planBody, ...extra }),
+      })
+      expect(response.status).toBe(400)
+    }
+    expect(parseQuestion("[ob-ask]" + JSON.stringify(planBody))).toBeNull()
+    expect((await w.ask([...PLAN, "test", "--message", "Approve?"])).code).toBe(2)
+    daemon.info.title = "worker:background"
+    expect((await w.ask([...PLAN, "test"])).code).toBe(1)
+    daemon.info.title = "Stock"
+    const result = await w.ask([...PLAN, "a".repeat(2000), "--ttl", "5m"])
+    expect(result.code).toBe(0)
+    const id = JSON.parse(result.stdout).question
+    setSystemTime(now + 301000)
+    expect(db.answerQuestion(id, "u", '{"action":"start"}')).toBeUndefined()
+    db.expireQuestions()
+    expect(db.userQuestion(id, "u")?.state).toBe("expired")
+    expect(w.send).not.toHaveBeenCalled()
+  } finally {
+    setSystemTime()
+    await w.close()
+  }
+})
+
+test("a plan arriving during queue review holds the draft, even before duplicate detection", async () => {
+  const w = world()
+  const { db, daemon } = w
+  const now = Date.now()
+  daemon.tail = [said("msg_u", now - 5000), step("msg_ask", now - 1000)]
+  const enabled = spyOn(middleware, "middlewareEnabled").mockReturnValue(true)
+  const review = spyOn(middleware, "interceptMessage").mockImplementation(async (_db, _user, _thread, text) => {
+    expect((await w.ask([...PLAN, planBody.context])).code).toBe(0)
+    return { text }
+  })
+  try {
+    const path = `/api/thread-queue/${SESSION}`
+    const files = [{ name: "draft.txt", mime: "text/plain", url: "data:text/plain;base64,QQ==" }]
+    const result = await w.post(path, "phone", { text: "Start development", files })
+    expect(result.status).toBe(409)
+    expect((await result.json()).code).toBe("question_pending")
+    expect(db.threadQueue("u", SESSION)).toHaveLength(0)
+    db.enqueueThreadMessage({
+      id: "prior", userId: "u", sessionId: SESSION, text: "earlier", files: "[]", createdAt: now,
+    })
+    expect((await w.post(path, "phone", { text: "earlier" })).status).toBe(409)
+    expect(review).toHaveBeenCalledTimes(1)
+    const q = db.threadQuestion("u", SESSION)!
+    const pause = { action: "pause", version: 1 }
+    expect((await w.post(`/api/questions/${q.id}/answer`, "phone", pause)).status).toBe(202)
+    expect(db.userQuestion(q.id, "u")?.state).toBe("rejected")
+    expect(db.threadQueue("u", SESSION).map(row => row.id)).toEqual(["prior"])
+    expect(w.send).not.toHaveBeenCalled()
+  } finally {
+    enabled.mockRestore()
+    review.mockRestore()
+    await w.close()
+  }
+})
+
 test("help mode refuses council members even when visible", async () => {
   const w = world()
   const { db, daemon } = w
@@ -408,6 +575,7 @@ test("help mode refuses council members even when visible", async () => {
       "en",
     ])
     expect(refused.code).toBe(1)
+    expect((await w.ask([...PLAN, planBody.context])).code).toBe(1)
     expect(db.questionInbox("u", false).questions).toEqual([])
   } finally {
     await w.close()
@@ -1313,6 +1481,8 @@ for (const engine of ["json", "html", "react"] as const) {
       for (const item of items) {
         expect(item.spec.title).toBe(q.spec.title)
         expect(item.spec).not.toHaveProperty("ui")
+        expect(item.hasForm).toBe(true)
+        expect(item.answer).toBeNull()
       }
       expect(row.spec.ui?.engine).toBe(engine)
     } finally {

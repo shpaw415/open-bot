@@ -235,6 +235,82 @@ describe("Workspace thread drafts — page navigation, resume, and WS live updat
       realMatchMedia
   })
 
+  for (const path of ["pending", "direct", "busy fallback", "queue"] as const) {
+    test(`a plugin plan keeps the draft and file and focuses the card via ${path}`, async () => {
+      const { createRoot } = await reactDomPromise
+      installFakeFetch()
+      const fallback = globalThis.fetch
+      const threadId = "ses_existing_1"
+      const attempts: string[] = []
+      let pending = path === "pending"
+      const card = {
+        id: "q_stock", source: "thread", threadId, label: "Inventory",
+        createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+        spec: {
+          kind: "decision", title: "Inventory", question: "", options: [],
+          context: "Private stock tracker", recommended: null,
+          pluginPlan: { plugin: "stock", effort: "medium", version: 1 },
+        },
+      }
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url === "/api/questions" || url === "/api/questions/claim")
+          return Response.json({
+            questions: pending ? [card] : [
+              { ...card, id: "other", threadId: "ses_elsewhere" },
+              { ...card, id: "display", source: "display", spec: { ...card.spec, pluginPlan: undefined } },
+            ], claimed: [],
+          })
+        const queue = url === `/api/thread-queue/${threadId}`
+        if (queue && init?.method !== "POST")
+          return Response.json({ items: path === "queue" ? [{
+            id: "queued", text: "earlier", sessionId: threadId, files: [], createdAt: Date.now(),
+          }] : [] })
+        if ((queue || url.endsWith("/prompt_async")) && init?.method === "POST") {
+          attempts.push(queue ? "queue" : "direct")
+          const busy = !queue && path === "busy fallback"
+          pending = !busy
+          return Response.json({ code: busy ? "thread_busy" : "question_pending" }, { status: 409 })
+        }
+        return fallback(input, init)
+      }) as typeof fetch
+      startThreadDraftSync(ME.id)
+      container = document.createElement("div")
+      document.body.appendChild(container)
+      await act(async () => {
+        root = createRoot(container!)
+        root.render(<Harness initialSearch={`?thread=${threadId}`} blankRef={{ current: false }} />)
+      })
+      await flush(120)
+      const composer = container.querySelector<HTMLTextAreaElement>(".ob-composer textarea")!
+      const draft = "Start development"
+      await act(async () => {
+        setInputValue(composer, draft)
+        const file = container!.querySelector<HTMLInputElement>('.ob-composer input[type="file"]')!
+        Object.defineProperty(file, "files", { configurable: true, value: [
+          new File(["sample"], "draft.csv", { type: "text/csv" }),
+        ] })
+        file.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      await flush(100)
+      expect(container.textContent).toContain("draft.csv")
+      const enter = () => composer.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", bubbles: true, cancelable: true,
+      }))
+      await act(async () => { enter() })
+      await flush(120)
+      expect(attempts).toEqual(path === "pending" ? []
+        : path === "busy fallback" ? ["direct", "queue"] : [path])
+      expect(container.textContent).toContain("Voir le plan avant de continuer")
+      expect(document.activeElement?.closest(".ob-thread-questions")).toBeTruthy()
+      expect(composer.value).toBe(draft)
+      expect(container.textContent).toContain("draft.csv")
+      const count = attempts.length
+      await act(async () => { enter() })
+      expect(attempts).toHaveLength(count)
+    })
+  }
+
   test("preserves persona and typed draft across page change (unmount/remount) and thread switch", async () => {
     const { createRoot } = await reactDomPromise
     installFakeFetch()

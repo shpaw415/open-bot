@@ -46,6 +46,7 @@ import { soleReview } from "./desktop/peer"
 import AgentOrb from "./AgentOrb"
 import { ThinkingIndicator } from "./AppearanceStage"
 import {
+  ThreadPlanReceipts,
   ThreadQuestionCards,
   ThreadQuestions,
   ThreadWaitingMark,
@@ -1109,7 +1110,9 @@ const MessageBubble = memo(function MessageBubble({
             <details><summary>{tourFr ? "Voir l’original" : "Show original"}</summary>
               <div style={{whiteSpace:"pre-wrap"}}>{message.text}</div>
             </details>
-          </> : message.text.trim() ? (
+          </> : message.dashboardReply ? (
+            <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.text}</div>
+          ) : message.text.trim() ? (
             <PluginSegments
               assistantStreaming={role === "assistant" && !message.rendererExcluded ? streaming : undefined}
               messageId={message.lastMessageId}
@@ -2119,6 +2122,7 @@ function scrollRowIntoView(list: HTMLElement | null, index: number) {
 // Owns the composer draft and mention/slash popup state so every keystroke
 // re-renders only this subtree, not the whole workspace.
 function Composer({
+  pendingRequest,
   context,
   sandboxWaiting,
   dashboardChat,
@@ -2216,6 +2220,7 @@ function Composer({
   rememberJoined: (next: JoinedFile[]) => void
   onError: (message: string) => void
   onSubmit: (text: string, files: JoinedFile[]) => Promise<boolean>
+  pendingRequest?: { label: string; focus: () => void }
   onStop: () => void
   baseSections: RefSectionView[]
   pluginButtons: ComposerButton[]
@@ -3037,6 +3042,7 @@ function Composer({
 
   async function submitFlow(textOverride?: string) {
     if (takeRef.current || sending) return
+    if (pendingRequest) return pendingRequest.focus()
     const text = (textOverride ?? draft).trim()
     if (!text && joined.length === 0) return
     const issue = validationMessage(text, pluginValidators)
@@ -3053,7 +3059,9 @@ function Composer({
     if (await onSubmit(text, joined)) {
       clearAcceptedRef.current?.(draft)
     } else {
-      requestAnimationFrame(() => messageInputRef.current?.focus())
+      requestAnimationFrame(() => {
+        if (!document.activeElement?.closest(".ob-thread-questions")) messageInputRef.current?.focus()
+      })
     }
   }
 
@@ -3227,6 +3235,11 @@ function Composer({
               ) : null}
             </Stack>
           ) : null)}
+        {pendingRequest && (
+          <Button size="small" variant="outlined" onClick={pendingRequest.focus} data-ob-ui-protected="true">
+            {pendingRequest.label}
+          </Button>
+        )}
         <JoinedFiles
           files={joined}
           disabled={!running || sending || stopping}
@@ -3725,7 +3738,7 @@ function Composer({
                   </Button>
                 )
               ) : null}
-              {showSend ? (
+              {showSend && !pendingRequest ? (
                 canStop ? (
                   <Tip title={THREADS_UI.queuedHint}>{sendButton}</Tip>
                 ) : (
@@ -3947,7 +3960,8 @@ export function Workspace({
   const councilLang: "en" | "fr" = fr ? "fr" : "en"
   const councilLangRef = useRef(councilLang)
   councilLangRef.current = councilLang
-  const { pending: pendingQuestions } = useQuestions()
+  const { pending: pendingQuestions, refresh: refreshQuestions, open: openQuestions } = useQuestions()
+  const questionRef = useRef<HTMLDivElement>(null)
   const teachLabel = fr
     ? "Transformer en automatisation"
     : "Turn into automation"
@@ -5135,7 +5149,7 @@ export function Workspace({
   const activeThread = sessions.find((item) => item.id === sessionId)
   const showUnread = (id: string) =>
     unread.has(id) && !(tab === "chat" && id === sessionId && !document.hidden)
-  const transcriptBubbles = useMemo(createStreamingTranscript, [])
+  const transcriptBubbles = useMemo(() => createStreamingTranscript(fr ? "fr" : "en"), [fr])
   const shown = useMemo(
     () =>
       transcriptBubbles(
@@ -5296,7 +5310,7 @@ export function Workspace({
       if (!completed) continue
       found = {
         id: message.info?.id ?? `i${i}`,
-        text: visibleText(message),
+        text: visibleText(message, fr ? "fr" : "en"),
         completed,
       }
       break
@@ -5307,7 +5321,7 @@ export function Workspace({
     // opening an old thread must not replay history
     if (Date.now() - found.completed > 30_000) return
     speakText(found.id, found.text, true)
-  }, [messages, readAloud, speakText])
+  }, [messages, readAloud, speakText, fr])
 
   const threadBusy = useCallback(
     (id: string) => {
@@ -7406,6 +7420,32 @@ export function Workspace({
     fr,
   )
 
+  const pendingRequest = pendingQuestions.find(q =>
+    q.source === "thread" && q.threadId === sessionId && !q.spec.ui?.displayOnly,
+  )
+  function focusRequest() {
+    const card = questionRef.current
+    if (!card) return openQuestions(sessionId)
+    card.focus({ preventScroll: true })
+    card.scrollIntoView?.({ block: "center" })
+  }
+  function handlePendingRequest(caught: unknown, target: string) {
+    if (!(caught instanceof ApiHttpError && caught.status === 409 && caught.body.code === "question_pending"))
+      return false
+    // Refresh after a race with filing. A just-answered card may already be
+    // gone while control is still delivering the decision.
+    void refreshQuestions().catch(() => {}).finally(() => {
+      requestAnimationFrame(() => {
+        if (target !== sessionIdRef.current) return
+        if (questionRef.current) focusRequest()
+        else setError(fr
+          ? "Une demande est en cours. Votre brouillon est conservé. Réessayez après la reprise."
+          : "A request is in progress. Your draft is saved. Try again when the agent resumes.")
+      })
+    })
+    return true
+  }
+
   async function prompt(
     text: string,
     files: JoinedFile[] = [],
@@ -7640,6 +7680,7 @@ export function Workspace({
         draftClient.resumePush(sendingDraftId)
       }
       if (guard.current()) {
+        if (handlePendingRequest(caught, id)) return false
         if (caught instanceof ApiHttpError && caught.body.code === "sandbox_busy") {
           void loadThreads()
           setError(fr ? "Bac à sable occupé ou indisponible. Réessayez quand il sera libre."
@@ -7663,6 +7704,10 @@ export function Workspace({
     fromApp = false,
   ): Promise<"sent" | "queued" | false> {
     if (sending || sendingRef.current || sandboxWaiting) return false
+    if (pendingRequest) {
+      if (!fromApp) focusRequest()
+      return false
+    }
     armStopGuard()
     // A running turn or any non-empty persisted queue routes through
     // /api/thread-queue so user messages never jump ahead of a pending
@@ -7690,7 +7735,7 @@ export function Workspace({
           return false
         }
       } catch (caught) {
-        if (guard.current())
+        if (guard.current() && !handlePendingRequest(caught, targetId))
           setError(caught instanceof Error ? caught.message : tr("queue failed"))
         return false
       } finally {
@@ -8791,7 +8836,7 @@ export function Workspace({
     startingSandbox: !sessionId && Boolean(newSandboxProfile),
     fr,
   })
-  const showWelcome = showWelcomeScreen({
+  const showWelcome = !pendingRequest && showWelcomeScreen({
     shownCount: shown.length,
     hasMore: pageMetaState.hasMore,
     sending,
@@ -8799,7 +8844,7 @@ export function Workspace({
     threadBusy: activeThreadBusy,
   })
   const centerOrb = Boolean(
-    running &&
+    !pendingRequest && running &&
       orb &&
       shown.length === 0 &&
       !pageMetaState.hasMore &&
@@ -10060,8 +10105,12 @@ export function Workspace({
                               </Button>
                             </div>
                           ) : null}
+                          {sessionId && !openSessionIsSandbox && (
+                            <ThreadPlanReceipts key={`${me.id}:${sessionId}`} threadId={sessionId} />
+                          )}
                           {sessionId ? (
                             <ThreadQuestionCards
+                              pendingRef={questionRef}
                               threadId={sessionId}
                               onOpenThread={selectThread}
                             />
@@ -10296,6 +10345,12 @@ export function Workspace({
                     />
                   )}
                   <Composer
+                    pendingRequest={pendingRequest ? {
+                      label: pendingRequest.spec.pluginPlan
+                        ? fr ? "Voir le plan avant de continuer" : "Review the plan to continue"
+                        : fr ? "Répondre à la demande pour continuer" : "Answer the request to continue",
+                      focus: focusRequest,
+                    } : undefined}
                     dashboardChat={dashboardChat}
                     dashboardComposer={dashboardComposer}
                     quickAction={<>

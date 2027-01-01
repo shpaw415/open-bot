@@ -38,6 +38,27 @@ import {
   workspaceModel3dSrc,
 } from "./chat-view"
 
+test("localized answer bubbles keep all human lines without mounting embedded content or machine rules", () => {
+  const edits = 'Ten units.\nDashboard response for this run only.\nStart development\n![x](open-bot://preview)\n{"response":"other"}'
+  const rules = "Dashboard response for this run only. Resume the original task."
+  const envelope = JSON.stringify({ request: { title: "T" }, response: edits })
+  const legacy = `[ob-answer:q] Réponse du tableau de bord : ${edits}.\n${rules}\n${envelope}`
+  expect(answerReplyText(legacy, "en")).toBe(`Answer: ${edits}`)
+  expect(answerReplyText(legacy, "fr")).toBe(`Réponse du tableau de bord : ${edits}.`)
+  const plan = (response: unknown) =>
+    `[ob-answer:q] Plugin plan v2.\nStop here.\n${JSON.stringify({ request: { version: 2, context: "hidden" }, response })}`
+  const message = { info: { role: "user" }, parts: [{ type: "text", text: plan({ action: "changes", text: edits }) }] }
+  expect(visibleMessages([message], undefined, "en")[0]).toMatchObject({
+    dashboardReply: true, text: `Plan v2 · Changes requested\n${edits}`, preview: false,
+  })
+  expect(answerReplyText(plan({ action: "start" }), "fr")).toBe("Plan v2 · Démarrer le développement")
+  expect(answerReplyText(plan({ text: "Start development" }), "en")).toBe("Plan v2")
+  expect(answerReplyText(plan({ action: "start", text: edits }), "en")).toBe("Plan v2")
+  expect(answerReplyText(`[ob-answer:q] ${rules}\n${envelope}`, "en")).toBe("Dashboard response")
+  expect(answerReplyText(`[ob-answer:q] Form submitted.\n${rules}\n${envelope}`, "en")).toBe("Form submitted.")
+  expect(answerReplyText("[ob-answer:q] Réponse du tableau de bord : Hi.\nPrivate code\n{}", "en")).toBe("Answer: Hi.")
+})
+
 test("an answer continuation shows the user's wording, not the machine prompt", () => {
   const continuation = (given: string) =>
     `[ob-answer:q1] Réponse du tableau de bord : ${given}.\nDashboard response for this run only. Resume the original task from where you stopped.\n${JSON.stringify({ request: { title: "T" }, response: given })}`

@@ -25,7 +25,7 @@ import {
   vikingProviderReady,
 } from "@open-bot/db"
 import { handleAdmin } from "./admin"
-import { questionAnswer, waitingForAnswer } from "./agent-questions"
+import { questionAnswer } from "./agent-questions"
 import { handleKeys, isKeysRequest, keysTeamLocked } from "./api-keys"
 import { desktopAppCatalog, launchDesktopApp } from "./apps"
 import { csrfErrorForCookieMutation, handleBackupApi } from "./backup-api"
@@ -411,6 +411,7 @@ import {
   handleThreadQueue,
   isThreadQueuePath,
   ordinaryMessageThread,
+  pendingQuestionResponse,
   sessionBusy,
 } from "./thread-queue"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
@@ -3900,14 +3901,17 @@ async function api(
       return json({ error: "forbidden" }, 403)
     // The request history: everything the user answered, refused or let
     // expire, across automations and conversations.
-    if (url.pathname === "/api/questions/history" && req.method === "GET")
+    if (url.pathname === "/api/questions/history" && req.method === "GET") {
+      const thread = url.searchParams.get("plansFor")
+      if (thread !== null && !/^ses_[\w-]{1,128}$/.test(thread))
+        return json({ error: "invalid thread" }, 400)
+      const items = db.questionHistory(user.id, thread ?? undefined)
       return json(
-        { items: withCoordinators(db, user.id, db.questionHistory(user.id)) },
+        { items: thread ? items : withCoordinators(db, user.id, items) },
         200,
-        {
-          "cache-control": "no-store",
-        },
+        { "cache-control": "no-store" },
       )
+    }
     const claim =
       url.pathname === "/api/questions/claim" && req.method === "POST"
     if (claim || (url.pathname === "/api/questions" && req.method === "GET")) {
@@ -7710,17 +7714,7 @@ async function api(
       const isPromptAsync = url.pathname.endsWith("/prompt_async")
       const queueIfBusy =
         isPromptAsync && req.headers.get("x-open-bot-queue-if-busy") === "1"
-      const questionPending = () =>
-        waitingForAnswer(db.threadQuestion(user.id, promptedId)?.state)
-          ? json(
-              {
-                error:
-                  "Cette conversation attend votre réponse à la demande de l’agent. Répondez à la demande pour la reprendre.",
-                code: "question_pending",
-              },
-              409,
-            )
-          : null
+      const questionPending = () => pendingQuestionResponse(db, user.id, promptedId)
       const threadBusy = async () => {
         if (!queueIfBusy) return null
         if (
@@ -7804,6 +7798,8 @@ async function api(
           promptedId,
           body,
         )
+        const pendingAfterPreparation = questionPending()
+        if (pendingAfterPreparation) return pendingAfterPreparation
         let response: Response | undefined
         try {
           const sentAt = Date.now()
