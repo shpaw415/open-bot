@@ -156,6 +156,8 @@ describe("embed security helpers", () => {
     expect(isProtectedEmbedRoute("/chat?thread=ses_1", false)).toBe(false)
     expect(isProtectedEmbedRoute("/config", false)).toBe(true)
     expect(isProtectedEmbedRoute("/config/keys", false)).toBe(true)
+    expect(isProtectedEmbedRoute("/config/passwords", false)).toBe(true)
+    expect(isProtectedEmbedRoute("/chat?split=%2Fconfig%2Fpasswords", false)).toBe(true)
     expect(isProtectedEmbedRoute("/admin", false)).toBe(true)
     expect(isProtectedEmbedRoute("/setup", false)).toBe(true)
     expect(isProtectedEmbedRoute("/?setup=1", false)).toBe(true)

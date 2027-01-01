@@ -4,6 +4,7 @@ export const BLOCKED_CONFIG_TABS = new Set([
   "team-projects",
   "security",
   "keys",
+  "passwords",
   "providers",
   "appearance",
   "plugins",

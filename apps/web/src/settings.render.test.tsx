@@ -3,6 +3,10 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act } from "react"
 import type { Me } from "./api"
 import { Config, matchingSettings } from "./Config"
+import { DashboardTextProvider } from "./dashboard-language"
+import { Help, helpResults } from "./Help"
+import { scoreSearchEntry, searchNavEntries } from "./search"
+import { translator } from "./translate"
 import { dirtyForms } from "./dirty-form"
 import { resetTeamModeCache } from "./team"
 
@@ -32,6 +36,82 @@ test("settings search handles aliases, accents and compound queries", () => {
 
 import { modelEvents } from "./model-events.fixture"
 import { acceptNotifyPolicy, resetNotifyPolicyStore } from "./notify-policy"
+
+for (const language of ["en", "fr"] as const) {
+  const fr = language === "fr"
+  const title = fr ? "Gestionnaire de mots de passe" : "Password manager"
+  const tr = translator(language)
+
+  test(`password manager is searchable in Settings, global search and Help (${language})`, () => {
+    const entry = searchNavEntries("user", false, tr).find((e) => e.path === "/config/passwords")
+    if (!entry) throw Error("missing password manager")
+    expect(entry.title).toBe(title)
+    for (const query of [
+      "password manager", "passwords", "mot de passe", "mots de passe",
+      "gestionnaire de mots de passe", "coffre", "vault", "Bitwarden", "1Password",
+    ]) {
+      expect(scoreSearchEntry(query, entry)).not.toBeNull()
+      expect(matchingSettings(query, tr).flatMap((g) => g.tabs)).toContain("passwords")
+      expect(helpResults(query, false, tr).flatMap((g) => g.guides.map((guide) => guide.path)))
+        .toContain("/config/passwords")
+    }
+  })
+
+  test(`password settings and Help stay protected and passive (${language})`, async () => {
+    const original = globalThis.fetch
+    const calls: string[] = []
+    const opened: string[] = []
+    const host = document.body.appendChild(document.createElement("div"))
+    const root = createRoot(host)
+    resetTeamModeCache()
+    globalThis.fetch = (async (input) => {
+      calls.push(String(input))
+      return Response.json({ team: { mode: "team", lockModelPicker: true } })
+    }) as typeof fetch
+    const render = (tab: "" | "passwords" | "help") =>
+      act(async () => root.render(
+        <DashboardTextProvider base={language}>
+          {tab === "help" ? (
+            <Help go={(path) => opened.push(path)} onNewThread={() => {}} />
+          ) : (
+            <Config
+              me={{ id: "member", email: "member@example.org", role: "user", language }}
+              tab={tab}
+              onChanged={() => {}}
+              onTab={(next) => opened.push(next)}
+            />
+          )}
+        </DashboardTextProvider>,
+      ))
+    try {
+      await render("")
+      const card = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(title))
+      expect(card?.dataset.obUiProtected).toBe("true")
+      expect(card?.textContent).toContain("Bitwarden")
+      await act(async () => card!.click())
+      expect(opened).toEqual(["passwords"])
+      await render("passwords")
+      expect(host.querySelector("h1")?.textContent).toBe(title)
+      const manage = host.querySelector<HTMLButtonElement>('[data-ob-ui-protected="true"] button')
+      expect(manage?.textContent).toBe(fr ? "Gérer les mots de passe" : "Manage passwords")
+      await act(async () => manage!.click())
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      expect(calls.every((url) => url.endsWith("/api/keys"))).toBe(true)
+
+      await render("help")
+      const action = host.querySelector<HTMLButtonElement>('details button[data-ob-ui-protected="true"]')
+      expect(action?.textContent).toContain(fr ? "Ouvrir le gestionnaire" : "Open password manager")
+      expect(action?.closest("details")?.textContent).toContain(fr ? "l’agent reçoit" : "agent receives")
+      await act(async () => action!.click())
+      expect(opened).toEqual(["passwords"])
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      globalThis.fetch = original
+      resetTeamModeCache()
+    }
+  })
+}
 
 test("overview is passive; a clean model pane follows changes from a sibling pane", async () => {
   const events = modelEvents()

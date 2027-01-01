@@ -25,7 +25,7 @@ import { Endpoints } from "./Endpoints"
 import { Hardware } from "./Hardware"
 import { BLOCKED_CONFIG_TABS } from "@open-bot/nav-dom/routes"
 import type { AnyConfigTab } from "./routes"
-import { normalizeSearchText, webSearchKeywords } from "./search"
+import { normalizeSearchText, passwordKeywords, webSearchKeywords } from "./search"
 import TextField from "./TextField"
 import "./settings.css"
 import { useChatModelList } from "./chat-model-list"
@@ -93,6 +93,7 @@ const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
   cron: <ScheduleIcon />,
   providers: <VpnKeyIcon />,
   keys: <KeyIcon />,
+  passwords: <LockIcon />,
   chat: <ChatIcon />,
   memory: <MemoryIcon />,
   nav: <NavigationIcon />,
@@ -138,6 +139,7 @@ function tabDescriptions(tr: Translate): Record<AnyConfigTab, string> {
   return {
   cron: tr("Ouvrir les tâches planifiées et leurs résultats."),
   providers: tr("Connectez un compte IA pour discuter avec Open-bot."),
+  passwords: tr("Enregistrez vos identifiants de sites web ou importez-les depuis Bitwarden ou 1Password."),
   keys: tr("Clés partagées des services et clés des extensions."),
   chat: tr("Modèle par défaut et profondeur de réflexion de chaque réponse."),
   memory: tr("Modèles de mémoire de l’assistant (embeddings et langue)."),
@@ -741,6 +743,8 @@ function renderSection(
         />
         </>
       )
+    case "passwords":
+      return <PasswordSettings key={me.id} owner={me.id} fr={me.language === "fr"} />
     case "keys":
       return (
         <>
@@ -837,6 +841,7 @@ const aliases: Record<AnyConfigTab, string> = {
   language: "language english french français anglais",
   chat: "steps limite étapes model thinking effort reasoning default",
   providers: `token login provider fournisseur oauth abonnement subscription ${webSearchKeywords.join(" ")}`,
+  passwords: passwordKeywords.join(" "),
   keys: "token vault credentials api key secret coffre",
   skills: "skills instructions",
   personas: "personas agents personalities",
@@ -1046,7 +1051,7 @@ export function Config({
         spacing={2}
         className="ob-settings-inner"
         sx={{
-          maxWidth: ["chat", "language", "voice", "nav", "account", "notifications"].includes(
+          maxWidth: ["chat", "language", "voice", "nav", "account", "passwords", "notifications"].includes(
             tab,
           )
             ? 760

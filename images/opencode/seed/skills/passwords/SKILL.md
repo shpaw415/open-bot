@@ -25,7 +25,7 @@ Replace `SESSION` with the current conversation's session ID from the system pro
 
 Pipe stdout directly to the verified consumer. Check both exit statuses. Never run the request standalone. Keep both values out of arguments, logs, files, recordings, saved memories and chat. Neither `ob-page type-secret` nor clipboard paste can consume the pair safely. Never use `ob-ui` or a custom dialog to review or approve the request.
 
-In the **Password requested** banner the owner chooses **Review**, creates or unlocks the Open-bot vault, selects a matching account and decides whether to send it. They can add a login, import selected Bitwarden JSON/CSV or 1Password CSV, or use the live helper with their own unlocked manager on their own device. Never run the live helper on the agent desktop. Never request or handle their master password, export, pairing code, manager session or verification codes. For setup without a login request, point to **Settings → API keys → Manage passwords**.
+In the **Password requested** banner the owner chooses **Review**, creates or unlocks the Open-bot vault, selects a matching account and decides whether to send it. They can add a login, import selected Bitwarden JSON/CSV or 1Password CSV, or use the live helper with their own unlocked manager on their own device. Never run the live helper on the agent desktop. Never request or handle their master password, export, pairing code, manager session or verification codes. For setup without a login request, point to **Settings → Password manager → Manage passwords**.
 
 ## Handle the result
 

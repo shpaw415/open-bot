@@ -94,6 +94,16 @@ async function fixture() {
   return { host, input, render, calls, reply, query, key, opened, titles }
 }
 
+test("password manager results protect both the row and keyboard selection", async () => {
+  const f = await fixture()
+  await f.query("bitwarden")
+  expect(f.titles()).toEqual(["Gestionnaire de mots de passe"])
+  expect(f.host.querySelector('[role="option"]')?.getAttribute("data-ob-ui-protected")).toBe("true")
+  expect(f.input().getAttribute("data-ob-ui-protected")).toBe("true")
+  await f.key("Enter")
+  expect(f.opened).toEqual([])
+})
+
 test("projects load despite a stalled desktop, then selection sticks to the same project", async () => {
   const f = await fixture()
   await f.query("quartz")

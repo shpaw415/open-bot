@@ -1,6 +1,6 @@
 # Share one login with a waiting agent
 
-Use **Settings → API Keys → Manage passwords** on your own trusted device. Choose a separate Open-bot master password of at least 12 characters. There is no recovery key. Keep a copy of the master password somewhere safe. A request also offers setup if you have no vault yet.
+Use **Settings → Password manager → Manage passwords** on your own trusted device. Choose a separate Open-bot master password of at least 12 characters. There is no recovery key. Keep a copy of the master password somewhere safe. A request also offers setup if you have no vault yet.
 
 **Sharing gives the requesting process a readable username and password.** The agent, its model provider and tool history may keep or reuse the pair. Once shared, you cannot take it back by locking the vault or deleting the entry. Change the password on the website to revoke it. Use [VNC](desktop-platform-login.md) if you prefer to sign in yourself or must complete verification.
 
