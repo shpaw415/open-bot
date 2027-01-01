@@ -160,6 +160,7 @@ type MarketDetailResponse = {
       modals?: boolean
       presence?: boolean
       vaultRead?: string[]
+      desktopShare?: boolean
       vaultCreate?: string[]
     }
     dashboard?: {
@@ -1453,6 +1454,8 @@ export function summarizeCapabilities(
       caps.push(fr ? "Le fournisseur vocal reçoit les enregistrements ou les réponses. Des frais peuvent s’appliquer."
         : "The speech provider receives recordings or reply text. Charges may apply.")
   }
+  if (manifest.permissions?.desktopShare)
+    caps.push(fr ? "Recevoir la vidéo et le son facultatif d’un onglet Chrome partagé par l’agent" : "Receive video and optional audio from a Chrome tab shared by the agent")
   const projects = manifest.permissions?.projects
   if (Array.isArray(projects)) {
     if (projects.includes("read"))

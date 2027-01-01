@@ -450,6 +450,7 @@ export async function resolveDesktopPhase(userId: string): Promise<string> {
 }
 
 type PageFrameGrant = {
+  viewer?: { sessionHash: string; revision: string }
   lease?: DesktopLease
   passive: boolean
   embedded: boolean
@@ -2937,6 +2938,7 @@ export function mintPageFrameToken(
     hostSurface?: HostFrameSurface
     embedSlot?: EmbedFrameSlot
     frameSurface?: FrameSurfaceHint
+    viewer?: { sessionHash: string; revision: string }
   },
 ) {
   evictGrantMap(
@@ -2953,6 +2955,7 @@ export function mintPageFrameToken(
     validFrameContextId(requestedContextId) ?? newFrameContextId()
   let deadline = now + PAGE_FRAME_TTL_MS
   pageFrameGrants.set(token, {
+    viewer: surfaceMeta?.viewer ?? lease?.binding,
     ...(lease ? { lease } : {}),
     passive,
     embedded,
@@ -2997,6 +3000,16 @@ export function mintPageFrameToken(
     frameUrl: pageFrameUrl(token, rest),
     isolated: !surfaceMeta?.hostSurface && Boolean(pagesOrigin()),
   }
+}
+
+// A stream may only use an interactive app frame minted by this dashboard
+// login for the current install. Reading the stream never renews a frame.
+export function tabStreamFrameCurrent(token: string, user: string, session: string, plugin: string, revision: string) {
+  const grant = pageFrameGrants.get(token)
+  return !!grant && grant.expiresAt > Date.now() && (!grant.lease || grant.lease.valid()) &&
+    !grant.passive && !grant.embedded && !grant.hostSurface && !grant.frameSurface &&
+    grant.userId === user && grant.pluginId === plugin &&
+    grant.viewer?.sessionHash === session && grant.viewer.revision === revision
 }
 
 export function touchPageFrameToken(token: string, now = Date.now()) {

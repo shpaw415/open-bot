@@ -873,6 +873,17 @@ test("iframe-backed dashboard.modals[].tab elevates risk with explicit reason", 
   expect(risk.reasons).toContain("dashboard.modals(iframe)")
 })
 
+test("managed tab reception requires review even on small changes", () => {
+  for (const isDiffReview of [false, true]) {
+    const risk = assessPluginRisk(
+      { ...MANIFEST, permissions: { desktopShare: true } },
+      { reviewedPayloadChars: 20, staticSignalsCount: 0, isDiffReview, securitySurfaceChanged: false },
+    )
+    expect(risk.tier).toBe("medium")
+    expect(risk.reasons).toContain("permissions.desktopShare")
+  }
+})
+
 test("personal project access always requires review including small diffs", () => {
   for (const isDiffReview of [false, true]) {
     const risk = assessPluginRisk(

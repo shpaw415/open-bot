@@ -1,5 +1,9 @@
 # open-bot
 
+## Plugin access to managed Chrome tabs (2027-01-01)
+
+See [managed tab sharing](apps/doc/src/pages/docs/plugins.mdx#receive-a-managed-chrome-tab-api-1120) and the [agent workflow](images/opencode/seed/skills/desktop/tab-sharing.md#share-with-an-installed-viewer) for API 1.12.0. Keep the agent's publisher separate from personal-device capture. Bind each stream to the active authorized tab and one viewer in the same account, conversation and installation revision. Stop on takeover and revocation. Test plugin-kit, plugin-server, marketplace review, catalog, tab-stream, frame, media and plugin-dev separately. Run `bun --no-env-file scripts/verify-browser-receipts.ts --share` on an offline disposable desktop and `node scripts/verify-plugin-media.cjs` with Playwright and Chrome. Roll out marketplace readers and review first, then control, dashboard and plugin-kit together. Rebuild the desktop image for the CLI, receiver, guides and schema. No database migration.
+
 ## Plugin access to personal projects (2026-12-30)
 
 See [personal projects](apps/doc/src/pages/docs/plugins.mdx#personal-projects-api-1110) for API 1.11.0. Keep `permissions.projects` scopes independent, require a live page server revision and use fresh workspace folders only. Run the plugin-kit and plugin-server suites, `apps/control/src/plugin-projects.test.ts`, marketplace review and web catalog checks separately. Ship marketplace review first, then control, web and plugin-kit together. Refresh the desktop image for plugin-server, schema and seed guides. No migration.

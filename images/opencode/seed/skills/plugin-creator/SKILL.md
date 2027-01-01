@@ -39,6 +39,7 @@ Use this map to steer the design and fetch **only** the card or skill matching t
 | **Desktop Mode** (`/desk`), multiple app windows, `openbot.window`, snap, minimize, dirty edits, titles and recovery | `desktop-mode.md` (+ `apps-handoff.md` for choosing a receiver) |
 | **Open dashboard pages, pin actions, add Chat controls, dictate (STT), read replies (TTS), auto-read or append to a draft** | [dashboard-actions.md](dashboard-actions.md) for `permissions.dashboardActions` and `dashboard.nativeCommands` (API 1.7.0) |
 | **Embed dashboards in Home/Chat/Dock/Modal, tab-backed modals (`dashboard.modals[].tab`), `apps.open({ target: "modal" })` & composable `<open-bot-dashboard>` modals** | [embedded-dashboards.md](embedded-dashboards.md) (API 1.9.0; for one-time chat multi-dashboard modals load `ui`) |
+| **View a managed Chrome tab** | [Tab sharing](../desktop/tab-sharing.md) for `openbot.desktop.share`, API 1.12.0 and agent authorization |
 | **List, create or rename personal projects** | [projects.md](projects.md) for `permissions.projects` and owner routes using `ctx.projects` (API 1.11.0+) |
 | **Chat action buttons, badges, thread context & thread images** (`dashboard.actions`, `window.openbot`) | `panels.md` |
 | **Synced SQLite DB, Team Pack sharing, pack-level DBs & live listeners** (`dashboard.database`, `resources.databases[]`, `packDb`, `onChange`) | `panels.md` + `reference/databases-sync.md` (+ `db` / `pack` / `team` skill when configuring or querying pack DBs) |

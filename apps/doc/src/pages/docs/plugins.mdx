@@ -341,6 +341,44 @@ Pass browser capture constraints such as `{video: {facingMode: {ideal: "environm
 
 Keep the original promise pending while a user retries browser permission. Dismissing the error, cancelling, or letting the request expire rejects it. A frame waits up to 12 seconds for the dashboard to acknowledge a request, then up to two minutes for consent and device selection. Connection setup has a separate 15-second timeout. Screen sharing always requires a fresh click. A reloaded frame must request its own stream.
 
+## Receive a managed Chrome tab (API 1.12.0)
+
+Use `openbot.desktop.share()` in an active app opened by a thread action. The agent shares one requested tab from that conversation's managed Chrome with the named app. The plugin receives live video and, when requested at both ends, tab audio. This feature cannot open a device picker on the user's computer or enumerate Chrome tabs.
+
+Declare an app tab, a page server and a dashboard action targeting the tab with `context: ["thread"]`. Add these fields to the manifest.
+
+```json
+{
+  "compatibility": { "minApiVersion": "1.12.0" },
+  "permissions": { "desktopShare": true }
+}
+```
+
+Ask the agent to share a specific managed tab with this app, specifying whether you want audio. The agent operates Chrome's picker, verifies the source and starts a private publisher. Open the app from that conversation in Classic or Desktop Mode.
+
+```js
+const app = window.openbot
+await app.system.info()
+if (!app.supports("desktop.share")) throw new Error("Open the viewer from the conversation")
+const stream = await app.desktop.share({
+  source: "tab",
+  audio: true,
+  autoReconnect: true
+})
+const player = document.querySelector("video")
+player.controls = true
+player.muted = true
+player.srcObject = stream
+await player.play()
+document.querySelector("#stop").onclick = () => {
+  for (const track of stream.getTracks()) track.stop()
+}
+```
+
+Omit `tabId` to join the one authorized source. If set, it must equal the exact managed Chrome target ID. Both flags default to false. Start muted and let the viewer unmute with the player controls. The browser needs MediaSource, WebM VP8/Opus and video element capture support. Use Chromium. Handle a rejected request and the stream's `inactive` event. A plugin receiving a stream can copy its contents, so only share with a trusted installation.
+
+The controller allows one publisher and one viewer per account. The waiting period is two minutes and the share ends after at most two hours. `autoReconnect` retries an interrupted download twice on the same stream. The dashboard **Stop** button, a source change, taking over the desktop, leaving the active app, revocation or an expired connection ends the session. An ended stream needs a new authorized share. A plugin cannot restart capture. Embeds, floating windows and modals have no access.
+
 ## Page-server dev loop
 
 ```sh

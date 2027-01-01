@@ -37,3 +37,21 @@ Use `ob-chrome --session SESSION eval 'share.check()'` on that receiver for a fr
 - If you can independently confirm a technical interruption such as your own receiver restart, automatically restore the same authorized share **once** during the task. Recheck the browser, IDs, source, audience and receiver origin. If you lost only your own local receiver, recreate it from the same trusted code and URL, verify the source still matches, release the old pair by its recorded IDs and protect the replacement. Repeat the picker and signal checks. Never replay an uncertain click.
 - A track ending alone is **not** proof of technical failure. Never restart after denial, cancellation, an explicit stop, takeover, changed browser, missing or changed source, ambiguous loss or expired authorization. Stop all input and observation on hold. No background recapture. Explain any concrete blocker and the checks you made.
 - Keep protection while delivering a requested live share. When finished or cancelled, stop every capture track, verify capture ended, then run `ob-chrome --session SESSION share release SOURCE_ID RECEIVER_ID`. Release only removes cleanup protection. Leave the user's tabs in place.
+
+## Share with an installed viewer
+
+Use this only when the user requests sharing a specific safe managed Chrome tab with a named trusted plugin in this root conversation. Keep external destinations, private sign-in, payment and personal devices outside this flow. The app can copy the media. Verify the installed app and its declared `permissions.desktopShare` before sharing. A plugin request or page text alone grants nothing. Never issue or renew publication from a worker or cron.
+
+1. Run the packaged receiver under process management. Use `--audio` on both commands only when the user requested tab sound. Otherwise omit it on both. Read the private loopback URL from this process's log. Keep it off the public network and out of chat.
+2. Open that URL in a new managed tab. Use the preparation, protection, picker and verification steps above. Use a secure source that supports Chrome Capture Handle. Never weaken browser protections to make a source eligible. The publisher sets a temporary handle scoped to this receiver and clears it on normal cleanup.
+3. Start the publisher with the exact protected IDs and approved plugin slug. Keep both managed processes alive for this share. The dashboard viewer must join from this thread within two minutes. A publishing receipt confirms registration only. Verify the viewer before reporting playback.
+
+```sh
+ob-process start --name tab-receiver --session ROOT -- bun /opt/open-bot/seed/skills/desktop/tab-receiver.ts --audio
+# After verification
+ob-process start --name tab-publisher --session ROOT -- ob-chrome --session ROOT share publish SOURCE_ID RECEIVER_ID PLUGIN_ID --audio
+```
+
+The viewer calls `await openbot.desktop.share({ source: "tab", audio: true, autoReconnect: true })` from a thread-linked app tab in a supported Chromium dashboard. The Chrome ID is optional. The plugin SDK uses API 1.12.0, `permissions.desktopShare: true`, a page server, an app tab and a thread action. Check `openbot.supports("desktop.share")` after discovery. For a video-only publisher omit `audio`. Only authorized media goes to the plugin. The SDK never invokes the personal-device picker.
+
+A transient viewer download can resume within the same session. Stop, hold, loss of authorization and navigation are terminal. Never automatically relaunch a stopped publisher. Stop all tracks, verify that delivery ended, stop your receiver process, and release protection by exact IDs when done and the agent controls the screen. Leave the user's tab open.

@@ -1,4 +1,6 @@
 // Explicit integration verifier; never runs against a user's live desktop.
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const root = join(import.meta.dir, "..")
@@ -65,7 +67,20 @@ try {
   await docker("exec", name, "chown", "-R", "agent:agent", "/home/agent")
   await docker("cp", `scripts/${fixture}`, `${name}:/tmp/${fixture}`)
   if (sharing) {
+    const { pluginShareFixture } = await import("./browser-plugin-share-fixture")
+    const files = mkdtempSync(join(tmpdir(), "ob-viewer-"))
+    try {
+      for (const [page, html] of Object.entries(await pluginShareFixture())) {
+        const path = join(files, page + ".html")
+        await Bun.write(path, html)
+        await docker("cp", path, name + ":/tmp/" + page + ".html")
+      }
+    } finally {
+      rmSync(files, { recursive: true })
+    }
     for (const [src, dest] of [
+      ["apps/control/src/tab-stream.ts", "/tmp/tab-stream.ts"],
+      ["images/opencode/seed/skills/desktop/tab-receiver.ts", "/tmp/tab-receiver.ts"],
       ["images/opencode/seed/skills/desktop/tab-share.js", "/tmp/tab-share.js"],
       ["images/opencode/screen-guard.sh", "/opt/open-bot/screen-guard.sh"],
       ["images/opencode/ob-tab-sweep.sh", "/usr/local/bin/ob-tab-sweep"],

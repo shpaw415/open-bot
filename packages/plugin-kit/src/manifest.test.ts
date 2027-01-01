@@ -71,14 +71,14 @@ const valid = {
 
 describe("plugin manifest", () => {
   test("API minimum is optional and preserves supported versions", () => {
-    expect(PLUGIN_API_VERSION).toBe("1.11.0")
+    expect(PLUGIN_API_VERSION).toBe("1.12.0")
     expect(compareApiVersion("1.10.0", "1.2.0")).toBe(1)
     expect(compareApiVersion("1.1.0", "1.1.0")).toBe(0)
     expect(compareApiVersion("1.0.9", "1.1.0")).toBe(-1)
     for (const compatibility of [
       undefined,
       { minApiVersion: "0.99.10" },
-      { minApiVersion: "1.0.0", maxApiVersion: "1.11.0" },
+      { minApiVersion: "1.0.0", maxApiVersion: PLUGIN_API_VERSION },
       { minApiVersion: PLUGIN_API_VERSION, maxApiVersion: PLUGIN_API_VERSION },
     ]) {
       const result = validatePluginManifest({ ...valid, compatibility })
@@ -103,7 +103,7 @@ describe("plugin manifest", () => {
   })
 
   test("unsupported API minimum or maximum names the required and available versions", () => {
-    for (const minApiVersion of ["1.11.1", "1.12.0", "2.0.0"]) {
+    for (const minApiVersion of ["1.12.1", "1.13.0", "2.0.0"]) {
       const result = validatePluginManifest({ ...valid, compatibility: { minApiVersion } })
       expect(result.ok).toBe(false)
       if (result.ok) continue
