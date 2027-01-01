@@ -1,10 +1,28 @@
 # Inline chat renderers
 
+## Built-in OpenUI
+
+The dashboard renders [OpenUI](https://www.openui.com/) in completed assistant replies. Ask for an OpenUI checklist or a table and chart comparing two options. The [desktop agent's UI skill](../images/opencode/seed/skills/ui/SKILL.md#openui-in-chat) has ready-to-use examples and limits. No plugin, gateway or extra model credentials are required.
+
+````markdown
+```openui
+root = Stack([results, next])
+results = BarChart("Tests by suite", ["Web", "Server"], [18, 26])
+next = Checklist("Release", ["Check the changelog", "Verify the build"])
+```
+````
+
+The built-in library accepts `Card(title, text)`, `Checklist(title, items)`, `Table(title, columns, rows)` and `BarChart(title, labels, values)`. Use one as `root` or group up to six named components with `Stack`. Use one assignment per line and JSON literals for arguments. Quote IDs and exact display values in tables. Unsafe integers and numbers that lose precision fall back to source. Both `openui` and `openui-lang` fences work, regardless of case.
+
+Chat loads the [OpenUI Lang](https://www.openui.com/docs/openui-lang) parser on demand. It checks the source before resolving references, validates the resulting components and renders plain text and local controls. Blocks still streaming, unclosed fences, invalid programs and blocks over 16,384 UTF-16 code units stay as copyable code. **Source** reveals the original code below a preview. Checkmarks are temporary and disappear when the preview unmounts. They never submit an answer, grant permission or update the message.
+
+## Plugin previews
+
 Plugin API 1.2.0 lets a plugin display an assistant's fenced code block in the conversation. A user can choose a renderer for each language, inspect and copy the original source, or stop sharing. The [Chat Previews example](../examples/chat-renderers/README.md) includes a Mermaid diagram and a small interactive OpenUI library.
 
 ## What the user shares
 
-The dashboard initially shows the ordinary code block with a choice of enabled plugins that declare its language. Clicking a plugin shares matching assistant blocks in the open conversation, including matching history as it comes into view and subsequent replies. If two plugins claim the same language, the user chooses one. **Stop sharing** removes that language's previews. Switching conversations, leaving the page, losing the event socket or replacing the installation clears the choice. No grant is stored on disk.
+The dashboard offers enabled plugins above the built-in preview or ordinary code block. Clicking a plugin shares matching assistant blocks in the open conversation, including matching history as it comes into view and subsequent replies. If two plugins claim the same language, the user chooses one. The chosen plugin takes over for that language, with its own syntax, streaming and size rules. **Stop sharing** restores the built-in preview or code. Switching conversations, leaving the page, losing the event socket or replacing the installation clears the choice. No grant is stored on disk.
 
 The renderer receives the language, the full source of one block and a streaming flag. A separate message carries the current public color palette and mode. It gets no thread identifier, surrounding messages, credentials or dashboard bridge. User messages, promoted cron results, mixed-role bubbles, files and separate transcript views are excluded. Existing `plugin-card` blocks still use `textbox.renderers`.
 
@@ -80,6 +98,10 @@ Ship
 - `onRender` takes a synchronous or asynchronous callback receiving `{language, source, streaming}`. See `ChatRenderInput` and `ChatRendererApi` in the [SDK](../packages/plugin-kit/src/sdk.ts). Updates replace the complete source, with intermediate updates coalesced during a draw. A throw while streaming lets the next partial or final update retry. A final error, missing callback, or 12-second startup or draw timeout falls back to code. Blocks longer than 65,536 UTF-16 code units stay as code.
 
 ## Rollout and verification
+
+For built-in OpenUI, ship the dashboard and rebuild the desktop seed with `bun run images && bun run update` so agents receive the new instructions. No migration, provider configuration or marketplace update is needed. Run `bun test apps/web/src/openui.test.ts`, `bun test images/opencode/seed-agents.test.ts`, `bun test packages/plugin-kit/src/docs.test.ts`, `bun run gen:agents --check` and the Chrome verification below. Check the web and docs builds and run `bun run typecheck`.
+
+### Plugin renderer API
 
 Ship control, plugin-kit and the dashboard together with `bun run update`. Migration 0047 stores the declared renderer files separately from frequently read install records. The install transaction captures immutable payloads. Replacement and deletion triggers clear previous files. Keep the table and triggers on rollback. Rebuild the desktop image for the seed guide, schema and SDK with `bun run images && bun run update`. Deploy the marketplace and review worker together for disclosure and review rules. Plugins that cap their host API below 1.2.0 will fail compatibility validation on the new host.
 

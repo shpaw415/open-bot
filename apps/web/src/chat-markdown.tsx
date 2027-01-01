@@ -123,8 +123,12 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     [basePath],
   )
   const blockMeta = useMemo(
-    () => ({ messageId: messageId ?? "", segmentIndex: segmentIndex ?? 0 }),
-    [messageId, segmentIndex],
+    () => ({
+      text,
+      messageId: messageId ?? "",
+      segmentIndex: segmentIndex ?? 0,
+    }),
+    [text, messageId, segmentIndex],
   )
   return (
     <AssistantStreaming.Provider value={!!assistantStreaming}>

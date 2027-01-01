@@ -6085,7 +6085,7 @@ body.ob-home-dragging iframe {
   height: 78px;
 }
 
-.ob-bubble-assistant:has(.ob-renderer) {
+.ob-bubble-assistant:has(.ob-renderer, .ob-openui) {
   width: 100%;
   box-sizing: border-box;
 }
@@ -6119,6 +6119,87 @@ body.ob-home-dragging iframe {
 }
 .ob-renderer-bar button:hover { background: rgba(127, 127, 127, 0.15); }
 .ob-renderer summary { cursor: pointer; font-size: 12px; }
+
+.ob-openui {
+  margin-block: 0.65em;
+  color: var(--ob-text);
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  accent-color: var(--ob-accent);
+}
+.ob-openui-body { max-height: 800px; overflow: auto; }
+.ob-openui-body > div { padding: 14px 16px; overflow-x: auto; }
+.ob-openui-body > * + *, .ob-openui details { border-top: 1px solid var(--ob-border); }
+.ob-openui :is(legend, caption, figcaption) { font-weight: 600; text-align: start; }
+.ob-openui p { margin-bottom: 0; white-space: pre-wrap; color: var(--ob-text-2); }
+.ob-openui :is(fieldset, figure) { margin: 0; padding: 0; min-width: 0; border: 0; }
+.ob-openui legend { padding: 0; max-width: 100%; }
+.ob-openui-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0;
+  color: var(--ob-text-2);
+  font-size: 13px;
+}
+.ob-openui progress {
+  flex: 1;
+  min-width: 0;
+  height: 6px;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--ob-elevated);
+}
+.ob-openui progress::-webkit-progress-bar { background: var(--ob-elevated); }
+.ob-openui progress::-webkit-progress-value { background: var(--ob-accent); }
+.ob-openui progress::-moz-progress-bar { background: var(--ob-accent); }
+.ob-openui label {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding-block: 6px;
+  cursor: pointer;
+}
+.ob-openui input { flex: none; margin: 0; width: 16px; height: 16px; align-self: center; }
+.ob-openui input:checked + span { color: var(--ob-muted); text-decoration: line-through; }
+.ob-openui table { display: table; width: 100%; font-size: 0.94em; }
+.ob-openui caption { padding-bottom: 10px; }
+.ob-openui th { background: var(--ob-elevated); text-align: start; min-width: 5ch; }
+.ob-openui :is(th, td) { padding: 7px 10px; border: 1px solid var(--ob-border); }
+.ob-openui dl { margin: 0; }
+.ob-openui dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  position: relative;
+  margin-top: 10px;
+  padding-bottom: 10px;
+  font-size: 0.9em;
+}
+.ob-openui dd { margin: 0; font-weight: 600; }
+.ob-openui dl > div::before, .ob-openui dd span {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: 0;
+  height: 6px;
+  border-radius: 4px;
+  background: var(--ob-accent);
+}
+.ob-openui dl > div::before { content: ""; width: 100%; background: var(--ob-elevated); }
+.ob-openui summary {
+  padding: 8px 16px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--ob-text-2);
+}
+.ob-openui summary span { float: inline-end; color: var(--ob-muted); }
+.ob-openui .ob-code-wrap { margin: 0 12px 12px; }
+.ob-openui :is(summary, input):focus-visible { outline: 2px solid var(--ob-accent); outline-offset: 1px; }
 
 .ob-dashboard-action,
 .ob-dashboard-actions summary {

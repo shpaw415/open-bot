@@ -20,6 +20,12 @@ The dashboard (`apps/web`) is a React SPA served by the control plane. It talks 
 - **Export conversation** — Click the download icon in the chat header or choose **Export conversation** from a thread’s **⋮** menu in History. **Download messages** includes saved messages from the entire thread, timestamps and tool activity. It excludes system instructions, injected memories, hidden reasoning and tool inputs. Only the saved portion of a streaming reply is available. For troubleshooting, select **Include tool results and attachments for diagnostics**. This adds tool output, errors and tool attachments, which may contain credentials or private files. The option starts off each time. Review any export before sharing it. Messages can contain personal details you or the agent wrote.
 - **Delete conversations** — Confirm one or more conversations in History. The server keeps working if you close the tab or sign out. After a restart it resumes unfinished deletions automatically. When you return, a red pill in the top bar shows how many conversations the server has processed. Failed deletions return to History for retry. The server keeps the latest result for 30 minutes. Resetting or restoring a desktop clears its pending deletions. Restoring a control backup also discards old deletion requests.
 
+<h3 id="openui" className="scroll-mt-24">OpenUI in chat</h3>
+
+Try asking “Make an OpenUI packing checklist for a weekend cycling trip.” When the reply finishes, tick items directly in chat. You can also ask for a table, a bar chart, a short card or a combination of these.
+
+The built-in [OpenUI](https://www.openui.com/) preview works without a plugin. Checkmarks are temporary and stay in the preview. They never send a reply or approve an action. Open **Source** to copy the block. If a block is incomplete or unsupported, you can still read its code. If you [choose a plugin for that language](/docs/plugins#inline-chat-previews), use **Stop sharing** to return to the built-in preview or code.
+
 ## Personas
 
 Choose a personality per new thread; persona is locked at thread create and injected as a system line on every prompt. Built-ins: Assistant, Open-bot Plugin Creator. Personas can carry skill and MCP scopes — see [Desktop agent](/docs/agent#persona-scopes). Manage your own on the Config page ([Other CLIs](/docs/ob-misc) covers `ob-persona`).

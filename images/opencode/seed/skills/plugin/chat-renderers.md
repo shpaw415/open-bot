@@ -4,7 +4,9 @@ Use `chat.renderers` (plugin API 1.2.0+) to turn a fenced code block in an assis
 
 ## Show a preview
 
-Run `ob-plugin list` and check the candidate with `ob-plugin inspect <id> | jq '{enabled, permissions}'`. The permission summary names the supported languages. If nothing matches, [find a plugin](find.md). Mermaid and OpenUI need a renderer installed and enabled.
+For [OpenUI](https://www.openui.com/) checklists, tables, cards and bar charts, use the [built-in chat components](../ui/SKILL.md#openui-in-chat) in the `ui` skill. No plugin is required. A plugin the person selects for that language takes over until sharing ends. **Stop sharing** restores the built-in preview or source.
+
+For Mermaid or a custom component library, run `ob-plugin list` and check the candidate with `ob-plugin inspect <id> | jq '{enabled, permissions}'`. The permission summary names the supported languages. If nothing matches, [find a plugin](find.md).
 
 Write the block directly in the assistant reply. Use the language the plugin declares. For OpenUI, use components from that plugin's library. The local Chat Previews plugin supports both examples below. Its OpenUI library exposes `Checklist(title, items)`.
 
@@ -17,7 +19,7 @@ flowchart LR
 root = Checklist("Release", ["Run tests", "Review changes", "Publish"])
 ```
 
-Let the user choose a trusted plugin above the block. Never click consent for them. The choice shares matching assistant blocks in this chat, including earlier blocks as they come into view and future replies. **Source** shows the code. **Stop sharing** removes previews for that language. A conversation switch, page exit, disconnect or plugin replacement clears the choice.
+Let the user choose a trusted plugin above the block. Never click consent for them. The choice shares matching assistant blocks in this chat, including earlier blocks as they come into view and future replies. **Source** shows the code. **Stop sharing** removes plugin previews for that language. A conversation switch, page exit, disconnect or plugin replacement clears the choice.
 
 If only code appears, check the [install status](status.md), language and host version. User messages, file previews, promoted cron results, mixed-role bubbles and blocks over 65,536 UTF-16 code units stay unshared. If a preview fails, keep the source available and check the plugin's syntax and supported components.
 

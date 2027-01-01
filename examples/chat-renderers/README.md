@@ -2,6 +2,8 @@
 
 This local example uses the [chat renderer API](../../docs/chat-renderers.md) to draw Mermaid diagrams and render an OpenUI `Checklist(title, items)`. The checkboxes are local to the preview. They do not send a message or save state after the frame closes.
 
+Chat also has a [built-in OpenUI library](../../docs/chat-renderers.md#built-in-openui). Installing this example lets you test an alternative renderer. Choosing **chat-previews** for `openui` switches to the plugin's checklist-only library. **Stop sharing** restores the built-in preview or code.
+
 ## Build
 
 From this directory with npm and Bun installed, run

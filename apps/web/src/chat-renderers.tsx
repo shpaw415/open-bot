@@ -1,6 +1,8 @@
 import Button from "@shpaw415/mui-lite/Button"
 import {
   createContext,
+  lazy,
+  Suspense,
   useContext,
   useLayoutEffect,
   useMemo,
@@ -106,6 +108,7 @@ type Choice = { key: string; plugin: string; url: string; spec: ChatRenderer }
 type Grant = { key: string; bundle?: RendererBundle; error?: boolean }
 type Registry = {
   account: string
+  thread: string
   tabs: PluginTab[]
   choices: Map<string, Choice[]>
   grants: Map<string, Grant>
@@ -118,9 +121,10 @@ type Registry = {
 const RegistryContext = createContext<Registry | null>(null)
 export const AssistantStreaming = createContext(false)
 export const MarkdownBlockContext = createContext<{
+  text: string
   messageId: string
   segmentIndex: number
-}>({ messageId: "", segmentIndex: 0 })
+}>({ text: "", messageId: "", segmentIndex: 0 })
 
 export function ChatRenderers({
   thread,
@@ -213,6 +217,7 @@ export function ChatRenderers({
   const registry = useMemo<Registry>(
     () => ({
       account: store?.identityKey ?? "",
+      thread,
       tabs: liveTabs,
       choices,
       grants,
@@ -261,7 +266,7 @@ export function ChatRenderers({
           .catch(() => finish({ ...grant, error: true }))
       },
     }),
-    [store?.identityKey, liveTabs, choices, grants, fr, inlineActive],
+    [store?.identityKey, thread, liveTabs, choices, grants, fr, inlineActive],
   )
   return (
     <RegistryContext.Provider value={registry}>
@@ -382,15 +387,33 @@ function ChatInlineDashboardCard({
   )
 }
 
+const OpenUIBlock = lazy(() =>
+  import("./OpenUIBlock").catch(() => ({
+    default: ({ children }: { children: ReactNode }) => <>{children}</>,
+  })),
+)
+
+// Markdown also produces a <pre> for an unfinished fence at the end of a
+// stopped reply. Only offer a local preview after the matching closing line.
+function closedFence(markdown: string) {
+  const open = /^(`{3,}|~{3,})/.exec(markdown)?.[1]
+  const close = /[\r\n][ \t>]*(`{3,}|~{3,})[ \t]*$/.exec(markdown)?.[1]
+  return open && close?.startsWith(open)
+}
+
 export function AssistantCodeBlock(props: MarkdownPreProps) {
   const registry = useContext(RegistryContext)
   const blockMeta = useContext(MarkdownBlockContext)
-  const classes = (
-    props.node as {
-      position?: { start?: { offset?: number } }
-      children?: { properties?: { className?: string[] } }[]
-    }
-  )?.children?.[0]?.properties?.className
+  const streaming = useContext(AssistantStreaming)
+  const node = props.node as
+    | {
+        position?: { start?: { offset?: number }; end?: { offset?: number } }
+        children?: { properties?: { className?: string[] } }[]
+      }
+    | undefined
+  const classes = node?.children?.[0]?.properties?.className
+  const start = node?.position?.start?.offset
+  const end = node?.position?.end?.offset
   const language = classes
     ?.find((c) => c.startsWith("language-"))
     ?.slice(9)
@@ -401,9 +424,7 @@ export function AssistantCodeBlock(props: MarkdownPreProps) {
     const raw = nodeText(props.node).replace(/\n$/, "")
     const spec = parseInlineDashboardSpec(raw)
     if (!spec) return original
-    const offset =
-      (props.node as { position?: { start?: { offset?: number } } })?.position
-        ?.start?.offset ?? 0
+    const offset = start ?? 0
     const blockKey = `${blockMeta.messageId}:${blockMeta.segmentIndex}:${offset}:${spec.plugin}:${spec.tab}`
     return (
       <ChatInlineDashboardCard
@@ -414,12 +435,40 @@ export function AssistantCodeBlock(props: MarkdownPreProps) {
     )
   }
   const choices = registry.choices.get(language)
-  if (!choices) return original
+  const openui = language === "openui" || language === "openui-lang"
+  if (!choices && !openui) return original
   const source = nodeText(props.node).replace(/\n$/, "")
   if (source.length > 65536) return original
   const { grants, choose, fr } = registry
   const grant = grants.get(language)
-  const active = choices.find((c) => c.key === grant?.key)
+  const active = choices?.find((c) => c.key === grant?.key)
+  let local = original
+  if (
+    openui &&
+    !active &&
+    !streaming &&
+    source.length <= 16_384 &&
+    start !== undefined &&
+    end !== undefined &&
+    closedFence(blockMeta.text.slice(start, end))
+  ) {
+    const key = JSON.stringify([
+      registry.account,
+      registry.thread,
+      blockMeta.messageId,
+      blockMeta.segmentIndex,
+      start,
+      source,
+    ])
+    local = (
+      <Suspense fallback={original}>
+        <OpenUIBlock key={key} source={source} fr={fr}>
+          {original}
+        </OpenUIBlock>
+      </Suspense>
+    )
+  }
+  if (!choices) return local
   return (
     <div className="ob-renderer">
       <div className="ob-renderer-bar" data-ob-ui-protected="true">
@@ -481,7 +530,7 @@ export function AssistantCodeBlock(props: MarkdownPreProps) {
           {original}
         </Preview>
       ) : (
-        original
+        local
       )}
     </div>
   )

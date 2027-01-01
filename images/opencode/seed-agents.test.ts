@@ -35,6 +35,20 @@ test("the committed skills index in seed AGENTS.md is fresh", () => {
   expect(renderAgents(agents)).toBe(agents)
 })
 
+test("agents route built-in OpenUI to ui and keep plugin sharing optional", () => {
+  const read = (path: string) => readFileSync(join(seedDir, "skills", path), "utf8")
+  const ui = read("ui/SKILL.md")
+  const plugin = read("plugin/chat-renderers.md")
+  for (const text of [agents, ui, plugin, read("plugin/SKILL.md"), read("plugin-creator/SKILL.md")])
+    expect(text).toContain("https://www.openui.com/")
+  expect(agents).toContain("skills/ui/SKILL.md#openui-in-chat")
+  expect(buildIndex()).toMatch(/^- `ui` — .*OpenUI.*ob-ask ui/m)
+  expect(ui).toContain("## OpenUI in chat")
+  expect(ui).toContain("never send you a response or authorize an action")
+  expect(plugin).toContain("No plugin is required")
+  expect(plugin).toContain("Never click consent for them")
+})
+
 test("managed tab shares stay separate from personal device prompts", () => {
   const read = (file: string) => readFileSync(join(seedDir, "skills/desktop", file), "utf8")
   expect(agents).toContain("skills/desktop/tab-sharing.md")
