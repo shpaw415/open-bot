@@ -10,10 +10,16 @@ Use **Settings → Password manager → Manage passwords** on your own trusted d
 - **Local import** — choose an unencrypted [Bitwarden export](https://bitwarden.com/help/export-your-data/) in JSON or CSV, or a [1Password CSV](https://support.1password.com/export/). The browser reads UTF-8 files up to 4 MB, extracts eligible HTTPS logins and shows a picker. Only selected entries are saved. Prefer Bitwarden JSON for entries with multiple sites. Some CSV exports join URLs with commas. After an unquoted path, query or fragment, the browser skips any additional addresses that could be part of that URL. Keep the plaintext export off the shared desktop and remove it securely afterward. Imports are snapshots. Changes in the original manager do not update them.
 - **Live item** — use the official [Bitwarden CLI](https://bitwarden.com/help/cli/) or [1Password CLI](https://www.1password.dev/cli/reference/management-commands/item) on your personal computer. Unlock the official client there. The dashboard never asks for another manager’s master password or session key. A live transfer reads one current item per request without adding it to Open-bot’s saved logins.
 
+## Choose a default for a website
+
+In **Manage passwords**, choose **Add another login** beside a website and enter a different username and its password. The first saved login for that exact HTTPS origin is the **Default**. Additional logins are **Secondary**. Select **Make default** on any secondary to move it to the top and keep the previous default as a secondary.
+
+Existing vaults use the first login already saved for each site. Imports keep the current default. For a new site, the first selected login in file order becomes the default. Editing a username or password keeps its position. If you delete the default or move it to another website, the next login takes its place. A moved login joins the end of the destination site's list. Subdomains and nonstandard ports have their own defaults.
+
 ## Review a request
 
 1. Ask the agent to use Passwords in the original conversation. Review the banner beside the composer. Check the full HTTPS site, port and conversation. The desktop identifies a user account. A caller on that desktop can name the chat and site, so the displayed request cannot prove who started it or where the credentials will be used.
-2. Choose **Review** and unlock with the **Open-bot** master password. Pick a matching saved login, add or import one, or follow the live steps below. No entry is preselected. An account for one origin is never offered for another, including other subdomains.
+2. Choose **Review** and unlock with the **Open-bot** master password. The default appears first. No entry is preselected. Choose the default or any secondary for this request, use **Manage or import logins**, or follow the live steps below. Sharing a secondary leaves the default unchanged. Only logins for the exact site are offered.
 3. Review the username and select **Send username and password once**. **Deny request** closes the request without sharing. A CLI request expires after four minutes. If delivery is uncertain, do not send the credentials again automatically.
 
 ### Live transfer

@@ -1,24 +1,25 @@
 import { useEffect, useId, useRef, useState } from "react"
 import type {
-  Ticket,
   RecordEnvelope,
+  Ticket,
 } from "../../../control/src/password-manager/protocol"
 import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "../AccessibleDialog"
 import type { EventStream } from "../hooks"
+import { accountsBySite } from "./accounts"
+import { LiveSource } from "./LiveSource"
+import { AccountLabel, VaultEditor } from "./VaultEditor"
 import {
   api,
+  type Entry,
   loadVault,
   prepareSave,
   prepareSend,
-  unlock,
-  type Entry,
   type Unlocked,
+  unlock,
 } from "./vault"
-import { VaultEditor } from "./VaultEditor"
-import { LiveSource } from "./LiveSource"
 import "./password-manager.css"
 
 type Props = { owner: string; fr: boolean }
@@ -374,7 +375,9 @@ function PasswordDialog({ owner, fr, ticket, title, close, sent }: ModalProps) {
     }
   }
   const matching =
-    vault?.entries.filter((e) => e.origin === ticket?.origin) ?? []
+    vault && ticket
+      ? (accountsBySite(vault.entries, ticket.origin).get(ticket.origin) ?? [])
+      : []
   return (
     <AccessibleDialog
       open
@@ -553,19 +556,23 @@ function PasswordDialog({ owner, fr, ticket, title, close, sent }: ModalProps) {
                       )}
                     </p>
                   )}
-                  {matching.map((item) => (
+                  {matching.map(({ entry, isDefault }) => (
                     <button
                       type="button"
-                      key={item.username}
-                      onClick={(e) => e.isTrusted && choose(item)}
+                      key={entry.username}
+                      onClick={(e) => e.isTrusted && choose(entry)}
                     >
-                      <bdi>{item.username}</bdi>
+                      <AccountLabel
+                        username={entry.username}
+                        isDefault={isDefault}
+                        t={t}
+                      />
                     </button>
                   ))}
                   <button type="button" onClick={() => edit(true)}>
                     {t(
-                      "Add or import a login",
-                      "Ajouter ou importer un compte",
+                      "Manage or import logins",
+                      "Gérer ou importer des comptes",
                     )}
                   </button>
                   <LiveSource
