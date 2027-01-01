@@ -22,6 +22,7 @@ rows = []
 total = 0
 dest = None
 manifest = None
+docs = {}
 MAX_BYTES = ${MAX_PLUGIN_SNAPSHOT_BYTES}
 CHUNK = 1048576
 if freeze:
@@ -50,6 +51,7 @@ try:
                 target = os.path.join(dest, path)
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 out = open(target, 'xb')
+            doc_chunks = [] if path in ('CONFIG.md','DIRECTIVE.md') and st.st_size<=262144 else None
             manifest_chunks = [] if path == 'open-bot.plugin.json' else None
             try:
                 with os.fdopen(os.open(name, os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK, dir_fd=fd), 'rb') as f:
@@ -60,6 +62,7 @@ try:
                         if read_bytes > st.st_size:
                             sys.exit('source changed while reading')
                         h.update(chunk)
+                        if doc_chunks is not None: doc_chunks.append(chunk)
                         if out is not None: out.write(chunk)
                         if manifest_chunks is not None:
                             if read_bytes > 1048576: sys.exit('manifest too large')
@@ -69,10 +72,11 @@ try:
             if read_bytes != st.st_size: sys.exit('source changed while reading')
             if manifest_chunks is not None:
                 manifest = b''.join(manifest_chunks).decode('utf8')
+            if doc_chunks is not None: docs[path]=b''.join(doc_chunks).decode('utf8',errors='replace')
             rows.append([path, h.hexdigest()])
             if target is not None:
                 os.chmod(target, 0o500 if st.st_mode & 0o111 else 0o400)
-    print(json.dumps([sorted(rows),dest,manifest]))
+    print(json.dumps([sorted(rows),dest,manifest,docs]))
 except BaseException:
     if dest: shutil.rmtree(dest,ignore_errors=True)
     raise
@@ -139,10 +143,11 @@ export async function checkoutRevision(
       `Cannot snapshot plugin: ${result.stderr.trim().slice(-240)}`,
       "review_source",
     )
-  const [rows, snapshot, raw] = JSON.parse(result.stdout) as [
+  const [rows, snapshot, raw, docs] = JSON.parse(result.stdout) as [
     [string, string][],
     string | null,
     string,
+    Record<string,string>?,
   ]
   const parsed = parsePluginManifest(raw ?? "", purpose)
   const files = new Map(rows)
@@ -159,7 +164,7 @@ export async function checkoutRevision(
       "review_source",
     )
   }
-  return { ...loaded, files, snapshot, revision: sha256(JSON.stringify(rows)) }
+  return { ...loaded, files, snapshot, ...(docs ? { docs } : {}), revision: sha256(JSON.stringify(rows)) }
 }
 
 export type PluginRevision = Awaited<ReturnType<typeof pluginRevision>>

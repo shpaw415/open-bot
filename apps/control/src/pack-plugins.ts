@@ -846,7 +846,12 @@ export async function syncPackPlugins(
       plans.set(id, async () => {
         let installed = row
         if (!identical) {
-          const options: PluginInstallOptions = { [packSync]: pin }
+          const options: PluginInstallOptions = {
+            [packSync]: pin,
+            // marketplaceRelease has checked the approved listing and exact
+            // version's review. A frozen local copy has no such authority.
+            configurationReviewed: !!market && !frozen,
+          }
           if (frozen)
             Object.assign(options, {
               source: "local",

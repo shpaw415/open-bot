@@ -326,6 +326,7 @@ import { viewerPathMatches } from "./chrome-profiles"
 import { useViewerChoice } from "./mobile-vnc/choice"
 import { Viewer } from "./mobile-vnc/Viewer"
 import { PasswordRequest } from "./password-manager/PasswordManager"
+import { PluginDelivery } from "./PluginDelivery"
 import { SecretDock } from "./SecretDock"
 import {
   mergeSandboxSessions,
@@ -10346,6 +10347,7 @@ export function Workspace({
                     <PasswordRequest key={`passwords:${me.id}:${sessionId}`} owner={me.id}
                       fr={fr} sessionId={sessionId} title={screenTitle} subscribe={subscribe} reconnects={reconnects} />
                   )}
+                  {sessionId && <PluginDelivery key={me.id+":"+sessionId} fr={fr} sessionId={sessionId} subscribe={subscribe} reconnects={reconnects} />}
                   {sessionId && (
                     <SecretDock
                       key={`secret:${sessionId}`}

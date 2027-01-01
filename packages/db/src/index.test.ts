@@ -1644,6 +1644,19 @@ describe("thread dirs", () => {
   })
 })
 
+for (const reset of ["resetDesktopState", "deleteUser"] as const) {
+  test(reset + " clears only that account's plugin delivery journal", () => {
+    const db = openDatabase(":memory:")
+    for (const id of ["a", "b"]) {
+      db.createUser(user({ id, email: id + "@localhost", role: "user" }))
+      db.setSetting("plugin_delivery:" + id, "pending-" + id)
+    }
+    db[reset]("a")
+    expect(db.getSetting("plugin_delivery:a")).toBeNull()
+    expect(db.getSetting("plugin_delivery:b")).toBe("pending-b")
+  })
+}
+
 describe("recent thread titles", () => {
   test("newest first, per user, capped by the limit", () => {
     const db = openDatabase(

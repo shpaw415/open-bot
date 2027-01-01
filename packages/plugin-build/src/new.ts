@@ -151,7 +151,12 @@ export const features = ${JSON.stringify({ full, modal, orb })}`,
     description: "Manage inventory · Gérer le stock",
     category: "utilities",
     version: "0.1.0",
-    compatibility: { minApiVersion: "1.5.0" },
+    compatibility: { minApiVersion: "1.13.0" },
+    configuration: {
+      workflows: [{id:"inventory", settings:[], vault:[], checks:["inventory-view"]}],
+      cases:[{id:"inventory-view",kind:"owner",outcome:"Inventory opens and shows current products or an empty list."}],
+      optionalSettings: modal ? ["show_add"] : [], optionalVault: [],
+    },
     files,
     ...(modal
       ? {
@@ -269,11 +274,13 @@ test("page routes", async()=>expect((await verifyPluginServer(app)).ok).toBe(tru
       id +
       "\n\nEdit ui/Inventory.tsx and ui/model.ts. Keep the HTML mount unchanged. Review the checkout before testing or installing.",
   )
-  if (modal)
-    file(
-      "CONFIG.md",
-      "# Settings\n\nShow Add controls the Classic floating action. Inventory remains available from the app when hidden.",
-    )
+  file("CONFIG.md", [
+    "# Inventory",
+    "workflows=inventory settings=" + (modal ? "show_add" : "-") + " vault=- inputs=- checks=inventory-view",
+    "Run ob-plugin configure " + id + " --plan --json. No credentials are required.",
+    ...(modal ? ['show_add defaults to true. Apply {"set":{"show_add":false}} to hide Add or {"clear":["show_add"]} to restore it with ob-plugin configure ' + id + ' --apply --if-current REV --stdin --json.'] : []),
+    "Run ob-plugin verify " + id + " --json. Check the inventory without changing data. If unavailable, check the page server and retry."
+  ].join("\n\n"))
 }
 if (import.meta.main)
   scaffold(...(process.argv.slice(2) as Parameters<typeof scaffold>))

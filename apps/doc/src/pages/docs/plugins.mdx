@@ -87,9 +87,41 @@ const reply = await ctx.ai.chat({
 
 Use `window.openbot.ai` in an active app frame. To add a provider run `ob-plugin new NAME --template provider-http`, `provider-adapter` or `provider-agent`. Follow the creator skill’s `ai-connectors.md` and the operator guide in `docs/ai-connectors.md` for OAuth, discovery, sandbox runtimes and the protocol compatibility table.
 
+## CLI configuration and first use (API 1.13.0)
+
+New desktop builds, fixes and marketplace listings declare `configuration`. Each workflow names required settings, vault slots, optional structured input references and at least one check. Put the remaining keys in the optional lists. A zero-input workflow still needs a check. Reuse `configs[]` for dashboard preferences. The CLI and dashboard read the same effective values. Reviewers check for settings available only through clicks.
+
+For a stock tracker with a numeric `threshold` and a declared executable named `config`, the relevant manifest fields are
+
+```json
+{
+  "compatibility": { "minApiVersion": "1.13.0" },
+  "configs": [{ "key": "threshold", "label": "Low stock", "type": "number", "min": 0, "def": "10" }],
+  "configuration": {
+    "workflows": [{ "id": "stock", "settings": ["threshold"], "vault": [], "checks": ["limit", "above"] }],
+    "optionalSettings": [],
+    "optionalVault": [],
+    "cases": [
+      { "id": "limit", "kind": "tool", "field": "flagged10", "equals": true },
+      { "id": "above", "kind": "tool", "field": "flagged11", "equals": false }
+    ]
+  }
+}
+```
+
+Include this exact sorted index as a line in `CONFIG.md`, followed by the actual `ob-plugin configure` and `ob-plugin verify` commands, defaults, credentials, discovery and recovery. Update the case and guide together when changing the intended behavior.
+
+```text
+workflows=stock settings=threshold vault=- inputs=- checks=above,limit
+```
+
+In the private checkout, record `Workflow stock Quantity 10 is flagged and 11 is clear.` in `DIRECTIVE.md`. Use a line per workflow. Keep private values out of both files. The council checks that the implementation exercises the real installed behavior. Control compares the observed fields to the reviewed expectations and returns only case results. A status flag alone is insufficient.
+
+Use `kind: "appearance"` with `pack` to request and observe a host theme. Use `kind: "provider"` with `provider` for a chat provider. The owner sees the destination and approves a live test that may incur charges. Unsupported activations block review. Reserve `kind: "owner"` and a short `outcome` for results requiring human judgment. The agent cannot submit the receipt. Bindings listed in `configuration.bindings` require a plugin-owned vault slot. For non-scalar setup see the [CLI contract](/docs/ob-plugin#configure-and-verify).
+
 ## Config guide (CONFIG.md)
 
-After creating a plugin, the agent offers to help configure it. Ask “Help me set it up” to have the agent check existing settings, apply safe defaults and verify the result. It asks only for decisions it cannot infer, private input and required approvals. Ask for a walkthrough if you want to make the changes yourself.
+A build includes configuration and a working first use. After you approve installation, the creator applies the preferences you asked for and checks each requested outcome. It pauses for required decisions, private input or permission. If something still fails, the creator identifies the incomplete step. You can also ask for source, a plan or instructions only.
 
 If you need a new account, tell the agent which email or sign-up service to use. It can handle routine free registration and continue setup once the account is verified. Use the conversation’s VNC screen to sign in and complete verification. You handle personal agreements.
 
@@ -104,7 +136,7 @@ Check the site and plugin before approving. The card expires ten minutes after i
 
 Use hands-free setup only when you are already signed in. If the site asks for a password, verification code or another sign-in while the agent is getting a key, the agent should stop and cancel the pending save. If the approval is still active, choose **Cancel key save**. Finish any verification on the service on your own device. Ask for a new private card and enter only the plugin key using **Save to plugin**. Keep passwords and codes out of the card and chat.
 
-When authoring a plugin with `configs[]` or vault keys, write a repo-root `CONFIG.md`. Replace any starter placeholder. Document required and optional settings, safe defaults, how to discover values, where to obtain each key and a read-only check that proves setup worked. Keep credentials and personal data out of this public file. The marketplace checks it for prompt injection on every publish.
+When authoring a desktop plugin, including one with no settings, write a repo-root `CONFIG.md`. Replace any starter placeholder. Document required and optional settings, safe defaults, how to discover values, where to obtain each key and a read-only check that proves setup worked. Keep credentials and personal data out of this public file. The marketplace checks it for prompt injection on every publish.
 
 At install, control extracts the guide from the release archive. The agent reads it with `ob-plugin guide <id>` at `~/.config/open-bot/plugin-<id>.CONFIG.md`. Upgrades replace it, enable and boot restore it, and disable or uninstall removes it.
 

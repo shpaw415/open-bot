@@ -7,7 +7,7 @@ description: Request Open-bot provider keys for STT, TTS, chat and media with ob
 
 Keys managed by `ob-secret` live in the control-plane secret vault and never enter chat history or agent-readable files. **Never ask for tokens, API keys, or passwords in chat.** If the person pastes a secret into chat unprompted, never echo or save it:
 - For a protected API key, GitHub/Cloudflare token, or `vaultCreate` plugin secret: never pass it to any CLI — advise rotating the exposed key first and pasting the **new** key into the secure approval card (`ob-secret`), noting the card stays open for **10 minutes** (or offer to send a fresh card once rotated).
-- For an Open-bot provider, advise rotating the exposed key. Request only the replacement through the provider card below. For plugin `vaultRead`, direct the owner to **Settings (Paramètres) → Extensions**.
+- For an Open-bot provider, advise rotating the exposed key. Request only the replacement through the provider card below. For plugin `vaultRead`, use the protected plugin setup flow below.
 - If unsure what a pasted key is for: advise rotating it and ask which service they want to connect.
 
 For website sign-in, follow `desktop` for VNC. If the owner explicitly asks to share one login through Open-bot Passwords, Bitwarden or 1Password, load [`passwords`](../passwords/SKILL.md) for `ob-password`. The waiting command receives the approved username and password. Never use `ob-secret` to request or check that pair, or ask for a master password.
@@ -114,7 +114,7 @@ For unattended use, request the same `vault.store` setup — only the owner can 
   ```
   Optional `--account A --base-url URL` apply to a vault slug (never a config key). Approval saves the value directly into the plugin's configuration and syncs it to the desktop. Private entry keeps the key out of the browser session and chat. The plugin and authorized desktop tools may read the saved key. Vault slugs are account-wide and may be shared by other plugins.
 - **Never** ask for the value in chat, and **never** pass a user-told value to `ob-plugin vault ID SLUG=value`. Never use `ob-plugin vault` or `ob-plugin settings` for a Chrome key. Use the one-time stdin save below.
-- **`permissions.vaultRead` slugs** are the user's own keys: ask them to fill those under **Settings (Paramètres) → Extensions** (use **Paramètres → Extensions** directly in French; never request them through `ob-secret`).
+- Only the owner fills **`permissions.vaultRead` slugs**. For an empty slot, request protected entry with `ob-plugin configure ID --request vault/SLUG --session SESSION --json` and continue after the owner answers. Never use `ob-secret` for these slugs. For legacy builds or manual rotation, use **Settings (Paramètres) → Extensions**.
 
 ## Hands-free plugin API key
 

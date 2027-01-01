@@ -1,5 +1,9 @@
 # open-bot
 
+## CLI configuration for plugin creation (2027-01-01)
+
+See [CLI setup](apps/doc/src/pages/docs/ob-plugin.mdx#configure-and-verify) and [the design](docs/plugin-cli-configuration-plan.md). Desktop API 1.13.0 binds every requested workflow to reviewed inputs and installed checks. Preserve install consent, protected owner entry, per-account revisions, workflow coverage and the Worker hold. Ship marketplace readers and review first, then control, web and plugin-kit together. Refresh the desktop image for the CLI, verification helper, schema and seed. No migration. Test the plugin-kit, CLI, control, marketplace and web suites separately. Run `TEST_CONFIGURATION_IMAGE=LOCAL_IMAGE bun --no-env-file test apps/control/src/plugin-configuration.test.ts` on a disposable Docker host. On rollback retain readers and existing settings. `OPEN_BOT_PLUGIN_LEGACY_AUTHORING=1` temporarily allows older creator councils. Re-verify after restart.
+
 ## Plugin access to managed Chrome tabs (2027-01-01)
 
 See [managed tab sharing](apps/doc/src/pages/docs/plugins.mdx#receive-a-managed-chrome-tab-api-1120) and the [agent workflow](images/opencode/seed/skills/desktop/tab-sharing.md#share-with-an-installed-viewer) for API 1.12.0. Keep the agent's publisher separate from personal-device capture. Bind each stream to the active authorized tab and one viewer in the same account, conversation and installation revision. Stop on takeover and revocation. Test plugin-kit, plugin-server, marketplace review, catalog, tab-stream, frame, media and plugin-dev separately. Run `bun --no-env-file scripts/verify-browser-receipts.ts --share` on an offline disposable desktop and `node scripts/verify-plugin-media.cjs` with Playwright and Chrome. Roll out marketplace readers and review first, then control, dashboard and plugin-kit together. Rebuild the desktop image for the CLI, receiver, guides and schema. No database migration.

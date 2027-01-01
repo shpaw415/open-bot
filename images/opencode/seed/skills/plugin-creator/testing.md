@@ -223,3 +223,5 @@ test("server binds an ephemeral port and enforces owner auth", async () => {
 - A real plugin bug: fix in the checkout, re-run the ladder from rung 1 for that surface. Never patch the installed payload — it hides the bug and the next install resurrects it.
 - Work left after this thread: `ob-report add --plugin <slug> --kind bug --title "..." --detail "Expected: ... Actual: ... Repeat: ..."`. A defect in open-bot itself surfaced by the test: `ob-improve add`. No secrets in any report.
 - Record reusable harness checks via `experience`.
+
+From a clean account with no plugin UI or TTY, follow [CLI configuration](../plugin/configure.md). Demonstrate default, change, clear, repeat and restart. Prove every workflow with real installed observations. An install receipt or generic health response cannot pass a functional case.

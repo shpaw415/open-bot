@@ -113,3 +113,5 @@ If the bridge reports a specific review failure (`review_auth_required`, `review
 ## Reporting progress
 
 Lead with what changed for the user and what still needs work. Distinguish source review, simulator checks and verified installation. Say what happens next. Report each score out of 10 and what should change in the user's language, even when a suggestion can wait. If nothing remains, say so. Describe field checks and comparisons as preliminary inspection. Claim council approval only after a successful finish, and manifest validation only after `ob-plugin validate DIR` succeeds on this exact revision. Report tests, install, push and publication separately with their actual outcomes. When retries differ, describe each recorded failure accurately.
+
+For desktop builds compare DIRECTIVE.md and CONFIG.md against all settings, credentials, first-run screens, data stores and cases. Require a fix for any UI-only preference, omitted input, canned outcome, trivial health check or unnecessary human step. Require a safe unattended trial and prescribed owner approvals before handoff.

@@ -14,7 +14,8 @@ import type { EventHub } from "./events"
  *   ran, so the flush never drops it, not even for a closed council.
  */
 export type QueueMeta = {
-  kind: "delegation" | "interim" | "holder" | "notice"
+  kind: "delegation" | "interim" | "holder" | "notice" | "plugin"
+  step?: number
   councilId?: string
   membersHash?: string
   subject?: string
@@ -32,7 +33,7 @@ export function parseQueueMeta(
       (value.kind === "delegation" ||
         value.kind === "interim" ||
         value.kind === "holder" ||
-        value.kind === "notice")
+        value.kind === "notice" || value.kind === "plugin")
     )
       return value as QueueMeta
   } catch {

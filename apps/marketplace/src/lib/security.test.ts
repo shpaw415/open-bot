@@ -2931,3 +2931,46 @@ describe("the tag's manifest against the reviewed one, on every release", () => 
     expect(sys).toContain('target: "modal"')
   })
 })
+
+test("review checks the CLI guide from the actual release, including zero-input plugins", async () => {
+  const manifest: PluginManifest = {
+    ...MANIFEST,
+    compatibility: { minApiVersion: "1.13.0" },
+    configuration: {
+      workflows: [
+        { id: "forecast", settings: [], vault: [], checks: ["forecast"] },
+      ],
+      cases: [
+        {
+          id: "forecast",
+          kind: "owner",
+          outcome: "The chosen place shows the current forecast.",
+        },
+      ],
+      optionalSettings: [],
+      optionalVault: [],
+    },
+  }
+  const review = (guide: string) =>
+    withNetwork(
+      {
+        release: [
+          ["open-bot.plugin.json", JSON.stringify(manifest)],
+          ["CONFIG.md", guide],
+        ],
+      },
+      () =>
+        reviewPublish(
+          fakeAi({ review_verdict: [COMBINED_PASS] }).env,
+          manifest,
+          null,
+        ),
+    )
+  const guide =
+    "workflows=forecast settings=- vault=- inputs=- checks=forecast\nob-plugin configure weather-pro --plan\nob-plugin verify weather-pro\n"
+  expect((await review(guide)).status).toBe("pass")
+  expect(
+    (await review(guide.replace("checks=forecast", "checks=old"))).error,
+  ).toContain("CONFIG.md")
+  expect(securitySurfaceChanged(MANIFEST, manifest)).toBe(true)
+})

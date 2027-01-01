@@ -2,7 +2,7 @@
 
 ## Optional key pool
 
-In Config → Providers, add up to three backup keys for the same destination. Use accounts with the same model access and data policies. Replacing the primary keeps backups; revoking access removes the whole pool.
+After setup, Config → Providers supports up to three optional backup keys for the same destination. Use accounts with the same model access and data policies. Replacing the primary keeps backups; revoking access removes the whole pool.
 
 - **Primary** (default) always sends only the primary key.
 - **Failover** starts with the first available key, preferring the primary.
@@ -24,8 +24,8 @@ Set `baseUrl` to the API prefix **including `/v1`**, for example `https://api.ex
 
 All three use the same auth and model fields. Keep `discovery.path` as `/models` for `GET /v1/models`, or omit discovery for a static catalog.
 
-In **Config → Providers**, review the destination and authorize it, entering a dedicated API key there if needed. Never put it in chat or the manifest. The vault slug labels an isolated per-installation, per-provider key. No `vaultRead` or `vaultCreate` permission is necessary. The desktop can call the approved service even outside interactive chat (for example, automations). Team members cannot enable personal inference in team mode.
+For a CLI-enabled build, run `ob-plugin verify ID --json`. The protected owner card displays the destination and requests approval for the connection test. The owner enters a dedicated API key there if needed. Continue verification after approval. Older releases without CLI setup use **Config → Providers**. Never put it in chat or the manifest. The vault slug labels an isolated per-installation, per-provider key. No `vaultRead` or `vaultCreate` permission is necessary. The desktop can call the approved service even outside interactive chat (for example, automations). Team members cannot enable personal inference in team mode.
 
-Use **Discover models** for `GET /models` (OpenAI `data[].id`, up to 128 valid IDs). The last successful list supplements static models; static metadata wins. Provide at least one static model or discovery. Default limits: 128000 context and 8192 output capped by context; tools on, vision and reasoning off. **Test connection** sends “Hi” to the first model with one output token; charges may apply. Select the namespaced provider in the usual model picker after OpenCode reloads.
+The optional **Discover models** action runs `GET /models` (OpenAI `data[].id`, up to 128 valid IDs). The last successful list supplements static models; static metadata wins. Provide at least one static model or discovery. Default limits: 128000 context and 8192 output capped by context; tools on, vision and reasoning off. **Test connection** sends “Hi” to the first model with one output token; charges may apply. Select the namespaced provider in the usual model picker after OpenCode reloads.
 
-Disable pauses access; re-enable restores it. Rotate the key here and rediscover to refresh the account catalog. Revoke or uninstall clears access. Changes to the protocol, destination, auth, or discovery require fresh authorization. Re-select a valid model for any saved references to removed providers.
+Disable pauses access; re-enable restores it. Rotate the key in **Config → Providers** and rediscover to refresh the account catalog. Revoke or uninstall clears access. Changes to the protocol, destination, auth, or discovery require fresh authorization. Re-select a valid model for any saved references to removed providers.

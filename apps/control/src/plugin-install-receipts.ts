@@ -19,10 +19,10 @@ export type InstallResumeTarget = {
   allowUnreviewed?: boolean
 }
 
-export type InstallProgress = (
+export type InstallProgress = {operationId?: string} & ((
   step: string,
   transfer?: ArtifactTransferProgress,
-) => void
+) => void)
 
 type Receipt = {
   id: string
@@ -108,6 +108,12 @@ export function workerOperation(db: Db, userId: string, id?: string) {
   }
 }
 
+export function installationState(db:Db,user:string,id?:string){
+  if(!id)return "completed"
+  const item=read(db,user).find(r=>r.id===id)
+  return !item || item.state==="running" && item.epoch!==epoch ? "unknown":item.state
+}
+
 export function installReceipt(db: Db, userId: string, id: string) {
   const receipt = read(db, userId).find((row) => row.id === id)
   if (!receipt)
@@ -150,6 +156,7 @@ export function startInstall(
   initialStep:
     | "activating_worker"
     | "validating_request" = "validating_request",
+  completed?:()=>void,
 ): Response {
   if (!/^[a-zA-Z0-9-]{16,64}$/.test(id))
     return Response.json(
@@ -274,6 +281,7 @@ export function startInstall(
         receipt.updatedAt = Date.now()
         save(db, userId, receipt)
         users.delete(userId)
+        if(receipt.state==="completed")completed?.()
       }
     })
     .catch((error) =>

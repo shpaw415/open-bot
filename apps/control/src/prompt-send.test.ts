@@ -160,7 +160,9 @@ test("plugin-creator threads prioritize building plugins, suppress help-mode, an
     expect(system).toContain("Your active persona ID is plugin-creator.")
     expect(system).toContain("never delegate plugin creation away")
     expect(system).toContain("follow plugin/configure.md directly")
-    expect(system).toContain("After creation, offer configuration or complete it if requested.")
+    expect(system).toContain("CLI configuration and verified first use")
+    expect(system).toContain("autonomously through ob-plugin verify for every requested workflow")
+    expect(system).toContain("Fix UI-only settings and re-review")
     expect(system).toContain("only the original foreground conversation hands over VNC")
     expect(system).toContain(
       "a qualified council member with a different roster ID",

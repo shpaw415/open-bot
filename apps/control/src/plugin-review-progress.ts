@@ -1,3 +1,4 @@
+import { pauseDeliveryForMessage } from "./plugin-delivery"
 import { createHash } from "node:crypto"
 import type { Db } from "@open-bot/db"
 import { HttpError } from "./http-error"
@@ -23,6 +24,7 @@ export function recordReviewRequest(
   if (!sessionId || sessionId.length > 160) return
   // Never cause a delivered chat message to be retried if storage is down.
   try {
+    pauseDeliveryForMessage(db,userId,sessionId,at)
     const key = `plugin_review_requests:${userId}`
     const stored = db.getSetting(key)
     if (!stored) return // No tracked plugin reviews for this account.

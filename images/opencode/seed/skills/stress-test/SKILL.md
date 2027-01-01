@@ -66,3 +66,5 @@ ob-plugin publish ~/plugins-create/NAME --dev
 ## 6. Report
 
 One final message — written in plain, non-technical language by default (unless memory confirms the user is technical): what works and what was verified, what only the user could exercise (such as clicking a chat action button) and the one click it needs, and any remaining issues or next steps.
+
+For a desktop plugin with CLI workflows, rerun `ob-plugin verify ID --json` after restoring fixtures. Each failed outcome remains in scope for the same correction budget.

@@ -1,3 +1,4 @@
+import { createHash as configurationHash } from "node:crypto"
 import { recoverReactFiles } from "./plugin-react-recovery"
 import {
   checkDesktopRuntime,
@@ -227,6 +228,7 @@ export type PluginInstallOptions = {
     rollback?: boolean
     previous?: Checkpoint
   }
+  configurationReviewed?: boolean
   automaticFrom?: string
   [packSync]?: ManagedPlugin
   reactPin?: string
@@ -361,6 +363,21 @@ export function pluginSettingsFor(
   return out
 }
 
+// The installed file, CLI and settings dialog all need the same distinction
+// between a pack default and a personal override.
+export function effectivePluginSettings(
+  settings: Record<string, string>,
+  personal: Set<string>,
+  managed?: ManagedPlugin | null,
+) {
+  if (!managed?.settings || managed.retired) return settings
+  const effective = { ...settings }
+  for (const [field, rule] of Object.entries(managed.settings)) {
+    if (rule.mode === "enforced" || !personal.has(field)) effective[field] = rule.value
+  }
+  return effective
+}
+
 export function pluginConfigPayload(
   db: Db,
   userId: string,
@@ -368,10 +385,9 @@ export function pluginConfigPayload(
   settings: Record<string, string>,
   managed=managedPlugin(db,userId,manifest.id),
 ): Record<string, unknown> {
-  if(managed?.settings&&!managed.retired){
-    settings={...settings}
-    const personal=new Set(db.pluginSettings(userId,manifest.id).map(x=>x.key))
-    for(const [field,rule] of Object.entries(managed.settings))if(rule.mode==='enforced'||!personal.has(field))settings[field]=rule.value
+  if (managed?.settings && !managed.retired) {
+    const personal = new Set(db.pluginSettings(userId, manifest.id).map((s) => s.key))
+    settings = effectivePluginSettings(settings, personal, managed)
   }
   const payload: Record<string, unknown> = {
     settings,
@@ -593,7 +609,7 @@ export function assertPluginCompatible(manifest: PluginManifest) {
   assertDesktopPlugin(manifest)
   const issue = pluginCompatibilityIssue(manifest.compatibility)
   if (issue) throw new HttpError(400, issue.message, "plugin_api_incompatible")
-  if (manifest.services !== undefined || manifest.dependencies !== undefined || manifest.optionalDependencies !== undefined) {
+  if (manifest.configuration !== undefined || manifest.services !== undefined || manifest.dependencies !== undefined || manifest.optionalDependencies !== undefined) {
     const parsed = validatePluginManifest(manifest)
     if (!parsed.ok) throw new HttpError(400, parsed.issues[0]?.message ?? "Invalid plugin manifest", "manifest_invalid")
   }
@@ -1115,6 +1131,13 @@ async function replacePluginPayload(
       ...inlineToolFiles(manifest),
       ...payloadFiles,
     ]
+    if (manifest.configuration) {
+      const config = toolFiles.find(f => f.name === "config" && f.exec)
+      applied.configuration = {
+        reviewed: source==="local" ? !!options.review && !options.review.ownerSelected : options.configurationReviewed===true,
+        ...(config ? { toolDigest: configurationHash("sha256").update(config.content).digest("hex") } : {})
+      }
+    }
     // Prune runs even when the new manifest declares no files: a renamed or
     // dropped files[] entry must not leave the old binary behind.
     await prunePluginTools(user.id, manifest.id, [

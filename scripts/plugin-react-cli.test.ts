@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import {
+  cpSync,
   mkdtempSync,
   readdirSync,
   statSync,
@@ -9,6 +10,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import {configurationIndex, validatePluginManifest} from "../packages/plugin-kit/src"
 import { digest } from "../packages/plugin-build/src/runtime"
 import { scaffold, templates } from "../packages/plugin-build/src/new"
 
@@ -22,6 +24,7 @@ test("the installed CLI selects all four React templates and rejects unknown nam
       script,
       source
         .replaceAll("/opt/open-bot/react-new.js", builder + "/new.ts")
+        .replaceAll('/opt/open-bot/templates/$template/',home+'/templates/$template/')
         .replaceAll("/opt/open-bot/react-build.js", builder + "/cli.ts")
         .replaceAll("/opt/open-bot/empty-bunfig.toml", home + "/empty.toml"),
     )
@@ -36,6 +39,21 @@ test("the installed CLI selects all four React templates and rejects unknown nam
           OPEN_BOT_LLM_TOKEN: "fixture",
         },
       })
+    for(const [template,example] of Object.entries({"plain":"","theme":"","provider-http":"inference-provider","provider-agent":"inference-runtime","provider-adapter":"ai-connector"})){
+      if(example)cpSync(join(import.meta.dir,"../examples",example),join(home,"templates",template),{recursive:true})
+      expect(run("new","demo-"+template,"--template",template).exitCode).toBe(0)
+      const dir=join(home,"plugins-create","demo-"+template)
+      const manifest=JSON.parse(readFileSync(join(dir,"open-bot.plugin.json"),"utf8"))
+      const result=validatePluginManifest(manifest)
+      if(!result.ok)throw Error(template+JSON.stringify(result.issues))
+      const guide = readFileSync(join(dir, "CONFIG.md"), "utf8")
+      expect(guide).toContain(configurationIndex(manifest.configuration))
+      if (template === "provider-http" || template === "provider-adapter") {
+        expect(guide).toContain("protected owner card")
+        expect(guide).toContain("Continue verification after approval")
+        expect(guide).not.toMatch(/^(In |Open )\**Config → Providers/m)
+      }
+    }
     for (const verb of ["new", "init"]) {
       const id = `default-${verb}`
       const result = run(verb, id)
@@ -48,7 +66,7 @@ test("the installed CLI selects all four React templates and rejects unknown nam
         uiRuntime: "react-v1",
         ui: "ui/index.html",
       })
-      expect(manifest.compatibility.minApiVersion).toBe("1.5.0")
+      expect(manifest.compatibility.minApiVersion).toBe("1.13.0")
       expect(manifest.dashboard.floating).toBeUndefined()
       expect(manifest.dashboard.modals).toBeUndefined()
       expect(readFileSync(join(root, "ui/main.tsx"), "utf8")).toContain(
@@ -82,7 +100,9 @@ test("the installed CLI selects all four React templates and rejects unknown nam
       const manifest = JSON.parse(
         readFileSync(join(dir, "open-bot.plugin.json"), "utf8"),
       )
-      expect(manifest.compatibility.minApiVersion).toBe("1.5.0")
+      expect(manifest.compatibility.minApiVersion).toBe("1.13.0")
+      expect(validatePluginManifest(manifest).ok).toBe(true)
+      expect(readFileSync(join(dir,"CONFIG.md"),"utf8")).toContain(configurationIndex(manifest.configuration))
       const { tabs, actions, modals, floating } = manifest.dashboard
       // The app tab defaults to /. A command-only FAB has no frame path.
       const paths = [
