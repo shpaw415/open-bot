@@ -95,3 +95,5 @@ Include every section below concisely and concretely (no filler prose):
 ## 4. Independent Directive review
 
 Because `DIRECTIVE.md` exists in the checkout, `ob-plugin council start DIR --from SESSION --effort LEVEL` automatically spawns an independent read-only **`Directive`** reviewer alongside `Security`, `Good practices`, and `UI/UX` (for dashboards, textbox UI or chat renderers). That reviewer reads `DIRECTIVE.md`, `open-bot.plugin.json`, and the implementation to confirm every agreed requirement was built accurately without missing flows or unapproved scope creep (`review.md`).
+
+For desktop plugins include a separate line for every intended outcome, e.g. `Workflow stock Quantity 10 is flagged and 11 is clear.` Match the workflow IDs in the manifest. State required inputs, side effects, failure paths, owner decisions and reversible tests. Never put private values in the checkout or weaken a failing requirement.

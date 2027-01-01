@@ -32,12 +32,13 @@ COPY apps/web/src/desktop/desktop.css apps/web/src/desktop/
 COPY apps/web/public/logo-mark.png theme-studio/
 RUN ln -s /build/packages/plugin-build/node_modules apps/web/node_modules \
     && bun build apps/web/src/theme-studio/index.tsx --target browser --production --minify --outdir theme-studio
-COPY scripts/plugin-dev.ts scripts/plugin-theme-studio.ts scripts/plugin-dev-shell.ts scripts/preview-frame.ts scripts/plugin-compat-test.ts scripts/
+COPY scripts/plugin-configure.ts scripts/plugin-dev.ts scripts/plugin-theme-studio.ts scripts/plugin-dev-shell.ts scripts/preview-frame.ts scripts/plugin-compat-test.ts scripts/
 # Resolve the dependency-free workspace packages without installing the monorepo.
 RUN mkdir -p node_modules/@open-bot /build/plugin-server \
     && ln -s /build/packages/plugin-kit node_modules/@open-bot/plugin-kit \
     && ln -s /build/packages/plugin-server node_modules/@open-bot/plugin-server \
     && ln -s /build/packages/nav-dom node_modules/@open-bot/nav-dom \
+    && bun build --target=bun scripts/plugin-configure.ts --outfile /build/plugin-configure.js \
     && bun build --target=bun scripts/plugin-dev.ts --outfile /build/plugin-dev.js \
     && bun build --target=bun scripts/preview-frame.ts --outfile /build/preview-frame.js \
     && bun build --target=bun packages/plugin-server/src/index.ts --outfile /build/plugin-server/index.js \
@@ -214,12 +215,14 @@ COPY examples/ai-connector/ /opt/open-bot/templates/provider-adapter/
 COPY examples/inference-runtime/ /opt/open-bot/templates/provider-agent/
 COPY packages/plugin-kit/src/connector.ts /opt/open-bot/templates/provider-adapter/connector.ts
 COPY scripts/ob-plugin.sh /usr/local/bin/ob-plugin
+COPY images/opencode/plugin-verify.ts /opt/open-bot/plugin-verify.ts
 COPY --from=react-v1 /usr/local/bin/bun /opt/open-bot/react-v1/bun
 COPY --from=plugin-dev-build /build/react-v1.json /build/react-v2.json /build/react-v3.json /build/react-build.js /build/react-dialog.js /build/react-new.js /opt/open-bot/
 COPY packages/plugin-build/starter/ /opt/open-bot/starter/
 COPY packages/plugin-react/src/ /opt/open-bot/plugin-react/src/
 COPY packages/plugin-ui/src/ /opt/open-bot/plugin-ui/src/
 COPY --from=plugin-dev-build /build/theme-studio/ /opt/open-bot/theme-studio/
+COPY --from=plugin-dev-build /build/plugin-configure.js /opt/open-bot/plugin-configure.js
 COPY --from=plugin-dev-build /build/plugin-dev.js /opt/open-bot/plugin-dev.js
 COPY --from=plugin-dev-build /build/preview-frame.js /opt/open-bot/preview-frame.js
 COPY --from=plugin-dev-build /build/plugin-compat-test.js /opt/open-bot/plugin-compat-test.js

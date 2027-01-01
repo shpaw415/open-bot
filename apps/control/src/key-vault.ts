@@ -1,3 +1,4 @@
+import type { SHARED_VAULT_SLUGS } from "@open-bot/plugin-kit"
 import { serviceAccess } from "./managed-services"
 import { controlBase } from "./docker"
 import { names, teamVikingNames } from "./env"
@@ -104,19 +105,7 @@ export type KeyVaultField = {
   secret?: boolean
 }
 
-export type KeyVaultSlug =
-  | "cloudflare"
-  | "openai"
-  | "google"
-  | "xai"
-  | "anthropic"
-  | "openrouter"
-  | "stability"
-  | "replicate"
-  | "fal"
-  | "meshy"
-  | "tripo"
-  | "laya"
+export type KeyVaultSlug = (typeof SHARED_VAULT_SLUGS)[number]
 
 export type KeyVaultSpec = {
   id: KeyVaultSlug

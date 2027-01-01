@@ -17,6 +17,14 @@ Mixed plugins are common (tools + a card tab; a skill + a cron guard) — compos
 
 For themes and appearance packs use `--template theme` and [the appearance guide](pages-theme.md#create-a-theme-without-a-page). For other shapes without a page server, start with `--template plain` and delete the scaffold's `server/` folder, its `files[]` entries, the `dashboard` section, and the page-server test in `smoke.test.ts` (keep repo-root `tsconfig.json` out of `files[]`). A shipped-but-unused server still costs review tokens and can fail health probes.
 
+## What can another plugin reuse?
+
+Look at the task from both sides. A stock app could receive a filter for a temporary preview and offer selected rows to a chart app. Prefer discovery over hardcoding a particular peer unless the task requires it. Choose the directions that serve the user. Keep the standalone path working when sharing is optional. Skip integrations that add unrelated UI, dependencies or permissions.
+
+- For live apps use [intents](../intent/SKILL.md). Prefer a standard format such as `data/table` for rows. For a custom preset, put a small versioned contract inside `data/json`. Document the verb, format, example, field meanings, supported versions, effect and return in the plugin README so a second author can implement it without reading the source.
+- For “Open with…” declare [file or URL extensions](apps-handoff.md). For background operations use [versioned services](manifest.md) with an operator-pinned provider and explicit owner grants for the exact methods. Installation alone grants no access.
+- Keep saved defaults in [CLI configuration](manifest.md#cli-configuration-desktop-api-1130). Sharing one preset never authorizes reading another plugin’s settings or future transfers.
+
 ## Runtime token rules (what the plugin costs after install)
 
 The plugin you ship is paid for on every future use. Design for that:

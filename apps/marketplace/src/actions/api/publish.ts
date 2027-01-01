@@ -115,6 +115,20 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
       { status: 403 },
     )
   }
+  // The server's history, not a caller-selected API minimum, determines eligibility.
+  if (!result.manifest.configuration) {
+    const enrolled = existing && await DB.prepare(
+      "SELECT 1 FROM plugin_versions WHERE plugin_id = ? AND json_type(manifest, '$.configuration') IS NOT NULL LIMIT 1",
+    ).bind(result.manifest.id).first()
+    if (!existing || enrolled)
+      return Response.json(
+        {
+          error: "Declare CLI workflows and installed checks (API 1.13.0)",
+          code: "configuration_required",
+        },
+        { status: 400 },
+      )
+  }
   // Store and review the validated submission. Only the listing resolves
   // a placeholder author to the publisher's display name.
   const manifest: PluginManifest = result.manifest

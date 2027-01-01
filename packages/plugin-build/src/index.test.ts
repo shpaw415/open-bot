@@ -201,8 +201,14 @@ for (const template of templates)
         if (!parsed.ok) throw Error(JSON.stringify(parsed.issues))
         const { dashboard, files } = parsed.manifest
         expect(dashboard?.pages?.uiRuntime).toBe("react-v1")
+        // Exercise the separate minimum versions for new CLI workflows and
+        // existing React releases, independent of the scaffold's API version.
+        const atVersion = (minApiVersion: string, configuration?: unknown) =>
+          JSON.stringify({ ...JSON.parse(manifest), compatibility: { minApiVersion }, configuration })
+        expect(parsePluginManifest(atVersion("1.5.0")).ok).toBe(true)
         for (const invalid of [
-          manifest.replace("1.5.0", "1.4.0"),
+          atVersion("1.4.0"),
+          atVersion("1.12.0", parsed.manifest.configuration),
           manifest.replace("react-v1", "react-v99"),
           manifest.replace("main.tsx", "ui.html"),
         ])

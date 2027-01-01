@@ -1,4 +1,12 @@
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
+// Exercise the rollback path with the pre-1.13 council fixtures. Strict
+// authoring and installation are covered in plugin-configuration.test.ts.
+const legacy = process.env.OPEN_BOT_PLUGIN_LEGACY_AUTHORING
+beforeAll(() => { process.env.OPEN_BOT_PLUGIN_LEGACY_AUTHORING="1" })
+afterAll(() => {
+  if (legacy === undefined) delete process.env.OPEN_BOT_PLUGIN_LEGACY_AUTHORING
+  else process.env.OPEN_BOT_PLUGIN_LEGACY_AUTHORING=legacy
+})
 import {
   chmodSync,
   mkdirSync,
@@ -2553,7 +2561,17 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
 }, 20000)
 
 test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must read it", async () => {
-  const plain = { ...manifest, dashboard: undefined }
+  const plain = {
+    ...manifest,
+    dashboard: undefined,
+    compatibility: { minApiVersion: "1.13.0" },
+    configuration: {
+      workflows: [{ id: "hello", settings: [], vault: [], checks: ["preview"] }],
+      optionalSettings: [],
+      optionalVault: [],
+      cases: [{ id: "preview", kind: "owner" as const, outcome: "The chosen preview text is readable." }],
+    },
+  }
   expect(reviewRoles(plain, true)).toEqual([
     "Security",
     "Good practices",
@@ -2608,8 +2626,12 @@ test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must 
   mkdirSync(dir)
   writeFileSync(join(dir, "open-bot.plugin.json"), JSON.stringify(plain))
   writeFileSync(
+    join(dir, "CONFIG.md"),
+    "workflows=hello settings=- vault=- inputs=- checks=preview\nob-plugin configure example --plan\nob-plugin verify example\n",
+  )
+  writeFileSync(
     join(dir, "DIRECTIVE.md"),
-    "# Directive\n\nBuild a clean example plugin.\n",
+    "# Directive\n\nWorkflow hello Check the preview for legible text.\n",
   )
   const db = openDatabase(join(home, "control.sqlite"))
   db.createUser(user)

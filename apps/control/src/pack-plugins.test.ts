@@ -280,6 +280,26 @@ test("admin snapshot survives source removal and boot; overlap, retry, lifecycle
   expect(db.pluginSettings("member", pin.id)[0]?.value).toBe("London")
 })
 
+test("a newly installed marketplace pack pin keeps the exact release's configuration review", async () => {
+  const contract = validatePluginManifest({
+    ...published,
+    compatibility: { minApiVersion: "1.13.0" },
+    configuration: {
+      workflows: [{ id: "forecast", settings: ["city"], vault: [], checks: ["preview"] }],
+      optionalSettings: [],
+      optionalVault: [],
+      cases: [{ id: "preview", kind: "owner", outcome: "The chosen city is visible." }],
+    },
+  })
+  if (!contract.ok) throw Error(JSON.stringify(contract.issues))
+  spyOn(plugins, "fetchDetail").mockResolvedValue(approved(contract.manifest))
+  grantPack([pin])
+  await syncPackPlugins(db, "member", [pin])
+  const row = db.installedPlugin("member", pin.id)!
+  expect(row.source).toBe("marketplace")
+  expect(row.applied.configuration?.reviewed).toBe(true)
+})
+
 test("refuses version and binding conflicts, unapproved, failed review and individual premium", async () => {
   const sync = () => syncPackPlugins(db, "member", [pin])
   expect(() => validatePackPlugin(db, { ...pin, version: "beta" })).toThrow(

@@ -1,3 +1,4 @@
+import { pauseDeliveryForMessage } from "./plugin-delivery"
 import { type Db, DEFAULT_AGENT_STEP_CAP, type User } from "@open-bot/db"
 import { waitingQuestion } from "./agent-questions"
 import {
@@ -2177,6 +2178,7 @@ async function stopThread(id: string, db: Db, agent: User) {
   const { base, headers } = resolved
   const allowed = await manageableThread(id, base, headers, db, agent)
   if (!("session" in allowed)) return allowed
+  pauseDeliveryForMessage(db,agent.id,id,Date.now())
   const abort = await fetch(`${base}/session/${encodeURIComponent(id)}/abort`, {
     method: "POST",
     headers,

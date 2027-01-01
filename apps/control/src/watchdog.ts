@@ -1,3 +1,4 @@
+import { pauseDeliveryForMessage } from "./plugin-delivery"
 import { serviceAccess } from "./managed-services"
 import { controlBase } from "./docker"
 import { names } from "./env"
@@ -382,6 +383,7 @@ export async function stopSession(
   }
   const base = await endpoint(userId, "opencode", 4096)
   return withSessionSendLock(userId, sessionId, async () => {
+    pauseDeliveryForMessage(db,userId,sessionId,Date.now())
     const aborted = await fetch(`${base}/session/${sessionId}/abort`, {
       method: "POST",
       headers,

@@ -42,7 +42,7 @@ Usage:
                                        <id>-<version>.tar.gz — automatic when >64 MiB)
    ob-plugin doctor DIR               pre-publish gate in one pass: manifest, payload budget, declared
                                       sources, repo + v<version> tag, UI build (32 MB cap), bun test;
-                                      warns on CONFIG.md placeholder, JavaScript, personal information
+                                      requires a complete CONFIG.md and warns on JavaScript and personal information
    ob-plugin council start DIR --from SESSION [--effort minimal|medium|high] [--new-request]
                                       each role needs 7, 8.5 or 10/10. Use --new-request only for a new dashboard task
    ob-plugin council finish DIR [--rebind ROLE=SESSION] [--resume] [--json]   verify scores before ob-thread council close NAME
@@ -53,7 +53,12 @@ Usage:
    ob-plugin council check DIR        verify closed approval for these exact files
    ob-plugin dev DIR [--port N]       preview the approved app, server or theme
    ob-plugin dev DIR --theme [--port N]  inspect theme components without running the plugin
-   ob-plugin status ID                read installed status and Worker grant requirements without credentials
+   ob-plugin configure ID --plan [--workflow ID] [--session SESSION] --json
+  ob-plugin configure ID --apply --if-current REV --stdin --json
+  ob-plugin configure ID --request INPUT --session SESSION --json
+  ob-plugin configure ID --pause|--resume --session SESSION --json
+  ob-plugin verify ID [--session SESSION] --json   check installed outcomes (0 ready, 1 failed, 2 waiting)
+  ob-plugin status ID                read installed status and Worker grant requirements without credentials
    ob-plugin test DIR                 static build report on the frozen, council-approved revision
                                       without running server.ts; no UI or page server returns
                                       mode "none" with a skipped reason (exit 0)
@@ -223,6 +228,19 @@ ensure_plugin_project() (
   exit 1
 )
 
+creator_body() {
+  # Include only bounded regular files. Never follow a checkout link.
+  guide=/dev/null
+  directive=/dev/null
+  for doc in CONFIG.md DIRECTIVE.md; do
+    if [ -f "$dir/$doc" ] && [ ! -L "$dir/$doc" ] && [ "$(wc -c < "$dir/$doc")" -le 98000 ]; then
+      case "$doc" in CONFIG.md) guide="$dir/$doc" ;; DIRECTIVE.md) directive="$dir/$doc" ;; esac
+    fi
+  done
+  jq -c --rawfile guide "$guide" --rawfile directive "$directive" '
+    if .manifest.worker then . else . + {creator:true,guide:$guide,directive:$directive} end'
+}
+
 request() {
   method="$1"
   path="$2"
@@ -234,7 +252,11 @@ request() {
   attempt=0
   while :; do
     attempt=$((attempt + 1))
-    if [ -n "$body" ]; then
+    if [ -n "$body" ] && [ "${#body}" -gt 64000 ]; then
+      # A manifest plus both review documents can exceed the OS argument limit.
+      if out=$(printf '%s' "$body" | curl -sS --connect-timeout 5 -m "$timeout" -X "$method" -H "Authorization: Bearer $TOKEN" \
+        -H "content-type: application/json" --data-binary @- "$BASE$path" 2>&1); then rc=0; else rc=$?; fi
+    elif [ -n "$body" ]; then
       if out=$(curl -sS --connect-timeout 5 -m "$timeout" -X "$method" -H "Authorization: Bearer $TOKEN" \
         -H "content-type: application/json" -d "$body" "$BASE$path" 2>&1); then rc=0; else rc=$?; fi
     else
@@ -1087,6 +1109,9 @@ validate_plan_options() {
 }
 
 case "$cmd" in
+  configure|verify)
+    exec bun --no-env-file --install=disable --config=/opt/open-bot/empty-bunfig.toml /opt/open-bot/plugin-configure.js "$cmd" "$@"
+    ;;
   provider)
     [ $# -eq 2 ] && [ -f "$2/$MANIFEST_FILE" ] || { usage; exit 2; }
     case "$1" in
@@ -1475,8 +1500,8 @@ EOF
 # Nightfall
 
 No credentials or services are required. Installation leaves the current
-appearance unchanged. Open Config → Appearance, preview Nightfall in light
-and dark modes and apply it when ready. Check the navigation indicator,
+appearance unchanged. Run ob-plugin verify to request approval for the
+pack, then check the installed result in light and dark modes. Check the navigation indicator,
 pixel star and chat mascot. Use Undo to restore the previous choices.
 EOF
     elif [ "$template" != plain ]; then
@@ -1496,7 +1521,7 @@ Ask the operator to preinstall trusted runtimes and configure the matching OPEN_
 {"desktop-agent":{"protocol":"acp","execution":"sandbox","argv":["/usr/local/bin/example-agent","acp"]},"desktop-writer":{"protocol":"cli","execution":"sandbox","argv":["/usr/local/bin/example-writer","--stdin"]}}
 ```
 
-CLI programs read one JSON line containing model and messages, print plain text and exit. ACP programs use a new session. In Config → Providers review the command, authorize and test. If unavailable, verify the exact registry slug, execution and protocol.
+CLI programs read one JSON line containing model and messages, print plain text and exit. ACP programs use a new session. Run ob-plugin verify and use the private card to review the command and authorize the test. If unavailable, verify the exact registry slug, execution and protocol.
 EOF
       fi
       if [ "$template" = provider-adapter ]; then
@@ -1903,7 +1928,9 @@ current user's personal information.
 
 ## Settings
 
-Change non-secret settings with \`ob-plugin settings $name KEY=value\`.
+Send non-secret changes as JSON on stdin to
+\`ob-plugin configure $name --apply --if-current REV --stdin --json\`.
+Use the revision returned by the latest plan.
 
 | key | type | default | required, optional or discoverable |
 | --- | ---- | ------- | -------------------- |
@@ -1911,25 +1938,15 @@ Change non-secret settings with \`ob-plugin settings $name KEY=value\`.
 
 ## Vault keys
 
-Fill with \`ob-plugin vault $name SLUG=value\` (write-only; never echo the value)
-when you generated or obtained it outside Chrome. Never put a Chrome key in
-arguments. Follow the secret skill for browser approval. For a value only the user
-holds, request it through the secure flow instead — the user types it into a
-dashboard card and it lands in the plugin's configuration without ever passing
-through you:
+Request a missing vaultRead or vaultCreate key through the protected owner card:
 
-    ob-secret request --session SESSION --operation plugin.store \
-      --target plugin/$name --source SLUG [--account A --base-url URL]
+    ob-plugin configure $name --request vault/SLUG --session SESSION --json
 
-Use \`--source config/KEY\` for a secret setting, without account or URL flags.
-The user can also set vault keys on the dashboard: Plugins tab → Settings →
-Vault keys. Desktop tools and other authorized plugins can access saved keys.
+Use \`--request config/KEY\` for a secret setting. Only the owner supplies the
+values and any required binding details. Never put a key in chat, files or
+arguments. Explain who can read the saved value. Check the plan after approval.
 
-- \`example-key\` — what it is and where the user creates/finds it.
-- Keys the plugin only reads (vaultRead) are the user's own: shared provider
-  slugs live on the Config page Keys tab; plugin-specific slugs can be set
-  from the Vault keys section above. Point them there, do not ask for the
-  value in chat, and never request a vaultRead slug through ob-secret.
+- \`example-key\` — what it is and where the user creates or finds it.
 
 ## Language
 
@@ -1942,7 +1959,7 @@ labels listed in the schema. The instance language still drives plugin pages.
 
 ## Walkthrough
 
-1. Check \`ob-plugin settings $name\` and \`ob-plugin vault $name\` first.
+1. Run \`ob-plugin configure $name --plan --json\` first.
 2. Use known preferences and safe defaults. Apply needed changes together.
 3. Ask only for essential missing choices, private input or required approvals.
 4. Verify the result with the read-only check below.
@@ -1956,6 +1973,23 @@ labels listed in the schema. The instance language still drives plugin pages.
 - The most likely failure and its fix.
 EOF
     fi
+    if [ "${template#react-}" = "$template" ]; then
+      jq '
+        .compatibility.minApiVersion="1.13.0" |
+        (if .providers then [.providers[] | {id:("provider-"+(.id|ascii_downcase)),kind:"provider",provider:.id}]
+         elif .dashboard.appearance.packs then [{id:"appearance",kind:"appearance",pack:.dashboard.appearance.packs[0].id}]
+         else [{id:"first-use",kind:"owner",outcome:"The installed app opens and its primary action works."}] end) as $cases |
+        .configuration={workflows:[{id:"main",settings:[.configs[]?.key],vault:((.permissions.vaultCreate // []) + (.permissions.vaultRead // [])),checks:[$cases[].id]}],
+          optionalSettings:[],optionalVault:[],cases:$cases}
+      ' "$stage/$MANIFEST_FILE" >"$stage/updated.json"
+      mv "$stage/updated.json" "$stage/$MANIFEST_FILE"
+      {
+        printf '\n## CLI setup\n\n'
+        jq -r 'def ids: sort | join(",") | if .=="" then "-" else . end; .configuration.workflows[0] |
+          "workflows=main settings=\(.settings|ids) vault=\(.vault|ids) inputs=- checks=\(.checks|ids)"' "$stage/$MANIFEST_FILE"
+        printf '\nRun ob-plugin configure %s --plan --json and resolve the required inputs only. Run ob-plugin verify %s --json and check the installed result. Recheck the receipt before retrying.\n' "$name" "$name"
+      } >> "$stage/CONFIG.md"
+    fi
     mkdir -p "$CREATE_ROOT"
     mv "$stage" "$dir"
     trap - EXIT
@@ -1964,7 +1998,7 @@ EOF
     # after a vendor bundle had been inlined. Numbers come from the same
     # constants validate measures against.
     if [ "$template" = theme ]; then
-      echo "  Edit $dir/$MANIFEST_FILE, then review and validate it. Preview the installed pack in Config → Appearance."
+      echo "  Edit $dir/$MANIFEST_FILE, then review and validate it. After installation, run ob-plugin verify $name --json to request owner approval. Optional previews are in Config → Appearance."
     else
       echo "size budget: files[] payloads are security-reviewed up to $REVIEW_PAYLOAD_FILE_CHARS chars per file and $REVIEW_PAYLOAD_TOTAL_CHARS chars in total (CONFIG.md excepted); the dashboard UI bundle caps at $UI_BUNDLE_CAP_BYTES bytes at install"
       echo "  ob-plugin validate $dir prints the measured budget before any build — check it before inlining a vendor bundle; a renderer that does not fit goes in a second files[] payload the page loads lazily (plugin-creator skill, payloads.md)"
@@ -2024,6 +2058,7 @@ EOF
       body=$(jq -n --slurpfile m "$file" --slurpfile v "$work/vendored.request" \
         '{manifest: $m[0]} + (if ($m[0] | has("worker")) then {purpose:"author"} else {} end) + (if $v[0] == [] then {} else {vendored: $v[0],includeApprovals:true} end)')
       unverified_reason=""
+      body=$(printf '%s' "$body" | creator_body)
       if request POST /api/plugins/validate "$body" 45 > "$work/validate.json"; then
         if jq -e 'type == "object" and .ok == true' "$work/validate.json" >/dev/null 2>&1; then
           manifest_state="ok"
@@ -2627,6 +2662,7 @@ EOF
     : > "$errors"
     : > "$warnings"
     body=$(jq -n --slurpfile m "$file" '{manifest: $m[0]}')
+    body=$(printf '%s' "$body" | creator_body)
     out=$(request POST /api/plugins/validate "$body")
     if printf '%s' "$out" | jq -e '.ok == true' >/dev/null 2>&1; then
       echo "manifest: ok"
@@ -3559,7 +3595,10 @@ EOF
         settings=$(printf '%s' "$settings" | jq --arg k "$key" --arg v "$value" '. + {($k): $v}')
       fi
     done
-    body=$(jq -n --argjson s "$settings" --argjson c "$clears" '{settings: $s, clear: $c}')
+    current=$(request GET /api/plugins/installed)
+    fail_on_error "$current"
+    rev=$(printf '%s' "$current" | jq -r --arg id "$id" '.plugins[]? | select(.pluginId==$id) | .settingsVersion // empty')
+    body=$(jq -n --argjson s "$settings" --argjson c "$clears" --arg r "$rev" '{settings: $s, clear: $c} + (if $r!="" then {revision:$r} else {} end)')
     out=$(request PUT "/api/plugins/installed/$(urlencode "$id")/settings" "$body" 45)
     fail_on_error "$out"
     echo "updated settings for $id"
@@ -3591,8 +3630,11 @@ EOF
         *) echo "unknown option: $1" >&2; usage; exit 2 ;;
       esac
     done
-    body=$(jq -n --arg s "$slug" --arg k "$value" --arg a "$account" --arg u "$url" \
-      '{slug: $s, value: {apiKey: $k, accountId: $a, baseUrl: $u}}')
+    current=$(request GET "/api/plugins/installed/$(urlencode "$id")/vault")
+    fail_on_error "$current"
+    rev=$(printf '%s' "$current" | jq -r --arg slug "$slug" '.slugs[]? | select(.slug==$slug) | .revision // empty')
+    body=$(jq -n --arg r "$rev" --arg s "$slug" --arg k "$value" --arg a "$account" --arg u "$url" \
+      '{slug: $s, value: {apiKey: $k, accountId: $a, baseUrl: $u}} + (if $r!="" then {revision:$r} else {} end)')
     out=$(request POST "/api/plugins/installed/$(urlencode "$id")/vault" "$body" 45)
     fail_on_error "$out"
     echo "vault $slug saved for $id"

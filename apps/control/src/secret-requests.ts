@@ -424,6 +424,10 @@ export class SecretRequests {
       timer: ReturnType<typeof setTimeout>
     }
   >()
+  pendingFor(owner:string,session:string) {
+    return [...this.rows.values()].some(r=>r.owner===owner && r.card.sessionId===session &&
+      (r.card.status==="pending" || r.card.status==="browser-approved"))
+  }
   private starts = new Map<string, number[]>()
   private fetches = new Map<string, number[]>()
   private gitGrants: GitGrantStore

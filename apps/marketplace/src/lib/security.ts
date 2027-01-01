@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 
 import {
   archiveManifestVerdict,
+  configurationIssues,
   declaresWorker,
   type PluginFile,
   type PluginManifest,
@@ -2609,6 +2610,7 @@ export function securitySurfaceChanged(
   next: PluginManifest,
 ): boolean {
   if (
+    stableJson(previous.configuration ?? null) !== stableJson(next.configuration ?? null) ||
     stableJson(previous.dashboard ?? null) !==
     stableJson(next.dashboard ?? null)
   )
@@ -3528,6 +3530,13 @@ export async function reviewPublish(
   } else {
     const refusal = await rawTagRefusal(repo, tag, manifest, env.GITHUB_TOKEN)
     if (refusal) return { status: "error", ...base, error: refusal }
+    if (manifest.configuration) {
+      const guide = await fetchTagRawText(
+        repo, tag, CONFIG_GUIDE_SOURCE, MAX_CONFIG_GUIDE_CHARS * 4, env.GITHUB_TOKEN,
+      )
+      if (!guide.ok) return { status: "error", ...base, error: guide.error }
+      configGuide = guide.text ?? ""
+    }
     // No payload is declared: run static manifest/readme scan before sampling
     // repository scripts, and compute surfaceChanged if a prior approval exists.
     const prev = env.previousReview
@@ -3572,6 +3581,10 @@ export async function reviewPublish(
     return concernResult(repo, manifest, findings, base, env.GITHUB_TOKEN)
   }
 
+  if (manifest.configuration) {
+    const issue = configurationIssues(manifest, configGuide, undefined, true)[0]
+    if (issue) return { status: "error", ...base, error: issue.path + ": " + issue.message }
+  }
   const isUnreviewedOversized = unreviewedReasons.length > 0
   const payloadFiles = isUnreviewedOversized
     ? ""

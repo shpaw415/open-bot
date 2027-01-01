@@ -1,5 +1,6 @@
 export * from "./archive-manifest"
 export * from "./database"
+export * from "./configuration"
 export * from "./intents"
 export * from "./manifest"
 export * from "./plugin-services"

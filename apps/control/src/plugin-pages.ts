@@ -2197,6 +2197,11 @@ export async function restartPluginPageServer(
 
 const PAGE_RESTART_DELAY_MS = 2_000
 const pendingRestarts = new Map<string, ReturnType<typeof setTimeout>>()
+const restartingPages = new Set<string>()
+export function pageRestartPending(user:string,id:string) {
+  const key=stateKey(user,id)
+  return pendingRestarts.has(key) || restartingPages.has(key)
+}
 
 // Settings and vault saves ride on the page server itself (the page POSTs,
 // the server forwards to the control plane, the control plane restarts the
@@ -2226,8 +2231,12 @@ export function schedulePluginPageRestart(
     )
     const state = states.get(key)
     if (!state && !(lifecycle.alwaysOn && attempts.has(key))) return
-    if (state && !(await healthy(userId, row.pluginId, state.port))) return
-    void restartPluginPageServer(userId, current, hub).catch(() => {})
+    restartingPages.add(key)
+    try {
+      if (state && !(await healthy(userId, row.pluginId, state.port))) return
+      await restartPluginPageServer(userId, current, hub)
+    } catch { /* the next live check reports the failure */ }
+    finally { restartingPages.delete(key) }
   }, PAGE_RESTART_DELAY_MS)
   timer.unref?.()
   pendingRestarts.set(key, timer)

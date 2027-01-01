@@ -145,6 +145,8 @@ export type InstalledPluginInfo = {
     undoId?: string
   }[]
   warnings?: string[]
+  settingsVersion?: string
+  lockedSettings?: string[]
   settings?: Record<string, string>
   updateAvailable?: string | null
   manifest: {

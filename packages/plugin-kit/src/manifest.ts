@@ -45,7 +45,7 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.12.0"
+export const PLUGIN_API_VERSION = "1.13.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export function compareApiVersion(a: string, b: string): number {
   const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
@@ -944,7 +944,10 @@ export type ChatRenderer = {
   autoHeight?: boolean
 }
 
+import { configurationError, type PluginConfiguration } from "./configuration"
+
 export type PluginManifest = {
+  configuration?: PluginConfiguration
   services?: PluginServices
   worker?: PluginWorker
   chat?: { renderers: ChatRenderer[] }
@@ -3183,6 +3186,7 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
     tools: tools as PluginTool[],
     files: files as PluginFile[],
     configs: configs as PluginConfig[],
+    ...(input.configuration !== undefined && { configuration: input.configuration as PluginConfiguration }),
     setup: isRecord(input.setup)
       ? {
           commands: setupCommands,
@@ -3220,6 +3224,8 @@ function validateManifest(input: unknown, purpose: ManifestPurpose): ManifestVal
       | PluginManifest["opencode"]
       | undefined,
   }
+  const problem = configurationError(manifest)
+  if (problem) return { ok: false, issues: [{path:"configuration", message:problem}] }
   return { ok: true, manifest }
 }
 

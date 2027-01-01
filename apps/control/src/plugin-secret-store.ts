@@ -10,6 +10,9 @@ import {
   type PluginManifest,
   validateConfigValue,
 } from "@open-bot/plugin-kit"
+import { managedPlugin } from "./pack-plugin-state"
+import { packHold } from "./pack-state"
+import { writerVersion } from "./plugin-configuration-version"
 import { keyVaultSpecById } from "./key-vault"
 import { type PageHub, schedulePluginPageRestart } from "./plugin-pages"
 import { dispatchPluginLifecycle } from "./plugin-hooks"
@@ -37,7 +40,7 @@ function secretTarget(
     // vaultRead slugs are the user's own keys, and shared provider slugs stay
     // on the Keys tab, exactly like the vault route.
     if (!(manifest.permissions?.vaultCreate ?? []).includes(key)) return null
-    if (keyVaultSpecById(key)) return null
+    if (keyVaultSpecById(key) || manifest.configuration?.bindings?.includes(key)) return null
     const saved = db.getUserKey(user.id, key)
     return {
       pluginId,
@@ -45,7 +48,7 @@ function secretTarget(
       installation,
       kind,
       key,
-      revision: fingerprint(saved),
+      revision: manifest.configuration ? writerVersion(db,user.id,pluginId,key) : fingerprint(saved),
       // Installation provisions empty rows. Never direct a new credential
       // to an existing binding with account or destination overrides.
       browserEligible:
@@ -62,6 +65,7 @@ function secretTarget(
   }
   const config = (manifest.configs ?? []).find((entry) => entry.key === key)
   if (!config || !configIsSecret(config)) return null
+  if (packHold(db,user.id,pluginId)==="held" && managedPlugin(db,user.id,pluginId)?.settings?.[key]?.mode==="enforced") return null
   const saved = db.pluginSettings(user.id, pluginId).find((s) => s.key === key)
   return {
     pluginId,
@@ -69,7 +73,7 @@ function secretTarget(
     installation,
     kind,
     key,
-    revision: fingerprint(saved),
+    revision: manifest.configuration ? writerVersion(db,user.id,pluginId) : fingerprint(saved),
     browserEligible: !saved?.value,
   }
 }
@@ -128,6 +132,7 @@ export function pluginSecretsFor(
             note: "vault slot holds structured bindings — append a binding through the plugin dashboard's native vault dialog",
           }
         changed = saved?.apiKey !== token || (meta.account !== undefined && saved?.accountId !== meta.account)
+        if(!changed && (meta.baseUrl===undefined || meta.baseUrl===saved?.baseUrl))return {result:"accepted"}
         db.setUserKey(user.id, target.key, {
           apiKey: token,
           accountId: meta.account ?? saved?.accountId ?? "",
@@ -149,6 +154,7 @@ export function pluginSecretsFor(
             note: "the value does not fit the setting",
           }
         changed = db.pluginSettings(user.id, target.pluginId).find(s => s.key === target.key)?.value !== check.value
+        if(!changed)return {result:"accepted"}
         db.setPluginSetting(user.id, target.pluginId, target.key, check.value)
       }
       let note: string | undefined

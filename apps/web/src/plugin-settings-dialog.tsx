@@ -16,6 +16,7 @@ import Stack from "./stack"
 import TextField from "./TextField"
 
 type VaultKeyStatus = {
+  revision?: string
   slug: string
   hasKey: boolean
   access: "create" | "read"
@@ -43,7 +44,7 @@ function VaultKeyRow({
 }: {
   status: VaultKeyStatus
   pluginId: string
-  onSaved: (fields: Record<string, string>) => void
+  onSaved: (fields: Record<string, string>, revision?: string) => void
   report: DraftReport
 }) {
   const { tr } = useDashboardText()
@@ -57,17 +58,17 @@ function VaultKeyRow({
     setBusy(true)
     setError("")
     try {
-      await api(
+      const saved = await api<{ revision?: string }>(
         `/api/plugins/installed/${encodeURIComponent(pluginId)}/vault`,
         {
           method: "POST",
-          body: JSON.stringify({ slug: status.slug, value: fields }),
+          body: JSON.stringify({ slug: status.slug, value: fields, revision: status.revision }),
         },
       )
       setApiKey("")
       setAccountId(fields.accountId ?? "")
       setBaseUrl(fields.baseUrl ?? "")
-      onSaved(fields)
+      onSaved(fields, saved.revision)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : tr("could not save"))
     } finally {
@@ -326,12 +327,15 @@ export function PluginSettingsDialog({
 }) {
   const { tr } = useDashboardText()
   const settingsTitleId = useId()
-  const [values, setValues] = useState<Record<string, string>>(() => {
+  const [initialVersion] = useState(plugin.settingsVersion)
+  const [initial] = useState<Record<string, string>>(() => {
     const out: Record<string, string> = {}
     for (const config of plugin.manifest.configs ?? [])
       out[config.key] = plugin.settings?.[config.key] ?? config.def
     return out
   })
+  const [values, setValues] = useState(initial)
+  const locked = new Set(plugin.lockedSettings)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const vaultSlugs = [
@@ -340,10 +344,10 @@ export function PluginSettingsDialog({
       ...(plugin.manifest.permissions?.vaultRead ?? []),
     ]),
   ]
-  const settingsDirty = (plugin.manifest.configs ?? []).some(
-    (config) =>
-      values[config.key] !== (plugin.settings?.[config.key] ?? config.def),
+  const changes = Object.fromEntries(
+    Object.entries(values).filter(([key, value]) => !locked.has(key) && initial[key] !== value),
   )
+  const settingsDirty = Object.keys(changes).length > 0
   const [drafts, setDrafts] = useState<
     Record<string, { dirty: boolean; busy: boolean }>
   >({})
@@ -388,7 +392,7 @@ export function PluginSettingsDialog({
         `/api/plugins/installed/${encodeURIComponent(plugin.pluginId)}/settings`,
         {
           method: "PUT",
-          body: JSON.stringify({ settings: values }),
+          body: JSON.stringify({ settings: initialVersion ? changes : values, revision: initialVersion }),
         },
       )
       void onRefresh?.()
@@ -414,6 +418,7 @@ export function PluginSettingsDialog({
         </Typography>
         {(plugin.manifest.configs ?? []).map((config) => {
           const type = config.type ?? (config.secret ? "secret" : "string")
+          const disabled = busy || locked.has(config.key)
           if (type === "bool") {
             return (
               <Stack
@@ -426,7 +431,7 @@ export function PluginSettingsDialog({
                 <Typography variant="body2">{config.label}</Typography>
                 <Switch
                   checked={values[config.key] === "true"}
-                  disabled={busy}
+                  disabled={disabled}
                   aria-label={config.label}
                   onChange={() =>
                     setValues({
@@ -446,7 +451,7 @@ export function PluginSettingsDialog({
                 name={config.key}
                 label={config.label}
                 value={values[config.key] ?? ""}
-                disabled={busy}
+                disabled={disabled}
                 onSelect={(next) =>
                   setValues({ ...values, [config.key]: next })
                 }
@@ -464,7 +469,7 @@ export function PluginSettingsDialog({
               key={config.key}
               label={config.label}
               value={values[config.key] ?? ""}
-              disabled={busy}
+              disabled={disabled}
               type={
                 type === "secret"
                   ? "password"
@@ -509,13 +514,15 @@ export function PluginSettingsDialog({
                   report={report}
                   status={status}
                   pluginId={plugin.pluginId}
-                  onSaved={(fields) => {
+                  onSaved={(fields, revision) => {
+                    // Other drafts retain the revision their owner actually saw.
                     setVault(
                       (prev) =>
                         prev?.map((row) =>
                           row.slug === status.slug
                             ? {
                                 ...row,
+                                revision: revision ?? row.revision,
                                 accountId: fields.accountId ?? "",
                                 baseUrl: fields.baseUrl ?? "",
                                 hasKey:

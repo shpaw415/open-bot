@@ -40,6 +40,8 @@ import {
   terminalReviewError,
 } from "./review-store"
 import {
+  CLI_GUIDE,
+  CLI_SETUP,
   CONCERN,
   EXHAUSTED,
   fakeAi,
@@ -1469,7 +1471,7 @@ describe("vendored payload files in the stored review", () => {
 describe("marketplace plugin dependencies", () => {
   const consumer = {
     ...MANIFEST,
-    compatibility: { minApiVersion: "1.3.0" },
+    ...CLI_SETUP,
     dependencies: { ledger: "^1.2.0" },
     optionalDependencies: { mailer: "2.1.0" },
   }
@@ -1487,6 +1489,7 @@ describe("marketplace plugin dependencies", () => {
           request,
         } as never),
       manifest,
+      CLI_GUIDE,
     )
   }
 
@@ -1514,8 +1517,28 @@ describe("marketplace plugin dependencies", () => {
           enqueuedAt,
         }),
       manifest,
+      CLI_GUIDE,
     )
   }
+
+  test("only existing legacy listings can publish without CLI setup and opting in is permanent", async () => {
+    const { env } = openEnv({ review_verdict: [COMBINED_PASS] })
+    const legacy = { ...MANIFEST, compatibility: { minApiVersion: "1.3.0" } }
+    const first = await post(env, legacy)
+    expect(first.status).toBe(400)
+    expect(await first.json()).toMatchObject({ code: "configuration_required" })
+    expect(await getPluginRow(env.DB, legacy.id)).toBeNull()
+
+    await release(env, legacy.id, "0.9.0")
+    expect((await post(env, legacy)).status).toBe(200)
+    const enrolled = { ...legacy, ...CLI_SETUP, version: "1.1.0" }
+    expect((await post(env, enrolled)).status).toBe(200)
+    expect((await getVersionRow(env.DB, enrolled.id, enrolled.version))?.security_status).toBe("pass")
+    const downgrade = await post(env, { ...legacy, version: "1.2.0" })
+    expect(downgrade.status).toBe(400)
+    expect(await downgrade.json()).toMatchObject({ code: "configuration_required" })
+    expect(await getVersionRow(env.DB, legacy.id, "1.2.0")).toBeNull()
+  })
 
   test("rejects missing required and optional versions before enqueue and accepts older matches", async () => {
     const { env, calls } = openEnv({ review_verdict: [COMBINED_PASS] })

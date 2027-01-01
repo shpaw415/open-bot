@@ -1098,7 +1098,9 @@ test("ob-plugin new ships smoke.test.ts, the config-guide reviewer note, and the
     expect(config).toContain("marketplace security")
     expect(config).toContain("complete and verify the setup yourself")
     expect(config).toContain("safe defaults")
-    expect(config).toContain("--source config/KEY")
+    expect(config).toContain("--request config/KEY")
+    expect(config).toContain("--request vault/SLUG --session SESSION")
+    expect(config).not.toContain("SLUG=value")
     expect(config).not.toContain("Walk them through it step by step")
   } finally {
     rmSync(home, { recursive: true, force: true })

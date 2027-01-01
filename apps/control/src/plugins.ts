@@ -1,6 +1,7 @@
 import type { CronJob, Db, PluginAppliedLog, User } from "@open-bot/db"
 import {
   configIsSecret,
+  configurationIssues,
   declaresWorker,
   type FetchLike,
   manifestIssuesText,
@@ -23,6 +24,9 @@ import {
 } from "./body-limit"
 import { GUARD_JOB_RE, nextRunMs } from "./cron"
 import { leaseFor } from "./desktop-lease"
+import { EventHub } from "./events"
+import { writerVersion } from "./plugin-configuration-version"
+import { continueDelivery, deliveries, openDelivery, trackInstall } from "./plugin-delivery"
 import { pluginSetupDone } from "./docker"
 import {
   githubToken,
@@ -50,7 +54,7 @@ import {
   runPluginCompatTest,
   schedulePluginCompatSweep,
 } from "./plugin-compat"
-import { approvedSource, pluginCouncil } from "./plugin-council"
+import { approvedSource, pluginCouncil, requireCreatorConfiguration } from "./plugin-council"
 import {
   listGuardActive,
   removeGuardActive,
@@ -114,6 +118,8 @@ import {
   applyPluginInstall,
   assertPluginCompatible,
   applyPluginUninstall,
+  effectivePluginSettings,
+  pluginSettingsFor,
   reapplyPluginConfig,
   retryPluginSetup,
   setPluginEnabled,
@@ -333,7 +339,12 @@ async function refreshPluginUpdates(
               readme: detail.readme,
               downloads: detail.plugin.downloads,
             },
-            { automaticFrom: row.version },
+            {
+              automaticFrom: row.version,
+              ...(detail.manifest.configuration
+                ? await prepareMarketplace(db, user, detail, true)
+                : {}),
+            },
           )
           hub.emit(user.id, { type: "plugins.changed" })
         }
@@ -657,6 +668,10 @@ export async function prepareMarketplace(
       )
   }
   return {
+    ...(review && {
+      configurationReviewed:
+        detail.plugin.status === "approved" && review.securityStatus === "pass",
+    }),
     progress,
     archive,
     requireManifestMatch,
@@ -680,7 +695,17 @@ function publicPluginSettings(
   manifest: PluginManifest,
   rows: { key: string; value: string }[],
   savedSecretKeys?: string[],
+  managed?: ReturnType<typeof managedPlugin>,
 ) {
+  if (manifest.configuration) {
+    const values = Object.fromEntries(rows.map(({ key, value }) => [key, value]))
+    const effective = effectivePluginSettings(
+      pluginSettingsFor(manifest, values),
+      new Set(Object.keys(values)),
+      managed,
+    )
+    rows = (manifest.configs ?? []).map(({ key }) => ({ key, value: effective[key]! }))
+  }
   const secret = new Set(
     (manifest.configs ?? []).filter(configIsSecret).map((config) => config.key),
   )
@@ -734,10 +759,12 @@ function publicInstalled(
     : []
   // Only the agent listing needs presence to avoid requesting a saved secret again.
   const savedSecretKeys: string[] | undefined = agent && row.enabled ? [] : undefined
+  const managed = manifest.configuration ? managedPlugin(db, row.userId, row.pluginId) : null
   const settings = publicPluginSettings(
     manifest,
     db.pluginSettings(row.userId, row.pluginId),
     savedSecretKeys,
+    managed,
   )
   return {
     id: row.id,
@@ -772,6 +799,12 @@ function publicInstalled(
     warnings: row.applied?.warnings ?? [],
     mcp: row.applied?.mcp ?? null,
     settings,
+    ...(manifest.configuration && {
+      settingsVersion: writerVersion(db, row.userId, row.pluginId),
+      lockedSettings: hold === "held"
+        ? (manifest.configs ?? []).filter((c) => managed?.settings?.[c.key]?.mode === "enforced").map((c) => c.key)
+        : [],
+    }),
     savedSecretKeys,
     updateAvailable:
       row.source !== "local" &&
@@ -1544,6 +1577,7 @@ async function installLocalPlugin(
   body: Record<string, unknown>,
   reinstall?: { id: string; digest: unknown },
 ) {
+  using intent = trackInstall(db,user.id)
   progress?.("reading_local_manifest")
   const checked = checkLocalPluginPath(rawPath)
   if (!checked.ok) return json({ error: checked.error }, 400)
@@ -1552,6 +1586,8 @@ async function installLocalPlugin(
   await pluginSetupDone(user.id)
   const loaded = await readLocalPluginManifest(user.id, checked.path)
   assertPluginCompatible(loaded.manifest)
+  if(agent && loaded.manifest.configuration && settings && Object.keys(settings).length)
+    return json({error:"Use ob-plugin configure after installation",code:"configuration_after_install"},400)
   const localHold = packHold(db, user.id, loaded.manifest.id)
   if (localHold) return packAnswer(loaded.manifest.id, localHold)
   if (reinstall && loaded.manifest.id !== reinstall.id) return changedReview()
@@ -1649,6 +1685,8 @@ async function installLocalPlugin(
       source?.revision,
     )
     if (row instanceof Response) return row
+    if (agent && reviewed?.creatorId && row.applied.configuration?.reviewed)
+      openDelivery(db,row,reviewed.creatorId,progress?.operationId,undefined,intent.stopped(reviewed.creatorId))
     hub.emit(user.id, { type: "plugins.changed" })
     return json({ plugin: publicInstalled(db, row) })
   } finally {
@@ -1688,7 +1726,7 @@ function isSameOriginDashboard(req: Request, url: URL): boolean {
   return originHeader === expected || originHeader === url.origin
 }
 
-function isSecureSameOriginDashboard(req: Request, url: URL): boolean {
+export function isSecureSameOriginDashboard(req: Request, url: URL): boolean {
   if (req.headers.get("sec-fetch-site") === "cross-site") return false
   const originHeader = req.headers.get("origin")
   if (!originHeader) return false
@@ -2824,11 +2862,16 @@ export function handlePlugins(
                 hub,
                 undefined,
                 agent,
-                report,
+                Object.assign(report, { operationId: String(operationId) }),
               )
               if (!result) throw new Error("install handler unavailable")
               return result
             },
+            "validating_request",
+            agent ? () => {
+              const run=deliveries(db,user.id).find(r=>r.operation===operationId)
+              if(run && hub instanceof EventHub)continueDelivery(db,user.id,run.session,hub)
+            } : undefined,
           )
         }
         const pluginId = String(body.pluginId ?? "").trim()
@@ -2923,6 +2966,8 @@ export function handlePlugins(
         progress?.("reading_marketplace_manifest")
         const detail = await fetchDetail(db, pluginId, version || undefined)
         assertPluginCompatible(detail.manifest)
+        if(agent && detail.manifest.configuration && settings && Object.keys(settings).length)
+          return json({error:"Use ob-plugin configure after installation",code:"configuration_after_install"},400)
         const review =
           body.reviewDigest !== undefined ? marketReview(detail) : null
         if (review && review.reviewDigest !== body.reviewDigest)
@@ -3076,7 +3121,7 @@ export function handlePlugins(
             readme: detail.readme,
             downloads: detail.plugin.downloads,
           },
-          { settings, progress },
+          { settings, progress, configurationReviewed: chosenSecurity==="pass" },
           detail,
           () => hub.emit(user.id, { type: "plugins.changed" }),
         )
@@ -3446,6 +3491,8 @@ export function handlePlugins(
         const policies=packHold(db,user.id,pluginId)==="held"?managedPlugin(db,user.id,pluginId)?.settings:undefined
         if([...clears,...Object.keys(values)].some(k=>policies?.[k]?.mode==='enforced'))return json({error:'Setting managed by a team pack'},409)
         const manifest = row.manifest as PluginManifest
+        if(manifest.configuration && (!row.enabled || body.revision!==writerVersion(db,user.id,pluginId)))
+          return json({error:"Settings changed. Reload before saving.",code:"stale_revision"},409)
         const configs = new Map(
           (manifest.configs ?? []).map((config) => [config.key, config]),
         )
@@ -3471,10 +3518,20 @@ export function handlePlugins(
         for (const key of clears) writes.delete(key)
         const changed = clears.some(key => before.has(key)) ||
           [...writes].some(([key, value]) => before.get(key) !== value)
-        for (const [key, value] of writes) db.setPluginSetting(user.id, pluginId, key, value)
-        for (const key of clears) {
-          db.deletePluginSetting(user.id, pluginId, key)
-        }
+        if(manifest.configuration && agent && [...writes.keys(),...clears].some(k=>configIsSecret(configs.get(k)!)))
+          return json({error:"Use protected credential entry",code:"owner_required"},403)
+        const visibleSettings = () => publicPluginSettings(
+          manifest,
+          db.pluginSettings(user.id, pluginId),
+          undefined,
+          manifest.configuration ? managedPlugin(db, user.id, pluginId) : null,
+        )
+        if (!changed && manifest.configuration)
+          return json({ ok: true, settings: visibleSettings() })
+        db.atomic(()=>{
+          for (const [key, value] of writes) db.setPluginSetting(user.id, pluginId, key, value)
+          for (const key of clears) db.deletePluginSetting(user.id, pluginId, key)
+        })
         // Refresh open dashboards even if the desktop config sync is deferred.
         if (changed) hub.emit(user.id, { type: "plugins.changed" })
         let deferred = false
@@ -3500,10 +3557,7 @@ export function handlePlugins(
         }
         return json({
           ok: true,
-          settings: publicPluginSettings(
-            manifest,
-            db.pluginSettings(user.id, pluginId),
-          ),
+          settings: visibleSettings(),
           ...(syncNote
             ? {
                 configSync: deferred
@@ -3643,6 +3697,7 @@ export function handlePlugins(
         return json({
           slugs: creatable.map((slug) => ({
             slug,
+            ...(manifest.configuration && {revision:writerVersion(db,user.id,pluginId,slug)}),
             hasKey: (db.getUserKey(user.id, slug)?.apiKey ?? "") !== "",
           })),
         })
@@ -3652,6 +3707,7 @@ export function handlePlugins(
           const key = db.getUserKey(user.id, slug)
           return {
             slug,
+            ...(manifest.configuration && {revision:writerVersion(db,user.id,pluginId,slug)}),
             hasKey: (key?.apiKey ?? "") !== "",
             access: creatable.includes(slug)
               ? ("create" as const)
@@ -3695,6 +3751,10 @@ export function handlePlugins(
         // stored value — the dashboard saves metadata without re-typing the
         // secret it never saw.
         const current = db.getUserKey(user.id, slug)
+        if(manifest.configuration && (!row.enabled || body.revision!==writerVersion(db,user.id,pluginId,slug)))
+          return json({error:"Vault changed. Reload before saving.",code:"stale_revision"},409)
+        if(agent && manifest.configuration?.bindings?.includes(slug))
+          return json({error:"Use protected binding entry",code:"owner_required"},403)
         const incomingKey =
           typeof value.apiKey === "string" ? value.apiKey.trim() : undefined
         if (
@@ -3723,6 +3783,8 @@ export function handlePlugins(
           typeof value.baseUrl === "string"
             ? value.baseUrl.trim()
             : (current?.baseUrl ?? "")
+        if(manifest.configuration && current?.apiKey===apiKey && current.accountId===accountId && current.baseUrl===baseUrl)
+          return json({ok:true,slug,revision:body.revision})
         db.setUserKey(user.id, slug, {
           apiKey,
           accountId,
@@ -3731,6 +3793,10 @@ export function handlePlugins(
           gatewaySlug: "",
           baseUrl,
         })
+        // Return the revision of this exact write, before any asynchronous sync.
+        const savedRevision = manifest.configuration
+          ? writerVersion(db, user.id, pluginId, slug)
+          : undefined
         let vaultDeferred = false
         let vaultSyncNote: string | null = null
         try {
@@ -3751,6 +3817,7 @@ export function handlePlugins(
         return json({
           ok: true,
           slug,
+          revision: savedRevision,
           ...(vaultSyncNote
             ? {
                 configSync: vaultDeferred
@@ -4075,6 +4142,7 @@ export function handlePlugins(
             user.id,
             String(body.path ?? ""),
           )
+          requireCreatorConfiguration(source)
           await verifyReviewTag(source, manifest)
           creatorId = source.creatorId
         }
@@ -4152,6 +4220,10 @@ export function handlePlugins(
       )
       if (!result.ok) {
         return json({ ok: false, issues: result.issues }, 400)
+      }
+      if (request.creator === true) {
+        const issues = configurationIssues(result.manifest, request.guide, request.directive)
+        if (issues.length) return json({ ok: false, issues }, 400)
       }
       const permissions = pluginPermissionSummary(result.manifest)
       // A request without `vendored` is answered as it always was.

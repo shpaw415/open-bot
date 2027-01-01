@@ -17,7 +17,7 @@ import {
   repoOwner,
   resolvePublishAuthor,
 } from "./publish-author"
-import { COMBINED_PASS, fakeAi, PASS, withNetwork } from "./review-test-support"
+import { CLI_GUIDE, CLI_SETUP, COMBINED_PASS, fakeAi, PASS, withNetwork } from "./review-test-support"
 
 class SqliteD1 {
   constructor(readonly raw: Database) {}
@@ -81,6 +81,7 @@ async function seedKey(
 }
 
 const baseManifest: PluginManifest = {
+  ...CLI_SETUP,
   id: "demo-plugin",
   name: "Demo Plugin",
   version: "1.0.0",
@@ -183,7 +184,7 @@ describe("POST /api/publish", () => {
       token: string,
       tag: PluginManifest = manifest,
     ) => {
-      const response = await withNetwork({ release: [], manifest: tag }, () =>
+      const response = await withNetwork({ release: [["CONFIG.md", CLI_GUIDE]], manifest: tag }, () =>
         publishPlugin({
           request: new Request("http://127.0.0.1/api/publish", {
             method: "POST",
@@ -315,7 +316,7 @@ describe("POST /api/publish rate limiting", () => {
 
     const manifest = { ...baseManifest, version: "dev" }
     const post = () =>
-      withNetwork({ release: [], manifest }, () =>
+      withNetwork({ release: [["CONFIG.md", CLI_GUIDE]], manifest }, () =>
         publishPlugin({
           request: new Request("http://localhost:3000/api/publish", {
             method: "POST",

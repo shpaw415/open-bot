@@ -1,3 +1,4 @@
+import { continueDelivery, deliveryWakeValid } from "./plugin-delivery"
 import { compactionState } from "../../../packages/message-sync/compaction"
 import type { Db, ThreadQueueItem, User } from "@open-bot/db"
 import { waitingForAnswer } from "./agent-questions"
@@ -509,6 +510,7 @@ export async function flushThreadQueue(
             desktopCurrent() &&
             !held() &&
             db.threadQueueHeadId(userId, sessionId) === current.id &&
+            (parseQueueMeta(current.meta)?.kind !== "plugin" || reconcileQueuedMeta(db, userId, current) !== "drop") &&
             sameMessage()
           if (interrupt) {
             const { base, headers } = ctx
@@ -671,6 +673,7 @@ export function reconcileQueuedMeta(
 ): ReconciledQueueRow {
   const meta = parseQueueMeta(row.meta)
   if (!meta || meta.kind === "notice") return "keep"
+  if(meta.kind==="plugin") return deliveryWakeValid(db,userId,row.sessionId,meta.subject??"",meta.step??-1)?"keep":"drop"
   if (meta.councilId && councilClosed(db, userId, meta.councilId)) return "drop"
   // A provenance record whose time cannot be read is not interpreted: the
   // row goes as it was written, with no banner either way. The record is
@@ -730,6 +733,8 @@ export function dispatchThreadQueueFlush(
   if (event.type !== "session.idle") return
   const sessionId = eventSessionId(event)
   if (!sessionId) return
+  try { continueDelivery(db,userId,sessionId) }
+  catch { console.warn("Plugin setup continuation unavailable") }
   void flushThreadQueue(db, hub, userId, sessionId).catch(() => {})
 }
 

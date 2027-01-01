@@ -149,7 +149,7 @@ test("Passwords is discoverable in everyday skills and teaches the shipped CLI c
   expect(guide).toContain("1Password")
 })
 
-test("plugin setup goes straight to configuration and creation ends with an offer", () => {
+test("plugin setup goes straight to configuration and creation requires verified first use", () => {
   const read = (path: string) => readFileSync(join(seedDir, "skills", path), "utf8")
   const configure = read("plugin/configure.md")
   for (const text of [agents, configure, read("tour/SKILL.md")]) {
@@ -161,8 +161,12 @@ test("plugin setup goes straight to configuration and creation ends with an offe
   expect(configure).toContain("read-only functional check")
   expect(configure).toContain("plugin.store")
   expect(configure).toContain("Only the user fills `vaultRead`")
+  for (const guide of [agents, read("secret/SKILL.md"), read("plugin-creator/tools-cron.md")])
+    expect(guide).toContain("--request vault/SLUG --session SESSION")
   for (const text of [agents, read("plugin-creator/SKILL.md")]) {
-    expect(text).toContain("I can help configure it too. Just ask.")
+    expect(text).not.toContain("I can help configure it too. Just ask.")
+    expect(text).toContain("CLI configuration and verified first use")
+    expect(text).toContain("ob-plugin verify")
     expect(text).toContain("plugin/configure.md")
   }
 })

@@ -127,6 +127,22 @@ describe("plugin-creator seed skill", () => {
     expect(read("testing.md")).toContain("Exercise a real interaction")
   })
 
+  test("creators and Good practices reviewers consider scoped, consented context sharing", () => {
+    const read = (file: string) => readFileSync(join(skillDir, file), "utf8")
+    const practices = read("review.md").split("### 2. Good practices")[1]!.split("### 3.")[0]!
+    for (const guide of [index, read("shape.md"), practices, read("testing.md")]) {
+      expect(guide).toContain("../intent/SKILL.md")
+    }
+    expect(practices).toContain("broken requested handoff")
+    expect(practices).toContain("Leave unrelated capabilities out of the score")
+    const intents = read("../intent/SKILL.md")
+    for (const topic of ["low-stock.ts", "apps.listIntents", "apps.request", "apps.handle",
+      "Declining the return", "../plugin/configure.md"]) {
+      expect(intents).toContain(topic)
+    }
+    expect(read("testing.md")).toContain("two visible apps")
+  })
+
   test("the index is loadable and points at every card", () => {
     expect(index).toContain("name: plugin-creator")
     for (const card of [...CARDS, ...REFERENCE_DOCS]) {

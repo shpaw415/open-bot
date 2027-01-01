@@ -271,7 +271,9 @@ import type { RoomSocket } from "./workers/room-gateway"
 import { type SiteService, siteMissing } from "./sites"
 import { isWorkerPath, missingWorker, workerHttp, type WorkerPilot } from "./workers/http"
 import { handlePluginWebhook } from "./plugin-webhooks"
-import { handlePlugins, instancePublicOrigin } from "./plugins"
+import { handlePlugins, instancePublicOrigin, isSecureSameOriginDashboard } from "./plugins"
+import { pauseDeliveryForMessage } from "./plugin-delivery"
+import { handleConfiguration } from "./plugin-configuration"
 import { handlePluginStacks, isPluginStacksPath } from "./plugin-stacks"
 import {
   pluginVaultKeys,
@@ -3381,6 +3383,27 @@ async function api(
     url.pathname === "/api/experiences/agent" && req.method === "POST"
   const isCouncilsPath = isCouncilPath(url.pathname)
   const isDelegations = isDelegationsPath(url.pathname)
+  const configure = url.pathname.match(/^\/api\/plugins\/installed\/([a-z0-9-]+)\/configuration$/)
+  if (configure || url.pathname === "/api/plugins/configuration") {
+    const bearer = req.headers.has("authorization")
+    const resolve = () => bearer ? userFromLlmToken(req, db) : userFrom(req, db)
+    const actor = resolve()
+    if (!actor || actor.disabled || actor.mustChangePassword || bearer !== !!configure)
+      return json({error:"unauthorized"},403)
+    if (!bearer && (req.headers.get("x-open-bot-setup") !== "1" ||
+      req.method !== "GET" && !isSecureSameOriginDashboard(req,url)))
+      return json({error:"owner required"},403)
+    holdOpen?.()
+    return handleConfiguration(req,configure?.[1],{
+      db,user:actor,hub,sessionHash:bearer?"":sha256(readCookie(req)),
+      current:()=>{
+        const current=resolve()
+        return current?.id===actor.id && current.role===actor.role && !current.disabled && !current.mustChangePassword
+      },
+      live:async id=>!((await relayTargetError(db,actor,id)) instanceof Response),
+      vaultChanged:(slug,key)=>applyVaultChange(actor,db,{slug,key},[],hub),
+    })
+  }
   const isPluginPath =
     url.pathname === "/api/plugins" || url.pathname.startsWith("/api/plugins/")
   const isStacksPath = isPluginStacksPath(url.pathname)
@@ -7556,6 +7579,8 @@ async function api(
     )
     if (sbxRef) {
       const sbxId = decodeURIComponent(sbxRef[1] ?? "")
+      if ((sbxRef[2]==="/abort" && req.method==="POST") || (!sbxRef[2] && req.method==="DELETE"))
+        pauseDeliveryForMessage(db,user.id,sbxId,Date.now())
       const sbxRow = db.sandboxBySession(sbxId)
       if (sbxRow) {
         if (sbxRow.userId !== user.id) return json({ error: "not found" }, 404)

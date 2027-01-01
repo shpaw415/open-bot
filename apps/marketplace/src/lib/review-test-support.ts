@@ -17,6 +17,19 @@ export const MANIFEST: PluginManifest = {
   tags: [],
 }
 
+export const CLI_SETUP: Pick<PluginManifest, "compatibility" | "configuration"> = {
+  compatibility: { minApiVersion: "1.13.0" },
+  configuration: {
+    workflows: [{ id: "preview", settings: [], vault: [], checks: ["visible"] }],
+    optionalSettings: [],
+    optionalVault: [],
+    cases: [{ id: "visible", kind: "owner", outcome: "The requested preview is readable." }],
+  },
+}
+
+export const CLI_GUIDE =
+  "workflows=preview settings=- vault=- inputs=- checks=visible\nob-plugin configure ID --plan\nob-plugin verify ID\n"
+
 export function modelReply(content: string, finishReason = "stop") {
   return { choices: [{ finish_reason: finishReason, message: { content } }] }
 }
@@ -140,19 +153,22 @@ export function passCalls(calls: { name: string }[], name: string) {
   return calls.filter((call) => call.name === name)
 }
 
-// Only the tag manifest is available, without a tarball. The expected
+// Only the tag manifest and its CLI guide are available, without a tarball. The expected
 // console.error lines of a transient failure are muted so the run stays
 // readable.
 export async function offline<T>(
   fn: () => Promise<T>,
   manifest: PluginManifest | null = MANIFEST,
+  guide?: string,
 ): Promise<T> {
   const originalFetch = globalThis.fetch
   const originalError = console.error
   globalThis.fetch = (async (input) =>
     manifest && String(input).endsWith(`/${TAG_MANIFEST}`)
       ? Response.json(manifest)
-      : new Response("not found", { status: 404 })) as typeof fetch
+      : guide !== undefined && String(input).endsWith("/CONFIG.md")
+        ? new Response(guide)
+        : new Response("not found", { status: 404 })) as typeof fetch
   console.error = () => undefined
   try {
     return await fn()

@@ -289,6 +289,22 @@ describe("plugins router", () => {
     expect(await res?.json()).toMatchObject({ plugins: [], policy: "manual" })
   })
 
+  test("an agent cannot pass secret or arbitrary settings through a 1.13 install",async()=>{
+    const phase=spyOn(dockerModule,"desktopPhase").mockResolvedValue("sleeping")
+    const wake=spyOn(power,"wakeDesktop").mockResolvedValue(true)
+    const loaded=spyOn(pluginLocal,"readLocalPluginManifest").mockResolvedValue({
+      path:"/home/agent/plugins/demo",readme:null,
+      manifest:{...manifest,compatibility:{minApiVersion:"1.13.0"},configs:[{key:"token",type:"secret",label:"Key",def:""}],configuration:{workflows:[{id:"check",settings:[],vault:[],checks:["stock"]}],
+        cases:[{id:"stock",kind:"owner",outcome:"Current stock is visible."}],optionalSettings:["token"],optionalVault:[]}} as PluginManifest,
+    })
+    try{
+      const request=route("/api/plugins/install","POST",{path:"/home/agent/plugins/demo",confirm:true,settings:{token:"fake",rogue:"bad"}})
+      const res=await handlePlugins(request.req,request.url,db,user(),hub,undefined,true)
+      expect(await res?.json()).toMatchObject({code:"configuration_after_install"})
+      expect(db.pluginSettings("a",manifest.id)).toHaveLength(0)
+    }finally{loaded.mockRestore();phase.mockRestore();wake.mockRestore()}
+  })
+
   test("local install returns a receipt while files are blocked and later records the real install", async () => {
     const phase = spyOn(dockerModule, "desktopPhase").mockResolvedValue("sleeping")
     const wake = spyOn(power, "wakeDesktop").mockResolvedValue(true)
@@ -1092,6 +1108,43 @@ describe("plugins router", () => {
       configSync: expect.stringContaining("deferred"),
     })
     expect(db.getUserKey("a", "weatherapi")?.apiKey).toBe("")
+  })
+
+  test("vault receipts advance the written slot only and stale revisions cannot replace a key", async () => {
+    db.createInstalledPlugin({
+      id: "row-vault-checked",
+      userId: "a",
+      pluginId: manifest.id,
+      version: manifest.version,
+      manifest: JSON.stringify({
+        ...manifest,
+        compatibility: { minApiVersion: "1.13.0" },
+        permissions: { vaultCreate: ["first", "second"] },
+        configuration: {
+          workflows: [{ id: "forecast", settings: [], vault: ["first"], checks: ["preview"] }],
+          cases: [{ id: "preview", kind: "owner", outcome: "The selected city is visible." }],
+          optionalSettings: [],
+          optionalVault: ["second"],
+        },
+      }),
+      readme: null, enabled: true, applied: "{}", createdAt: 1, updatedAt: 1,
+    })
+    const request = async (body?: unknown) => {
+      const { req, url } = route("/api/plugins/installed/weather-pro/vault", body ? "POST" : "GET", body)
+      return (await handlePlugins(req, url, db, user(), hub))!.json()
+    }
+    const initial = (await request()).slugs
+    const save = (apiKey: string) => request({
+      slug: "first", revision: initial[0].revision, value: { apiKey },
+    })
+    const receipt = await save("fixture")
+    const latest = (await request()).slugs
+    expect(receipt.revision).toBe(latest[0].revision)
+    expect(receipt.revision).not.toBe(initial[0].revision)
+    expect(latest[1].revision).toBe(initial[1].revision)
+    expect(await save("stale")).toMatchObject({ code: "stale_revision" })
+    expect(db.getUserKey("a", "first")?.apiKey).toBe("fixture")
+    expect(JSON.stringify(receipt)).not.toContain("fixture")
   })
 
   test("dashboard vault lists declared keys and fills custom read slugs", async () => {

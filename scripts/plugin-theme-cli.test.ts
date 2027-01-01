@@ -80,11 +80,14 @@ for (const verb of ["new", "init"]) {
         expect(raw[k]).toBeUndefined()
       const validated = validatePluginManifest(raw)
       if (!validated.ok) throw new Error(JSON.stringify(validated.issues))
-      expect(validated.manifest.compatibility?.minApiVersion).toBe("1.6.0")
+      expect(validated.manifest.compatibility?.minApiVersion).toBe("1.13.0")
       const { appearance, themes } = validated.manifest.dashboard ?? {}
       const pack = appearance?.packs?.[0]
       const theme = themes?.[0]
       if (!appearance || !pack || !theme) throw Error("Missing theme or pack")
+      expect(validated.manifest.configuration?.cases).toEqual([
+        { id: "appearance", kind: "appearance", pack: pack.id },
+      ])
       const selection = applyAppearancePack({}, slug, pack)
       expect(selection.theme).toBe(`${slug}:${theme.id}`)
       expect(appearance.brands?.[0]?.art).toMatch(/^[.apst]{64}$/)

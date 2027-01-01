@@ -121,6 +121,17 @@ function entries(db: Db, user: User, plugin?:string) {
   }))
 }
 
+// Projection for the host-owned activation card. Never pass the private entry
+// (which contains provider credentials) to a browser, tool or run journal.
+export function activationTarget(db:Db,user:User,plugin:string,provider:string) {
+  const d=entries(db,user,plugin).find(e=>e.p.id===provider)
+  if(!d)return
+  return {id:d.id,baseUrl:d.baseUrl,needsKey:!!d.vault,oauth:!!d.oauth,
+    available:!d.locked && d.enabled && d.runtime!==null && (!d.oauth||!!d.profile),active:d.active,
+    protocol:d.p.protocol, command:d.runtime?.argv, image:d.runtime?.image,
+    revision:d.revision}
+}
+
 // Public catalog deliberately projects only non-secret metadata. Provider
 // credentials and the adapter source stay in this module.
 export function connectorEntries(db:Db,user:User,only?:{plugin?:string;provider:string;model:string}) {

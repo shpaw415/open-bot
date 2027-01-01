@@ -87,9 +87,41 @@ const reply = await ctx.ai.chat({
 
 Use `window.openbot.ai` in an active app frame. To add a provider run `ob-plugin new NAME --template provider-http`, `provider-adapter` or `provider-agent`. Follow the creator skill’s `ai-connectors.md` and the operator guide in `docs/ai-connectors.md` for OAuth, discovery, sandbox runtimes and the protocol compatibility table.
 
+## CLI configuration and first use (API 1.13.0)
+
+New desktop builds, fixes and marketplace listings declare `configuration`. Each workflow names required settings, vault slots, optional structured input references and at least one check. Put the remaining keys in the optional lists. A zero-input workflow still needs a check. Reuse `configs[]` for dashboard preferences. The CLI and dashboard read the same effective values. Reviewers check for settings available only through clicks.
+
+For a stock tracker with a numeric `threshold` and a declared executable named `config`, the relevant manifest fields are
+
+```json
+{
+  "compatibility": { "minApiVersion": "1.13.0" },
+  "configs": [{ "key": "threshold", "label": "Low stock", "type": "number", "min": 0, "def": "10" }],
+  "configuration": {
+    "workflows": [{ "id": "stock", "settings": ["threshold"], "vault": [], "checks": ["limit", "above"] }],
+    "optionalSettings": [],
+    "optionalVault": [],
+    "cases": [
+      { "id": "limit", "kind": "tool", "field": "flagged10", "equals": true },
+      { "id": "above", "kind": "tool", "field": "flagged11", "equals": false }
+    ]
+  }
+}
+```
+
+Include this exact sorted index as a line in `CONFIG.md`, followed by the actual `ob-plugin configure` and `ob-plugin verify` commands, defaults, credentials, discovery and recovery. Update the case and guide together when changing the intended behavior.
+
+```text
+workflows=stock settings=threshold vault=- inputs=- checks=above,limit
+```
+
+In the private checkout, record `Workflow stock Quantity 10 is flagged and 11 is clear.` in `DIRECTIVE.md`. Use a line per workflow. Keep private values out of both files. The council checks that the implementation exercises the real installed behavior. Control compares the observed fields to the reviewed expectations and returns only case results. A status flag alone is insufficient.
+
+Use `kind: "appearance"` with `pack` to request and observe a host theme. Use `kind: "provider"` with `provider` for a chat provider. The owner sees the destination and approves a live test that may incur charges. Unsupported activations block review. Reserve `kind: "owner"` and a short `outcome` for results requiring human judgment. The agent cannot submit the receipt. Bindings listed in `configuration.bindings` require a plugin-owned vault slot. For non-scalar setup see the [CLI contract](/docs/ob-plugin#configure-and-verify).
+
 ## Config guide (CONFIG.md)
 
-After creating a plugin, the agent offers to help configure it. Ask “Help me set it up” to have the agent check existing settings, apply safe defaults and verify the result. It asks only for decisions it cannot infer, private input and required approvals. Ask for a walkthrough if you want to make the changes yourself.
+A build includes configuration and a working first use. After you approve installation, the creator applies the preferences you asked for and checks each requested outcome. It pauses for required decisions, private input or permission. If something still fails, the creator identifies the incomplete step. You can also ask for source, a plan or instructions only.
 
 If you need a new account, tell the agent which email or sign-up service to use. It can handle routine free registration and continue setup once the account is verified. Use the conversation’s VNC screen to sign in and complete verification. You handle personal agreements.
 
@@ -104,7 +136,7 @@ Check the site and plugin before approving. The card expires ten minutes after i
 
 Use hands-free setup only when you are already signed in. If the site asks for a password, verification code or another sign-in while the agent is getting a key, the agent should stop and cancel the pending save. If the approval is still active, choose **Cancel key save**. Finish any verification on the service on your own device. Ask for a new private card and enter only the plugin key using **Save to plugin**. Keep passwords and codes out of the card and chat.
 
-When authoring a plugin with `configs[]` or vault keys, write a repo-root `CONFIG.md`. Replace any starter placeholder. Document required and optional settings, safe defaults, how to discover values, where to obtain each key and a read-only check that proves setup worked. Keep credentials and personal data out of this public file. The marketplace checks it for prompt injection on every publish.
+When authoring a desktop plugin, including one with no settings, write a repo-root `CONFIG.md`. Replace any starter placeholder. Document required and optional settings, safe defaults, how to discover values, where to obtain each key and a read-only check that proves setup worked. Keep credentials and personal data out of this public file. The marketplace checks it for prompt injection on every publish.
 
 At install, control extracts the guide from the release archive. The agent reads it with `ob-plugin guide <id>` at `~/.config/open-bot/plugin-<id>.CONFIG.md`. Upgrades replace it, enable and boot restore it, and disable or uninstall removes it.
 
@@ -253,9 +285,33 @@ From a repository checkout, `bun scripts/plugin-dev.ts dev examples/stock-dashbo
 
 Open two apps in split view. After `await openbot.system.info()`, check `openbot.supports("apps.intents.v2")` before using canonical intents. Both the dashboard and injected bridge must support v2. This capability is versioned independently of the platform API.
 
-Both peers must use the canonical protocol. Declare the receiver's supported formats and send a matching `payload` or `offers`. For `data.pick`, send `returns` and an optional `prompt`. Registering again for the same verb replaces the previous handler and cancels its pending exchanges.
+Both peers must use the canonical protocol and check support for the methods they use. Declare the receiver's supported formats and send a matching `payload` or `offers`. For `data.pick`, send `returns` and an optional `prompt`. Registering again for the same verb replaces the previous handler and cancels its pending exchanges.
 
 Cross-plugin intents use **5 strict canonical verbs** (`"data.open"`, `"data.import"`, `"data.edit"`, `"data.convert"`, `"data.pick"`) and **11 strict canonical formats** (`"text/plain"`, `"text/markdown"`, `"text/html"`, `"text/csv"`, `"text/code"`, `"data/table"`, `"data/json"`, `"link/url"`, `"media/data-url"`, `"file/ref"`, `"file/refs"`), each with a host-enforced closed-key payload shape (`{ format, data }`). Receivers declare what they accept/produce: `const off = openbot.apps.handle("data.import", { accepts: ["text/markdown", "text/plain"] }, (payload, ctx) => ({ ok: true, count: 1 }))`. Senders that do not know the receiver's format either pass multiple representations in `offers` (`await openbot.apps.request({ intent: "data.import", offers: [...] })`) so the host negotiates the best match automatically, or discover live handlers via `await openbot.apps.listIntents({ intent: "data.import" })` and convert lazily. Users review the exact negotiated payload and response separately (60 s deadline, 64 KiB JSON cap). Call `off()` to unregister.
+
+#### Share a preset between plugins
+
+When another app could reuse a selection or result, document what your plugin can send and receive. Prefer a standard format such as `data/table` for rows. For a custom configuration preset, give the value inside `data/json` a schema and version. The bridge rejects custom verbs such as `config.apply`.
+
+For example, a stock app can share just the user’s selected threshold with a reporting app. The report previews its own inventory and leaves saved settings unchanged. A limit of 10 units produces this request.
+
+```json
+{
+  "intent": "data.open",
+  "payload": {
+    "format": "data/json",
+    "data": { "value": { "schema": "inventory.low-stock", "version": 1, "maxUnits": 10 } }
+  }
+}
+```
+
+1. **Receiver.** Register `data.open` with `accepts: ["data/json"]` and describe the supported schema and version. Check the three exact keys in `payload.data.value`, the schema, version and integer range (0–10000) before showing local rows with at most that many units. Reject other values. Return a receipt such as `{ ok: true }`. The [TypeScript example](https://github.com/shpaw415/open-bot/blob/main/images/opencode/seed/skills/intent/low-stock.ts) validates both sides.
+2. **Sender.** On the user’s action, build a fresh request from just the selected limit. Never copy private context, credentials or the entire configuration. `apps.listIntents({ intent: "data.open", accepts: "data/json" })` finds candidates. It cannot check the schema. Call `apps.request` without a target so the user can pick the recipient and review the transfer.
+3. **Verify the effect.** Check the preview in two visible apps in the same account and tab. Declining the send prevents delivery. If the user declines the return, the preview may already be visible. Never replay an unconfirmed request. Keep the local workflow available without a peer. Use [CLI configuration](/docs/ob-plugin#configure-and-verify) for saved defaults. Each transfer still requires consent.
+
+For other capabilities, use `data.pick` for a selection, `data.edit` or `data.convert` for a returned result, and `data.import` for a deliberate import. For background operations use versioned services with operator-pinned providers and explicit owner grants for the methods.
+
+#### Launch and embed apps
 
 To build OS-like **Open with…** workflows across plugins, declare `extensions` on any `kind: "app"` entry in `dashboard.tabs[]` — supporting file extensions (`".pdf"`, `".md"`), URLs/schemes (`"url"`, `"url:https"`, `"url:mailto"`), encodings/formats (`"base64"`, `"base64:image"`, `"data-url"`, `"json"`, `"jwt"`, `"hex"`, …), and MIME types (`"image/*"`, `"application/pdf"`, …). Existing `dashboard.fileHandlers` targeting an app tab also contribute their extensions:
 

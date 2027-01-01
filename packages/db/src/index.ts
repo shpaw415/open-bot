@@ -981,6 +981,7 @@ export type PluginCompatTestReceipt = {
 }
 
 export type PluginAppliedLog = {
+  configuration?: { reviewed: boolean; toolDigest?: string }
   reactUi?: {
     runtime: "react-v1"
     runtimeDigest: string
@@ -1343,6 +1344,7 @@ function desktopSettingKeys(userId: string) {
     `plugin_dependencies:${userId}`,
     `plugin_services:${userId}`,
     `plugin_install_receipts:${userId}`,
+    `plugin_delivery:${userId}`,
     `tour:${userId}`,
     `tour_custom:${userId}`,
     `tour_laya:${userId}`,
