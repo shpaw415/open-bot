@@ -750,7 +750,7 @@ const reviewSchema = {
   },
 } as const
 
-const NARROW_READ_REASONS = new Set([
+const LARGE_REVIEW_REASONS = new Set([
   "review_compaction_interrupted",
   "review_checkpoint_failed",
   "review_history_limit",
@@ -766,8 +766,8 @@ function reviewerSystem(
   // Never feed reviewer-authored text, filenames or parser excerpts back as instructions.
   const reason = previous?.status === "invalid_report" ? previous.reason : undefined
   const feedback =
-    reason && NARROW_READ_REASONS.has(reason)
-      ? ` Previous ${role} review ended without a verdict (${reason}). Use targeted reads with offset and limit. Follow up on unresolved source checks before approving.`
+    reason && LARGE_REVIEW_REASONS.has(reason)
+      ? ` Previous ${role} review ended without a verdict (${reason}). Read relevant files in consolidated batches without repeating already-covered ranges, and use offset and limit only for oversized files. Keep checkpoint notes concise and follow up on unresolved source checks before approving.`
       : reason === "review_invalid_read_request"
         ? ` Previous ${role} review ended without a verdict (${reason}). Request 1 to 12 reads per batch using absolute paths under the plugin root, checklist, or review view directory with positive integer offset and limit.`
         : reason && Object.hasOwn(reviewReplayErrors, reason)

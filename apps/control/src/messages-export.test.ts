@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { browserKeyApproval } from "../../../packages/message-sync/plugin-key"
+import { reviewReplayErrors } from "./cli-bridge/providers"
 import { exportMessages } from "./messages-export"
 
 const sid = "ses_fixture"
@@ -202,4 +203,180 @@ test("recall can be embedded, fragmented or incomplete in legacy text", () => {
   expect(json).toContain("kept")
   expect(json).toContain("tail")
   expect(json).toContain("expired")
+})
+
+test("diagnostics export adds static allowlisted error codes without leaking raw error text, while transcript export omits codes", () => {
+  const mkAssistantError = (id: string, error: Record<string, unknown>) => ({
+    info: { id, role: "assistant", providerID: "codex", error },
+    parts: [],
+  })
+  const cases: {
+    id: string
+    error: Record<string, unknown>
+    expectedCode: string | undefined
+  }[] = [
+    {
+      id: "m_review_auth",
+      error: {
+        name: "UnknownError",
+        data: {
+          message: JSON.stringify({
+            message: reviewReplayErrors.review_auth_required,
+            type: "cli_bridge_error",
+          }),
+        },
+      },
+      expectedCode: "review_auth_required",
+    },
+    {
+      id: "m_review_limit",
+      error: {
+        name: "UnknownError",
+        data: {
+          message: JSON.stringify({
+            message: reviewReplayErrors.review_rate_limited,
+            type: "cli_bridge_error",
+          }),
+        },
+      },
+      expectedCode: "review_rate_limited",
+    },
+    {
+      id: "m_review_history",
+      error: {
+        name: "UnknownError",
+        data: {
+          message: JSON.stringify({
+            message: reviewReplayErrors.review_history_limit,
+            type: "cli_bridge_error",
+          }),
+        },
+      },
+      expectedCode: "review_history_limit",
+    },
+    {
+      id: "m_legacy_bridge",
+      error: {
+        name: "UnknownError",
+        data: {
+          message: JSON.stringify({
+            message:
+              "Codex isolated review failed. Check sign-in and update the desktop image before resuming.",
+            type: "cli_bridge_error",
+          }),
+        },
+      },
+      expectedCode: "review_bridge_failed",
+    },
+    {
+      id: "m_rate_401_text",
+      error: {
+        name: "UnknownError",
+        data: {
+          message: JSON.stringify({
+            message: `Rate limit: retry in 401 seconds (${marker})`,
+            type: "cli_bridge_error",
+          }),
+        },
+      },
+      expectedCode: "rate_limit",
+    },
+    {
+      id: "m_ctx_401_text",
+      error: {
+        name: "UnknownError",
+        data: {
+          message: JSON.stringify({
+            message: `Context window exceeded by 401 tokens (${marker})`,
+            type: "cli_bridge_error",
+          }),
+        },
+      },
+      expectedCode: "context_window_exceeded",
+    },
+    {
+      id: "m_switch_sse",
+      error: {
+        name: "UnknownError",
+        data: {
+          message: JSON.stringify({
+            message: `Codex account switch in progress ${marker}`,
+            type: "account_switch_in_progress",
+          }),
+        },
+      },
+      expectedCode: "account_switch_in_progress",
+    },
+    {
+      id: "m_switch_http",
+      error: {
+        name: "APIError",
+        data: {
+          statusCode: 503,
+          message: marker,
+          responseBody: JSON.stringify({
+            error: {
+              message: `account switch ${marker}`,
+              type: "account_switch_in_progress",
+            },
+          }),
+        },
+      },
+      expectedCode: "account_switch_in_progress",
+    },
+    {
+      id: "m_aborted",
+      error: {
+        name: "MessageAbortedError",
+        data: { message: marker },
+      },
+      expectedCode: "aborted",
+    },
+    {
+      id: "m_auth_status",
+      error: {
+        name: "APIError",
+        data: { statusCode: 401, message: marker },
+      },
+      expectedCode: "auth_required",
+    },
+    {
+      id: "m_bridge_generic",
+      error: {
+        name: "UnknownError",
+        data: {
+          message: JSON.stringify({
+            message: `unexpected failure ${marker}`,
+            type: "cli_bridge_error",
+          }),
+        },
+      },
+      expectedCode: "cli_bridge_error",
+    },
+    {
+      id: "m_unknown",
+      error: {
+        name: "ProviderError",
+        data: { message: marker },
+      },
+      expectedCode: undefined,
+    },
+  ]
+  const raw = cases.map((c) => mkAssistantError(c.id, c.error))
+
+  const diag = exportMessages(raw, sid, true) as {
+    info: { id: string; error?: { name: string; code?: string } }
+  }[]
+  expect(JSON.stringify(diag)).not.toContain(marker)
+  for (const [i, c] of cases.entries()) {
+    expect(diag[i]?.info.error?.code, c.id).toBe(c.expectedCode)
+  }
+
+  const transcript = exportMessages(raw, sid, false) as {
+    info: { id: string; error?: { name: string; code?: string } }
+  }[]
+  expect(JSON.stringify(transcript)).not.toContain(marker)
+  for (const [i, c] of cases.entries()) {
+    expect(transcript[i]?.info.error?.code, c.id).toBeUndefined()
+  }
 })

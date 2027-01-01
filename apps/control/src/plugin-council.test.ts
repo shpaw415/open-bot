@@ -1158,6 +1158,7 @@ async function withReview(
       members: { role: string; sessionId: string }[]
     }
     prompts: Map<string, string>
+    systems: Map<string, string>
     verdicts: Map<string, unknown>
     neverStarted: Set<string>
     dir: string
@@ -1181,6 +1182,7 @@ async function withReview(
     effort: null,
   })
   const prompts = new Map<string, string>()
+  const systems = new Map<string, string>()
   const verdicts = new Map<string, unknown>()
   const neverStarted = new Set<string>()
   const upstreamReads: ReviewReads = {}
@@ -1206,6 +1208,7 @@ async function withReview(
           return new Response(null, { status: 503 })
         }
         prompts.set(id, body.parts[0].text)
+        systems.set(id, body.system)
         return new Response(null, { status: 204 })
       }
       if (route.endsWith("/message") && neverStarted.has(id))
@@ -1262,6 +1265,7 @@ async function withReview(
       db,
       started,
       prompts,
+      systems,
       verdicts,
       neverStarted,
       upstreamReads,
@@ -1703,7 +1707,7 @@ test("#593 the recovery sweep ignores malformed replay failures", () => {
 })
 
 test("#625 a recorded replay failure permits idle close without authorizing tests or release", async () => {
-  await withReview(async ({ db, started, prompts, upstreamReads }) => {
+  await withReview(async ({ db, started, prompts, systems, upstreamReads }) => {
     const id = started.members.find(
       (m) => m.role === "Good practices",
     )!.sessionId
@@ -1793,8 +1797,19 @@ test("#625 a recorded replay failure permits idle close without authorizing test
     const retry = (await action("resume")) as {
       councilId: string
       resumedRoles: string[]
+      members: { role: string; sessionId: string }[]
     }
     expect(retry.resumedRoles).toEqual(["Good practices"])
+    const resumedGpSystem = systems.get(
+      retry.members.find((m) => m.role === "Good practices")!.sessionId,
+    )!
+    expect(resumedGpSystem).toContain("review_history_limit")
+    expect(resumedGpSystem).toContain("consolidated batches")
+    expect(resumedGpSystem).toContain("only for oversized files")
+    expect(resumedGpSystem).toContain("Keep checkpoint notes concise")
+    expect(resumedGpSystem).not.toContain(
+      "Use targeted reads with offset and limit",
+    )
     await expect(close(retry.councilId)).resolves.toMatchObject({
       code: "review_evidence_unrecorded",
     })

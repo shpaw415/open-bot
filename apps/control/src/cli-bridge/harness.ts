@@ -1545,11 +1545,39 @@ async function openCodexSession(
       }
       if (!account?.account) throw notLoggedIn("Codex", "account_read")
     } else {
-      const account = await client.request<{ account?: unknown }>(
-        "account/read",
-        { refreshToken: false },
-        { timeoutMs },
-      )
+      let account: { account?: unknown } | null = null
+      try {
+        account = await client.request<{ account?: unknown }>(
+          "account/read",
+          { refreshToken: false },
+          { timeoutMs },
+        )
+      } catch (error) {
+        if (!(error instanceof AcpError) || error.code === -1) throw error
+      }
+      if (!account?.account) {
+        try {
+          account = await client.request<{ account?: unknown }>(
+            "account/read",
+            { refreshToken: true },
+            { timeoutMs },
+          )
+        } catch (error) {
+          if (error instanceof AcpError && error.code !== -1) {
+            const extra =
+              typeof error.data === "string"
+                ? error.data
+                : error.data
+                  ? JSON.stringify(error.data)
+                  : ""
+            const combined = extra
+              ? `${error.message}\n${extra}`
+              : error.message
+            if (looksAuthFailure(combined)) throw notLoggedIn("Codex")
+          }
+          throw error
+        }
+      }
       if (!account?.account) throw notLoggedIn("Codex")
     }
     const config = review

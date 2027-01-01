@@ -1189,3 +1189,131 @@ test("a handoff falls back to fresh history without identity or after a fork, pr
     expect(prompt).toContain("updated")
   }
 })
+
+test("Codex normal chat retries account/read once with refreshToken while preserving 401 and 502 error semantics", async () => {
+  const customDir = mkdtempSync(join(tmpdir(), "ob-codex-refresh-"))
+  const reqLog = join(customDir, "reqs.jsonl")
+  const script = join(customDir, "codex-auth-stub.ts")
+  const bin = join(customDir, "codex-auth-stub")
+  writeFileSync(
+    script,
+    `import { appendFileSync } from "node:fs"
+const mode = process.env.AUTH_MODE || ""
+const log = process.env.REQ_LOG || ""
+const send = (obj: unknown) => process.stdout.write(JSON.stringify(obj) + "\\n")
+let accountCalls = 0
+for await (const chunk of Bun.stdin.stream()) {
+  for (const line of new TextDecoder().decode(chunk).split("\\n")) {
+    if (!line.trim()) continue
+    const msg = JSON.parse(line)
+    if (log) appendFileSync(log, line + "\\n")
+    const { id, method } = msg
+    if (id === undefined) continue
+    if (method === "initialize") {
+      send({ jsonrpc: "2.0", id, result: { userAgent: "stub" } })
+    } else if (method === "account/read") {
+      accountCalls++
+      if (mode === "timeout") continue
+      if (mode === "refresh_null") {
+        send({ jsonrpc: "2.0", id, result: { account: accountCalls === 1 ? null : { email: "a@b.test" } } })
+      } else if (mode === "refresh_rpc") {
+        if (accountCalls === 1) send({ jsonrpc: "2.0", id, error: { code: -32000, message: "token expired" } })
+        else send({ jsonrpc: "2.0", id, result: { account: { email: "a@b.test" } } })
+      } else if (mode === "persist_auth_rpc") {
+        send({ jsonrpc: "2.0", id, error: { code: -32000, message: "401 Unauthorized: token expired" } })
+      } else if (mode === "persist_other_rpc") {
+        if (accountCalls === 1) send({ jsonrpc: "2.0", id, result: { account: null } })
+        else send({ jsonrpc: "2.0", id, error: { code: -32000, message: "internal backend unavailable" } })
+      } else {
+        send({ jsonrpc: "2.0", id, result: { account: null } })
+      }
+    } else if (method === "thread/start") {
+      send({ jsonrpc: "2.0", id, result: { thread: { id: "th1", sessionId: "ses_codex" } } })
+    } else if (method === "turn/start") {
+      send({ jsonrpc: "2.0", id, result: { turn: { id: "t1", status: "inProgress" } } })
+      send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { threadId: "th1", turnId: "t1", delta: "refreshed-ok" } })
+      send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "th1", turn: { id: "t1", status: "completed" } } })
+    }
+  }
+}
+`,
+  )
+  writeFileSync(
+    bin,
+    `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`,
+    { mode: 0o755 },
+  )
+  const runMode = async (
+    mode: string,
+    extra: Record<string, string> = {},
+  ) => {
+    rmSync(reqLog, { force: true })
+    const ask = await completions({
+      OPEN_BOT_CODEX_BIN: bin,
+      AUTH_MODE: mode,
+      REQ_LOG: reqLog,
+      ...extra,
+    })
+    const out = await ask({
+      model: "gpt-6.2-sol",
+      messages: [user("hello")],
+    })
+    const accountReads = existsSync(reqLog)
+      ? readFileSync(reqLog, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => JSON.parse(l))
+          .filter((r) => r.method === "account/read")
+          .map((r) => r.params)
+      : []
+    return { out, accountReads }
+  }
+  try {
+    // 1. Refreshes on null account and non-timeout RPC error
+    for (const mode of ["refresh_null", "refresh_rpc"]) {
+      const { out, accountReads } = await runMode(mode)
+      expect(out.status).toBe(200)
+      expect(answer(out)).toBe("refreshed-ok")
+      expect(accountReads).toEqual([
+        { refreshToken: false },
+        { refreshToken: true },
+      ])
+    }
+
+    // 2. Timeout does NOT retry and returns 502 (not review-only error)
+    const timed = await runMode("timeout", { OPEN_BOT_ACP_TIMEOUT_MS: "150" })
+    expect(timed.out.status).toBe(502)
+    expect(timed.accountReads).toEqual([{ refreshToken: false }])
+    expect(timed.out.body.error?.message).not.toContain("Isolated review")
+
+    // 3. Persistent RPC auth failure -> 401
+    const authFail = await runMode("persist_auth_rpc")
+    expect(authFail.out.status).toBe(401)
+    expect(authFail.out.body.error?.message).toBe(
+      "Codex is not logged in. Open Config → Providers and log in.",
+    )
+    expect(authFail.accountReads).toEqual([
+      { refreshToken: false },
+      { refreshToken: true },
+    ])
+
+    // 4. Persistent non-auth RPC failure -> 502 (raw error, not 401 or review error)
+    const rpcFail = await runMode("persist_other_rpc")
+    expect(rpcFail.out.status).toBe(502)
+    expect(rpcFail.out.body.error?.message).toContain(
+      "internal backend unavailable",
+    )
+    expect(rpcFail.out.body.error?.message).not.toContain("Isolated review")
+
+    // 5. Persistent null account -> 401
+    const outFail = await runMode("persist_null")
+    expect(outFail.out.status).toBe(401)
+    expect(outFail.accountReads).toEqual([
+      { refreshToken: false },
+      { refreshToken: true },
+    ])
+  } finally {
+    rmSync(customDir, { recursive: true, force: true })
+  }
+})

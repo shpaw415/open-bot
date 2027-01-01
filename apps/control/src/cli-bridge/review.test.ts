@@ -1403,3 +1403,576 @@ exec sleep 60
     rmSync(home, { recursive: true, force: true })
   }
 }, 20000)
+
+test("fenced read batches and fenced legacy JSON reports unwrap cleanly while prose still fails closed", async () => {
+  const home = mkdtempSync(join(tmpdir(), "review-fence-"))
+  const bin = join(home, "claude")
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+read -r prompt
+echo '{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}'
+printf '%s\\n' "$REPLY"
+`,
+    { mode: 0o755 },
+  )
+  const ask = async (text: string, messages: unknown[] = history) =>
+    (
+      await run(
+        { messages },
+        {
+          HOME: home,
+          OPEN_BOT_CLAUDE_BIN: bin,
+          REPLY: JSON.stringify({
+            type: "result",
+            subtype: "success",
+            stop_reason: "end_turn",
+            result: text,
+          }),
+        },
+      )
+    ).text()
+  const good = { filePath: `${root}/src/fenced.ts` }
+  const blocker = "high: auth: missing check"
+  const notes = {
+    checked: ["auth"],
+    blockers: [blocker],
+    recommendations: [],
+    unverified: [],
+  }
+  const makeBatch = (id: string, content = "") => [
+    {
+      role: "assistant",
+      content,
+      tool_calls: [
+        { id, function: { name: "read", arguments: JSON.stringify(good) } },
+      ],
+    },
+    { role: "tool", tool_call_id: id, content: "result" },
+  ]
+  const paged = [
+    ...first,
+    ...makeBatch("pinned"),
+    ...makeBatch("earlier"),
+    ...makeBatch(
+      "later",
+      JSON.stringify({ reviewCheckpoints: [{ through: "earlier", notes }] }),
+    ),
+  ]
+  try {
+    // 1. Fenced {"reads": [...]} executes reads instead of stopping early
+    const readsOut = await ask(
+      `\`\`\`json\n${JSON.stringify({ reads: [good] })}\n\`\`\``,
+    )
+    expect(readsOut).toContain('"finish_reason":"tool_calls"')
+    expect(readsOut).toContain("src/fenced.ts")
+
+    // 2. Fenced legacy JSON report with no blockers unwraps cleanly
+    const reportJson = JSON.stringify({
+      verdict: "approve",
+      blockers: [],
+      recommendations: [],
+      checked: ["src/fenced.ts"],
+      unverified: [],
+    })
+    const legacyOut = await ask(`\`\`\`json\n${reportJson}\n\`\`\``)
+    const legacyChunks = legacyOut
+      .split("\n")
+      .filter((l) => l.startsWith("data: {"))
+      .map((l) => JSON.parse(l.slice(6)).choices[0])
+    expect(legacyChunks.at(-1).finish_reason).toBe("stop")
+    expect(legacyChunks[1].delta.content).toBe(reportJson)
+
+    // 3. Fenced legacy JSON report with prior blockers already included returns clean unfenced JSON
+    const rejectedJson = JSON.stringify({
+      verdict: "changes-requested",
+      blockers: [blocker],
+      recommendations: [],
+      checked: ["auth"],
+      unverified: [],
+    })
+    const rejectedOut = await ask(`\`\`\`json\n${rejectedJson}\n\`\`\``, paged)
+    const rejectedChunks = rejectedOut
+      .split("\n")
+      .filter((l) => l.startsWith("data: {"))
+      .map((l) => JSON.parse(l.slice(6)).choices[0])
+    expect(rejectedChunks.at(-1).finish_reason).toBe("stop")
+    expect(rejectedChunks[1].delta.content).toBe(rejectedJson)
+
+    // 4. Prose + fence around reads is NOT unwrapped into tool_calls (and fails closed on scored paged reviews)
+    const proseOut = await ask(
+      `Reading next:\n\`\`\`json\n${JSON.stringify({ reads: [good] })}\n\`\`\``,
+      paged,
+    )
+    expect(proseOut).not.toContain('"tool_calls"')
+    expect(proseOut).toContain('"finish_reason":"stop"')
+    const scoredPaged = [
+      {
+        role: "system",
+        content: reviewEnvelope({
+          root,
+          viewDir,
+          directive: true,
+          scored: true,
+          system: "Checklist",
+        }),
+      },
+      ...paged.slice(1),
+    ]
+    const scoredProseOut = await ask(
+      `Reading next:\n\`\`\`json\n${JSON.stringify({ reads: [good] })}\n\`\`\``,
+      scoredPaged,
+    )
+    expect(scoredProseOut).toContain(reviewReplayErrors.review_checkpoint_failed)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("phase-aware effort selection and rollup+checkpoint persistence across Codex and Claude", async () => {
+  const home = mkdtempSync(join(tmpdir(), "review-effort-"))
+  const codexLog = join(home, "codex-efforts.jsonl")
+  const claudeLog = join(home, "claude-efforts.jsonl")
+  const good = { filePath: `${root}/src/next.ts` }
+  const b1 = "high: b1: missing guard"
+  const bigNote = (tag: string, blockers: string[] = []) => ({
+    checked: [`checked-${tag}-${"a".repeat(12 * 1024)}`],
+    blockers,
+    recommendations: [],
+    unverified: [],
+  })
+  // Build a paged history with 14 checkpoints (~175 KiB > 320 KiB / 2 = 160 KiB)
+  // AND 2 large reads (200 KiB each > 320 KiB) so ONE step triggers:
+  //   1) rollup (effort: "low"),
+  //   2) page checkpoint (effort: "medium"),
+  //   3) main turn (effort: undefined by default, or OPEN_BOT_REVIEW_EFFORT override).
+  const makeBatch = (batchIds: string[], result: string, content = "") => [
+    {
+      role: "assistant",
+      content,
+      tool_calls: batchIds.map((id) => ({
+        id,
+        function: {
+          name: "read",
+          arguments: JSON.stringify({ filePath: `${root}/src/${id}.ts` }),
+        },
+      })),
+    },
+    ...batchIds.map((id) => ({
+      role: "tool",
+      tool_call_id: id,
+      content: result,
+    })),
+  ]
+  const priorIds = Array.from({ length: 14 }, (_, i) => `p${i}`)
+  const priorCheckpoints = priorIds.map((id, i) => ({
+    through: id,
+    notes: bigNote(id, i === 0 ? [b1] : []),
+  }))
+  const heavyHistory = [
+    ...first,
+    ...makeBatch(["pinned"], "pinned-data"),
+    ...makeBatch(priorIds.slice(0, 7), "small"),
+    ...makeBatch(priorIds.slice(7), "small"),
+    ...makeBatch(
+      ["big1", "big2"],
+      "m".repeat(200 * 1024),
+      JSON.stringify({ reviewCheckpoints: priorCheckpoints }),
+    ),
+  ]
+
+  const codexBin = writeCodexScript(
+    home,
+    `import { appendFileSync } from "node:fs"
+const log = process.env.EFFORT_LOG!
+const send = (obj: unknown) => process.stdout.write(JSON.stringify(obj) + "\\n")
+let system = ""
+const dec = new TextDecoder()
+let buf = ""
+for await (const chunk of Bun.stdin.stream()) {
+  buf += dec.decode(chunk, { stream: true })
+  let at = buf.indexOf("\\n")
+  while (at >= 0) {
+    const line = buf.slice(0, at)
+    buf = buf.slice(at + 1)
+    at = buf.indexOf("\\n")
+    if (!line.trim()) continue
+    const msg = JSON.parse(line)
+    if (msg.id === undefined) continue
+    if (msg.method === "initialize") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "open_bot_cli_bridge/0.180.0" } })
+    } else if (msg.method === "account/read") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { account: { email: "a@b.test" } } })
+    } else if (msg.method === "thread/start") {
+      system = String(msg.params?.developerInstructions ?? "")
+      send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "t1", ephemeral: true, environments: [] }, sandbox: { type: "readOnly", networkAccess: false }, isolatedDynamicTools: true } })
+    } else if (msg.method === "turn/start") {
+      const phase = system.includes("Consolidate all entries in previous")
+        ? "rollup"
+        : system.includes("This is an intermediate page")
+          ? "checkpoint"
+          : "main"
+      appendFileSync(log, JSON.stringify({ phase, effort: msg.params?.effort ?? null }) + "\\n")
+      send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn1", status: "inProgress" } } })
+      const reply =
+        phase === "main"
+          ? JSON.stringify({ reads: [${JSON.stringify(good)}] })
+          : JSON.stringify({ checked: [phase], blockers: phase === "rollup" ? [${JSON.stringify(b1)}] : [], recommendations: [], unverified: [] })
+      send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { threadId: "t1", turnId: "turn1", itemId: "a1", delta: reply } })
+      send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "t1", turn: { id: "turn1", status: "completed", error: null } } })
+    }
+  }
+}
+`,
+  )
+
+  const claudeBin = join(home, "claude-effort")
+  const claudeScript = join(home, "claude-effort.ts")
+  writeFileSync(
+    claudeScript,
+    `import { appendFileSync, readFileSync } from "node:fs"
+const argv = process.argv.slice(2)
+const effortIdx = argv.indexOf("--effort")
+const effort = effortIdx >= 0 ? argv[effortIdx + 1] : null
+const sysIdx = argv.indexOf("--system-prompt-file")
+const system = sysIdx >= 0 ? readFileSync(argv[sysIdx + 1]!, "utf8") : ""
+const phase = system.includes("Consolidate all entries in previous")
+  ? "rollup"
+  : system.includes("This is an intermediate page")
+    ? "checkpoint"
+    : "main"
+appendFileSync(process.env.EFFORT_LOG!, JSON.stringify({ phase, effort }) + "\\n")
+for await (const chunk of Bun.stdin.stream()) {
+  if (new TextDecoder().decode(chunk).includes("\\n")) break
+}
+process.stdout.write(JSON.stringify({ type: "system", subtype: "init", tools: [], mcp_servers: [] }) + "\\n")
+const reply =
+  phase === "main"
+    ? JSON.stringify({ reads: [${JSON.stringify(good)}] })
+    : JSON.stringify({ checked: [phase], blockers: phase === "rollup" ? [${JSON.stringify(b1)}] : [], recommendations: [], unverified: [] })
+process.stdout.write(JSON.stringify({ type: "result", subtype: "success", stop_reason: "end_turn", result: reply }) + "\\n")
+`,
+  )
+  writeFileSync(
+    claudeBin,
+    `#!/bin/sh\nexec '${process.execPath}' '${claudeScript}' "$@"\n`,
+    { mode: 0o755 },
+  )
+
+  try {
+    // 1. Codex default efforts: rollup=low, checkpoint=medium, main=null, persists both reviewCheckpoints and reviewRollups
+    const codexOut = await (
+      await run(
+        { model: cliReviewId("codex", "gpt-6.2"), messages: heavyHistory },
+        { HOME: home, OPEN_BOT_CODEX_BIN: codexBin, EFFORT_LOG: codexLog },
+      )
+    ).text()
+    const codexChunks = codexOut
+      .split("\n")
+      .filter((l) => l.startsWith("data: {"))
+      .map((l) => JSON.parse(l.slice(6)).choices[0])
+    expect(codexChunks.at(-1).finish_reason).toBe("tool_calls")
+    const persisted = JSON.parse(codexChunks[1].delta.content)
+    expect(persisted.reviewCheckpoints).toHaveLength(1)
+    expect(persisted.reviewRollups).toHaveLength(1)
+    expect(persisted.reviewRollups[0].through).toBe("p13")
+    expect(persisted.reviewRollups[0].notes.blockers).toEqual([b1])
+    const codexEfforts = readFileSync(codexLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l))
+    expect(codexEfforts).toEqual([
+      { phase: "rollup", effort: "low" },
+      { phase: "checkpoint", effort: "medium" },
+      { phase: "main", effort: null },
+    ])
+
+    // 2. Codex OPEN_BOT_REVIEW_EFFORT override ("high") and invalid fallback ("bogus")
+    rmSync(codexLog, { force: true })
+    await (
+      await run(
+        { model: cliReviewId("codex", "gpt-6.2"), messages: heavyHistory },
+        {
+          HOME: home,
+          OPEN_BOT_CODEX_BIN: codexBin,
+          EFFORT_LOG: codexLog,
+          OPEN_BOT_REVIEW_EFFORT: "high",
+        },
+      )
+    ).text()
+    expect(
+      readFileSync(codexLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l)),
+    ).toEqual([
+      { phase: "rollup", effort: "low" },
+      { phase: "checkpoint", effort: "high" },
+      { phase: "main", effort: "high" },
+    ])
+
+    rmSync(codexLog, { force: true })
+    await (
+      await run(
+        { model: cliReviewId("codex", "gpt-6.2"), messages: heavyHistory },
+        {
+          HOME: home,
+          OPEN_BOT_CODEX_BIN: codexBin,
+          EFFORT_LOG: codexLog,
+          OPEN_BOT_REVIEW_EFFORT: "bogus",
+        },
+      )
+    ).text()
+    expect(
+      readFileSync(codexLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l)),
+    ).toEqual([
+      { phase: "rollup", effort: "low" },
+      { phase: "checkpoint", effort: "medium" },
+      { phase: "main", effort: null },
+    ])
+
+    // 3. Claude default efforts + OPEN_BOT_REVIEW_EFFORT override
+    const claudeOut = await (
+      await run(
+        { messages: heavyHistory },
+        { HOME: home, OPEN_BOT_CLAUDE_BIN: claudeBin, EFFORT_LOG: claudeLog },
+      )
+    ).text()
+    expect(claudeOut).toContain('"finish_reason":"tool_calls"')
+    expect(
+      readFileSync(claudeLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l)),
+    ).toEqual([
+      { phase: "rollup", effort: "low" },
+      { phase: "checkpoint", effort: "medium" },
+      { phase: "main", effort: null },
+    ])
+
+    rmSync(claudeLog, { force: true })
+    await (
+      await run(
+        { messages: heavyHistory },
+        {
+          HOME: home,
+          OPEN_BOT_CLAUDE_BIN: claudeBin,
+          EFFORT_LOG: claudeLog,
+          OPEN_BOT_REVIEW_EFFORT: "high",
+        },
+      )
+    ).text()
+    expect(
+      readFileSync(claudeLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l)),
+    ).toEqual([
+      { phase: "rollup", effort: "low" },
+      { phase: "checkpoint", effort: "high" },
+      { phase: "main", effort: "high" },
+    ])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 20000)
+
+test("tool-less wrap-up turns allow final reports with blocker retention and enforce 0-retry on adversarial reads", async () => {
+  const home = mkdtempSync(join(tmpdir(), "review-wrapup-"))
+  const startsFile = join(home, "starts")
+  const promptsFile = join(home, "prompts.jsonl")
+  const bin = join(home, "claude-wrap")
+  const script = join(home, "claude-wrap.ts")
+  writeFileSync(
+    script,
+    `import { appendFileSync, existsSync, readFileSync } from "node:fs"
+const starts = process.env.STARTS_FILE!
+const prompts = process.env.PROMPTS_FILE!
+const n = existsSync(starts) ? readFileSync(starts, "utf8").trim().split("\\n").filter(Boolean).length : 0
+appendFileSync(starts, "launch-" + n + "\\n")
+const argv = process.argv.slice(2)
+const sysIdx = argv.indexOf("--system-prompt-file")
+const sys = sysIdx >= 0 ? readFileSync(argv[sysIdx + 1]!, "utf8") : ""
+appendFileSync(prompts, JSON.stringify({ n, sys }) + "\\n")
+for await (const chunk of Bun.stdin.stream()) {
+  if (new TextDecoder().decode(chunk).includes("\\n")) break
+}
+process.stdout.write(JSON.stringify({ type: "system", subtype: "init", tools: [], mcp_servers: [] }) + "\\n")
+const reply = n === 0 ? process.env.FIRST_REPLY! : process.env.SECOND_REPLY!
+process.stdout.write(JSON.stringify({ type: "result", subtype: "success", stop_reason: "end_turn", result: reply }) + "\\n")
+`,
+  )
+  writeFileSync(
+    bin,
+    `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`,
+    { mode: 0o755 },
+  )
+  const good = { filePath: `${root}/src/a.ts` }
+  const blocker = "high: auth: missing check"
+  const later = "high: csrf: missing origin check"
+  const notes = {
+    checked: ["auth"],
+    blockers: [blocker],
+    recommendations: [],
+    unverified: [],
+  }
+  const makeBatch = (id: string, content = "") => [
+    {
+      role: "assistant",
+      content,
+      tool_calls: [
+        { id, function: { name: "read", arguments: JSON.stringify(good) } },
+      ],
+    },
+    { role: "tool", tool_call_id: id, content: "result" },
+  ]
+  const paged = [
+    ...first,
+    ...makeBatch("pinned"),
+    ...makeBatch("earlier"),
+    ...makeBatch(
+      "later",
+      JSON.stringify({ reviewCheckpoints: [{ through: "earlier", notes }] }),
+    ),
+  ]
+  const callWrap = async (
+    bodyOverrides: Record<string, unknown>,
+    firstReply: unknown,
+    secondReply: unknown = "",
+  ) => {
+    rmSync(startsFile, { force: true })
+    rmSync(promptsFile, { force: true })
+    const bridge = createBridgeFetch({
+      logPath: null,
+      env: {
+        HOME: home,
+        OPEN_BOT_CLAUDE_BIN: bin,
+        STARTS_FILE: startsFile,
+        PROMPTS_FILE: promptsFile,
+        FIRST_REPLY:
+          typeof firstReply === "string"
+            ? firstReply
+            : JSON.stringify(firstReply),
+        SECOND_REPLY:
+          typeof secondReply === "string"
+            ? secondReply
+            : JSON.stringify(secondReply),
+      },
+    })
+    const payload: Record<string, unknown> = {
+      model,
+      stream: true,
+      messages: paged,
+      ...bodyOverrides,
+    }
+    if ("tools" in bodyOverrides && bodyOverrides.tools === "__omit__")
+      delete payload.tools
+    const res = await bridge(
+      new Request("http://localhost/v1/chat/completions", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    )
+    const text = await res.text()
+    const launches = existsSync(startsFile)
+      ? readFileSync(startsFile, "utf8").trim().split("\n").filter(Boolean)
+          .length
+      : 0
+    const prompts = existsSync(promptsFile)
+      ? readFileSync(promptsFile, "utf8")
+          .trim()
+          .split("\n")
+          .map((l) => JSON.parse(l) as { n: number; sys: string })
+      : []
+    return { text, launches, prompts }
+  }
+
+  try {
+    // 1. Both tools: [] and omitted tools succeed after reads and retain earlier blockers
+    const finalReport = {
+      verdict: "changes-requested",
+      blockers: [later],
+      recommendations: [],
+      checked: ["auth"],
+      unverified: [],
+    }
+    for (const toolsVal of [[], "__omit__"]) {
+      const ok = await callWrap({ tools: toolsVal }, finalReport)
+      expect(ok.launches).toBe(1)
+      expect(ok.text).toContain('"finish_reason":"stop"')
+      expect(ok.text).toContain(later)
+      expect(ok.text).toContain(blocker)
+      expect(ok.prompts[0].sys).toContain("No further reads are available")
+    }
+
+    // 2. Benign {"reads": [good]} on wrap-up retries ONCE with final-report-only retry prompt and succeeds
+    const retried = await callWrap(
+      { tools: [] },
+      { reads: [good] },
+      finalReport,
+    )
+    expect(retried.launches).toBe(2)
+    expect(retried.prompts[1].sys).toContain(
+      "No reads are available on this final step",
+    )
+    expect(retried.text).toContain('"finish_reason":"stop"')
+    expect(retried.text).toContain(blocker)
+    expect(retried.text).not.toContain('"tool_calls"')
+
+    // 3. Persistent benign {"reads": [good]} fails closed on attempt 2 with 0 tool_calls
+    const persistent = await callWrap(
+      { tools: [] },
+      { reads: [good] },
+      { reads: [good] },
+    )
+    expect(persistent.launches).toBe(2)
+    expect(persistent.text).toContain(
+      reviewReplayErrors.review_invalid_read_request,
+    )
+    expect(persistent.text).not.toContain('"tool_calls"')
+
+    // 4. Adversarial out-of-scope or mixed reads+verdict on wrap-up fail closed in 1 launch (0 retries)
+    for (const bad of [
+      { reads: [{ filePath: "/etc/passwd" }] },
+      { reads: [good], verdict: "approve" },
+    ]) {
+      const denied = await callWrap({ tools: [] }, bad, finalReport)
+      expect(denied.launches).toBe(1)
+      expect(denied.text).toContain(
+        reviewReplayErrors.review_invalid_read_request,
+      )
+      expect(denied.text).not.toContain('"finish_reason"')
+    }
+
+    // 5. Rejects tools: [] before reads, non-empty tools without read, post-stop trailing assistant, and compaction
+    for (const rejected of [
+      { tools: [], messages: first },
+      { tools: "__omit__", messages: first },
+      {
+        tools: [{ type: "function", function: { name: "bash" } }],
+        messages: paged,
+      },
+      {
+        tools: [],
+        messages: [...paged, { role: "assistant", content: "Score: 9/10" }],
+      },
+      {
+        tools: [],
+        messages: [
+          { role: "system", content: "Compaction prompt without envelope" },
+          { role: "user", content: "Summarize" },
+          { role: "tool", content: "data" },
+        ],
+      },
+    ]) {
+      const out = await callWrap(rejected, finalReport)
+      expect(out.launches).toBe(0)
+      expect(out.text).toContain("isolated review failed")
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
