@@ -16,7 +16,7 @@ Start new builds with [Plugin Creator](../plugin-creator/SKILL.md). For existing
 | Configure, fix setup or supply keys | `configure.md` |
 | Upgrade or pin a version, including Team Pack plugins | `update.md` |
 | Disable, re-enable, uninstall & retained data | `remove.md` |
-| Inline chat renderers | `chat-renderers.md` |
+| Inline chat renderers (see [`ui`](../ui/SKILL.md#openui-in-chat) for built-in [OpenUI](https://www.openui.com/)) | `chat-renderers.md` |
 | Shortcut conflicts, Classic dock, split layout or theme | `workspace.md` |
 | Report a bug or comment on the marketplace | `report.md` |
 

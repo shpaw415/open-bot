@@ -1,13 +1,36 @@
 ---
 name: ui
-description: Open a one-time OpenBot dialog or modal with ob-ask ui for related form fields, a visual choice or an interactive preview. Use JSON forms, custom React UI or self-contained HTML in the current conversation.
+description: Show OpenUI checklists, tables, bar charts or cards inline in chat. Open a one-time OpenBot dialog or modal with ob-ask ui for related form fields, a visual choice or a custom interactive preview.
 ---
 
-# Agent dialogs
+# Chat previews and agent dialogs
 
-Use a dialog when the person asks for one, when several related answers belong together, or when seeing a live result helps them decide. For example, let them compare heading sizes against their own title. Skip the interruption when you can proceed from known preferences.
+## OpenUI in chat
+
+Use [OpenUI](https://www.openui.com/) when the person wants to check off steps or compare results at a glance. Prefer plain prose for a simple answer. Start with the main finding in the person's language so the reply also works aloud. Put a complete `openui` fence directly in your reply. The dashboard renders it when the reply finishes. No command, plugin or API key is needed.
+
+```openui
+root = Checklist("Before leaving", ["Pack charger", "Download tickets", "Check train time"])
+```
+
+Use only these [OpenUI Lang](https://www.openui.com/docs/openui-lang) components. Put one assignment on each line, with double-quoted strings and JSON arrays. Use one component as `root`, or group up to six with `Stack` as shown below. Give each child a unique short name starting with a lowercase letter. Use the person's actual data.
+
+```openui
+root = Stack([summary, times, routes])
+summary = Card("Morning trains", "The express saves 18 minutes.")
+times = BarChart("Minutes on board", ["Express", "Local"], [42, 60])
+routes = Table("Departures", ["Train", "Time", "Stops"], [["Express", "08:10", 2], ["Local", "08:15", 7]])
+```
+
+- Keep titles, labels and checklist items within 160 characters. Use 1–40 items for a checklist and up to 2,000 characters of plain text for a card.
+- Match every bar label to one nonnegative number, up to 24 pairs. Tables take 1–8 columns and 1–40 equal-width rows of strings or numbers. Limit each text cell to 320 characters.
+- Quote identifiers and exact display values such as `"9007199254740993"` or `"12.00"` in tables. Numbers that would lose precision leave the block as source.
+- Keep the whole block within 16,384 UTF-16 code units. Omit nested stacks, expressions, tools, actions, HTML and scripts. Unsupported blocks stay visible as source. **Source** also lets the person copy a rendered block.
+- Checkmarks reset when the preview closes. They never send you a response or authorize an action. Continue your work without waiting. Keep credentials and sensitive data out of blocks. A person can choose to [share matching blocks with a plugin](../plugin/chat-renderers.md), which then uses its own component library.
 
 ## Choose the interaction
+
+Use a dialog when the person asks for one, when several related answers belong together, or when seeing a live result helps them decide. For example, let them compare heading sizes against their own title. Skip the interruption when you can proceed from known preferences.
 
 - For one simple question or a short list of options, follow the thread's chat or `ob-ask question|choice` guidance. Keep `tour` and `ob-ask help-mode` for dashboard help.
 - For a one-time form, choose **JSON**. For a custom interactive view, default to **React**. Use **HTML** for a self-contained inline document. Add `--display-only` when the user only needs to explore a result and no answer is needed.
