@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'packages/plugin-*/**'
+      - 'packages/agent-ui/**'
       - 'scripts/*plugin*'
       - 'apps/control/src/*plugin*'
       - 'apps/web/src/plugin-react*'
@@ -11,6 +12,7 @@ on:
       - 'apps/web/src/theme-studio/**'
       - 'apps/web/src/tool-colors*'
       - 'apps/web/src/chat-renderer*'
+      - 'apps/web/src/chat-view.ts'
       - 'apps/web/scripts/appearance-*'
       - 'apps/web/src/notify-sound.ts'
       - 'scripts/verify-desktop.cjs'
@@ -18,6 +20,7 @@ on:
       - 'examples/appearance/**'
       - 'examples/*-react/**'
       - 'images/opencode/Dockerfile'
+      - 'images/opencode/dockerfile-pin.test.ts'
       - 'images/opencode/seed/skills/plugin-creator/**'
       - 'images/opencode/plugin-creator-skill.test.ts'
       - 'docs/plugin-appearance.md'
@@ -37,6 +40,7 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
+      - run: bun test images/opencode/dockerfile-pin.test.ts
       - run: bun run typecheck
       - run: bun scripts/typecheck-plugin-react.ts
       - run: |
