@@ -1,3 +1,4 @@
+import { keyVerificationRule } from "../../../packages/message-sync/plugin-key"
 import { bloodAvailability } from "./blood"
 import {
   assertLocal,
@@ -378,6 +379,7 @@ export function vncSystemLine(sessionId: string, port?: number) {
     "For a foreground handover, open the site in this thread's Chrome. Explain that the desktop is shared. Tell the user to stop Live Assist and Teach, take control, sign in on the site, and return control. End with ![screen](open-bot://screen) in chat. Stop until control returns.",
     "Outside sign-in, for a non-secret human check, a single I'm-not-a-robot or I-am-human checkbox or button is yours to click — click it, wait, continue when it clears, and if it still stands click it once more (two clicks at most). Only if it still will not clear, or it escalates into a puzzle, image-select, slider, type-the-characters, or audio captcha (never solve or bypass those), stop and end with ![screen](open-bot://screen).",
     "If the user takes control of the screen embedded in chat, stop all input and observation until they give it back.",
+    keyVerificationRule(),
   ].join(" ")
 }
 

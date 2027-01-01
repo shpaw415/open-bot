@@ -1,6 +1,23 @@
 import { describe, expect, setSystemTime, test } from "bun:test"
 import { parseSyncRequest, serveMessageSync, syncMessages } from "./messages-sync"
 import { contentVersion } from "../../../packages/message-sync"
+import { browserKeyApproval } from "../../../packages/message-sync/plugin-key"
+import { pageMessages } from "./messages-page"
+
+test("a page containing just the reply retains its key approval parent", async () => {
+  const text = browserKeyApproval("sr_a1", new Date().toISOString())
+  const rows = () => [
+    { info: { id: "notice", role: "user" }, parts: [{ type: "text", text }] },
+    { info: { id: "reply", role: "assistant", parentID: "notice" },
+      parts: [{ type: "text", text: "![screen](open-bot://screen)" }] },
+  ]
+  const page = pageMessages(rows(), { before: null, limit: 1 })
+  const sync = await syncMessages(rows(), { want: ["reply"] })
+  for (const reply of [page?.messages[0], sync.updates?.[0]?.message]) {
+    expect(reply).toMatchObject({ keyApprovalParent: "notice" })
+    expect(JSON.stringify(reply)).not.toContain("sr_a1")
+  }
+})
 
 describe("message sync HTTP contract", () => {
   test("validates manifests and digests at the boundary", () => {

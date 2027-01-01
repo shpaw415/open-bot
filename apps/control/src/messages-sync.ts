@@ -6,6 +6,7 @@ import {
   type SyncRequest,
 } from "../../../packages/message-sync"
 import { readBoundedBytes } from "./body-limit"
+import { linkKeyReplies } from "../../../packages/message-sync/plugin-key"
 import type { HarnessSteps } from "./harness-steps"
 import { HttpError } from "./http-error"
 import { trimDashboardMessages } from "./messages-trim"
@@ -203,6 +204,7 @@ export async function syncMessages(
 ): Promise<SyncReply> {
   const { cacheScope, signal } = options
   signal?.throwIfAborted()
+  linkKeyReplies(messages)
   trimDashboardMessages(messages, undefined, live)
   const wanted = request.want?.length ? new Set(request.want) : null
   const known = !wanted && request.known ? new Map(request.known) : null

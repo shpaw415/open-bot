@@ -127,6 +127,8 @@ In the original foreground conversation, handle signup for one user-owned accoun
 
 ## Signing in on the thread screen
 
+**Exception for plugin keys.** During hands-free key retrieval, stop at any new login, password prompt, MFA or challenge. Never use VNC, autofill or Passwords for this step. Follow [verification during key retrieval](../secret/SKILL.md#verification-during-key-retrieval) to check the approval, run `ob-secret cancel REQUEST_ID` if still approved and offer private entry.
+
 Use the correct existing session when authorized. If you already know the credentials and have explicit authority to use them for this site, check the exact HTTPS origin and account first. Use existing safe input or autofill without reading its contents. Keep passwords out of command arguments, scripts, logs, recordings and chat. Never extract saved credentials, cookies or verification codes, guess a password or retry a rejected login.
 
 Only if the owner explicitly asks to share one website login through Passwords, Bitwarden or 1Password, load [`passwords`](../passwords/SKILL.md) before using `ob-password request`. The original foreground chat must verify the exact HTTPS origin and have a trusted consumer for the JSON pair. Explain the disclosure first. The command blocks for dashboard approval (shell timeout at least 270 seconds). Do not run it standalone, send the pair to a single field, or retry after denial, expiry or uncertain delivery.

@@ -1,5 +1,17 @@
-import { asPlanAnswer } from "../../../packages/agent-ui/plugin-plan"
+import {
+  answerReplyText,
+  hasScreenHandoff,
+  splitScreenHandoff,
+  visibleTextParts,
+} from "../../../packages/message-sync/chat-text"
+import {
+  isBrowserKeyApproval,
+  isKeyReply,
+  keyApprovalIds,
+} from "../../../packages/message-sync/plugin-key"
 import { parseCouncilReceipt } from "./council-receipt"
+
+export { answerReplyText, splitScreenHandoff }
 
 const WORKSPACE = "/home/agent/workspace/"
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i
@@ -32,6 +44,8 @@ export type ChatPart = {
 }
 
 export type ChatMessage = {
+  /** Set on a snapshot so a page can omit the parent approval receipt. */
+  keyApprovalParent?: string
   info?: {
     id?: string
     role?: string
@@ -74,63 +88,28 @@ function isCompaction(message: ChatMessage): boolean {
 
 type ChatLanguage = "en" | "fr"
 
-/** A question's answer as the thread's next prompt: the control plane posts
- * `[ob-answer:<id>]` + the human wording + delivery rules + a JSON payload.
- * Display keeps only the human wording — the raw prompt is machine text. */
-export function answerReplyText(text: string, lang: ChatLanguage = "fr"): string | null {
-  if (!text.startsWith("[ob-answer:")) return null
-  const en = lang === "en"
-  const body = text.replace(/^\[ob-answer:[^\]\n]*\][ \t]*/, "")
-  const head = body.split("\n", 1)[0]?.trim() ?? ""
-  const plan = /^Plugin plan v(\d+)\.$/.exec(head)
-  const prefix = "Réponse du tableau de bord : "
-  if (plan || head.startsWith(prefix)) {
-    try {
-      // Only the final serialized envelope can extend the first line.
-      // An answer can itself contain newlines, JSON or delivery wording.
-      const { request, response } = JSON.parse(body.slice(body.lastIndexOf("\n") + 1))
-      if (plan && request?.version === Number(plan[1])) {
-        const answer = asPlanAnswer(response)
-        if (answer?.action === "start")
-          return `Plan v${plan[1]} · ${en ? "Start development" : "Démarrer le développement"}`
-        if (answer?.action === "changes")
-          return `Plan v${plan[1]} · ${en ? "Changes requested" : "Modifications demandées"}\n${answer.text}`
-      }
-      if (!plan && request && !request.ui && !request.signIn && typeof response === "string" &&
-          body.startsWith(`${prefix}${response}.\nDashboard response for this run only.`))
-        return en ? `Answer: ${response}` : `${prefix}${response}.`
-      if (!plan && request?.kind === "approval" && response === "Approved once")
-        return en ? "Approved once" : "Approuvé une fois"
-      if (!plan && request?.screen === true)
-        return en ? "Screen task marked complete" : "Tâche à l’écran marquée comme terminée"
-    } catch {
-      // A partial transcript can still show the original human heading.
-    }
-    if (plan) return `Plan v${plan[1]}`
-    if (en) return `Answer: ${head.slice(prefix.length)}`
-  }
-  if (head.startsWith("Dashboard response for this run only."))
-    return en ? "Dashboard response" : "Réponse du tableau de bord"
-  if (head === "Form submitted.") return en ? head : "Formulaire envoyé."
-  return head || (en ? "Dashboard response" : "Réponse du tableau de bord")
-}
-
-function messageText(message: ChatMessage) {
+function messageText(message: ChatMessage, history?: readonly ChatMessage[]) {
   if (isCompaction(message)) return ""
-  return (message.parts ?? [])
-    .filter(
-      (part) =>
-        !part.synthetic &&
-        !part.ignored &&
-        (!part.type || part.type === "text") &&
-        Boolean(part.text),
-    )
-    .map((part) => part.text ?? "")
-    .join("\n\n")
+  const parts = visibleTextParts(message.parts)
+  // Native speech, notifications and lessons read individual messages
+  // outside the bubble renderer. Never repeat a blocked instruction.
+  if (history && message.info?.role === "assistant" && hasScreenHandoff(parts) &&
+      isKeyReply(message, keyApprovalIds(history))) return ""
+  // A fragmented receipt must stay machine text. An extra paragraph break
+  // would make it look like a human reply to an unrelated handoff.
+  if (message.info?.role === "user" && parts.length > 1) {
+    const receipt = parts.join("")
+    if (isBrowserKeyApproval(receipt)) return receipt
+  }
+  return parts.join("\n\n")
 }
 
-export function visibleText(message: ChatMessage, lang: ChatLanguage = "fr"): string {
-  const text = messageText(message)
+export function visibleText(
+  message: ChatMessage,
+  lang: ChatLanguage = "fr",
+  history: readonly ChatMessage[] = [],
+): string {
+  const text = messageText(message, history)
   return answerReplyText(text, lang) ?? text
 }
 
@@ -162,9 +141,6 @@ export function speakableText(input: string): string {
   return clean
 }
 
-const SCREEN_IMAGE = /!\[[^\]]*\]\(open-bot:\/\/screen\)/g
-const SCREEN_LINK = /\[[^\]]*\]\(open-bot:\/\/screen\)/g
-const SCREEN_LINE = /(^|\n)\s*open-bot:\/\/screen\s*(?=\n|$)/g
 const PREVIEW_IMAGE = /!\[[^\]]*\]\(open-bot:\/\/preview(\/[^)\s]*)?\)/g
 const PREVIEW_LINK = /\[[^\]]*\]\(open-bot:\/\/preview(\/[^)\s]*)?\)/g
 const PREVIEW_LINE = /(^|\n)\s*open-bot:\/\/preview(\/[^\s]*)?\s*(?=\n|$)/g
@@ -178,6 +154,7 @@ const COUNCIL_LINE =
 export type VisibleMessage = ChatMessage & {
   /** Human answers are plain text, including any pasted markdown. */
   dashboardReply?: true
+  keyHandoffBlocked?: true
   /** Synthetic or mixed-role output must never reach assistant renderers. */
   rendererExcluded?: true
   /** Original identities of a merged bubble. Never trust role promotion for speech. */
@@ -266,6 +243,23 @@ export function screenCardState(input: {
 export { RESUME_PROMPT, SCREEN_DONE_PROMPT } from "../../../packages/message-sync"
 
 export type ScreenOutcomeKind = "done" | "later"
+
+// A Chat hold can be resumed in either viewer, including the Desktop tab.
+// Keep the independent release controls when its key handoff was removed,
+// without sending a completion for a previous, already finished login.
+export function screenHoldActions(input: {
+  bubbles: TranscriptEntry[]
+  lastHandoff: number
+  outcome: "none" | ScreenOutcomeKind
+  held: boolean
+  fromChat: boolean
+}) {
+  const detachedHold = input.held &&
+    (input.lastHandoff < 0 || input.outcome === "done") &&
+    input.bubbles.some((row, index) =>
+      index > input.lastHandoff && row.message.keyHandoffBlocked)
+  return { detachedHold, notifyOnReturn: input.fromChat && !detachedHold }
+}
 
 export type ScreenOutcomeRecord = {
   stamp: string
@@ -552,28 +546,6 @@ export function vncFrameSrc(
     view_only: interactive ? "0" : "1",
   })
   return `/desktop/view/vnc.html?${query}`
-}
-
-export function splitScreenHandoff(text: string): {
-  text: string
-  handoff: boolean
-} {
-  const handoff =
-    SCREEN_IMAGE.test(text) || SCREEN_LINK.test(text) || SCREEN_LINE.test(text)
-  SCREEN_IMAGE.lastIndex = 0
-  SCREEN_LINK.lastIndex = 0
-  SCREEN_LINE.lastIndex = 0
-  if (!handoff) return { text, handoff: false }
-  const stripped = text
-    .replace(SCREEN_IMAGE, "")
-    .replace(SCREEN_LINK, "")
-    .replace(SCREEN_LINE, "$1")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim()
-  SCREEN_IMAGE.lastIndex = 0
-  SCREEN_LINK.lastIndex = 0
-  SCREEN_LINE.lastIndex = 0
-  return { text: stripped, handoff: true }
 }
 
 export function workspaceImagePath(raw: string): string | null {
@@ -1052,7 +1024,38 @@ export function visibleMessages(
       lastMessageId: messageId,
     })
   }
-  return out
+  return guardKeyHandoffs(out, messages)
+}
+
+// A key approval turn cannot request a screen, even while the card is live.
+// Cancellation may have no wake. Keep this independent of the latest card,
+// stored screen outcomes and the user's actual hold on the desktop.
+function guardKeyHandoffs(visible: VisibleMessage[], messages: ChatMessage[]) {
+  let approvals: Set<string> | undefined
+  for (const [index, message] of visible.entries()) {
+    if (!message.info?.parentID || message.info.role !== "assistant") continue
+    if (!message.handoff && ((message.parts?.length ?? 0) < 2 ||
+        !hasScreenHandoff(visibleTextParts(message.parts)))) continue
+    approvals ??= keyApprovalIds(messages)
+    if (!isKeyReply(message, approvals)) continue
+    // Replace the instruction, including read-aloud text, without changing
+    // the raw message or the context-independent streaming cache.
+    visible[index] = {
+      ...message,
+      keyHandoffBlocked: true,
+      rendererExcluded: true,
+      text: "",
+      images: [],
+      speechSources: [],
+      preview: false,
+      previewPath: "",
+      council: "",
+      councils: [],
+      handoff: false,
+      handoffMessageId: "",
+    }
+  }
+  return visible
 }
 
 export function cronResultBody(text: string): string | null {
@@ -1260,7 +1263,8 @@ export function createStreamingTranscript(lang: ChatLanguage = "fr") {
       }
       if (item) visible.push(item)
     }
-    const tail = mergeVisible(visible)
+    // Re-evaluate with the full window when the parent arrives on prepend.
+    const tail = mergeVisible(guardKeyHandoffs(visible, messages))
     const shown = bubbles.concat(tail)
     for (let i = shown.length - 1; i >= bubbles.length; i--) {
       const boundary = shown[i]
@@ -1368,6 +1372,8 @@ function mergeVisible(visible: VisibleMessage[]): VisibleMessage[] {
     const prevRole = prev?.info?.role ?? "message"
     if (
       prev &&
+      !message.keyHandoffBlocked &&
+      !prev.keyHandoffBlocked &&
       role !== "user" &&
       prevRole !== "user" &&
       sameBurst(burstAt.get(prev) ?? null, message.sentAt)

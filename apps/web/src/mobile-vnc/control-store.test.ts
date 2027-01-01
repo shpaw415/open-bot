@@ -1,4 +1,12 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
+import { browserKeyApproval } from "../../../../packages/message-sync/plugin-key"
+import {
+  lastHandoffStamp,
+  resolveScreenOutcome,
+  SCREEN_DONE_PROMPT,
+  screenHoldActions,
+  transcriptBubbles,
+} from "../chat-view"
 import {
   type ControlOptions,
   ControlRegistry,
@@ -128,6 +136,39 @@ describe("mobile viewer hold lifecycle", () => {
     await settle()
     expect(screen.canSend()).toBe(true)
     expect(calls.filter((x) => x.startsWith("POST"))).toHaveLength(1)
+  })
+
+  test("a held key challenge resumed on Desktop returns silently after an earlier login", async () => {
+    const marker = "![screen](open-bot://screen)"
+    const text = (text: string) => [{ type: "text", text }]
+    const bubbles = transcriptBubbles([
+      { info: { role: "assistant", id: "login" }, parts: text(marker) },
+      { info: { role: "user", id: "done" }, parts: text(SCREEN_DONE_PROMPT) },
+      { info: { role: "user", id: "key" }, parts: text(browserKeyApproval("sr_a", new Date().toISOString())) },
+      { info: { role: "assistant", id: "challenge", parentID: "key" }, parts: text(marker) },
+    ], [])
+    const stamp = lastHandoffStamp(bubbles)
+    expect(stamp).toBe("id:login")
+    const outcome = resolveScreenOutcome({ bubbles, index: 0, lastHandoff: 0, stored: null })
+    expect(outcome).toBe("done")
+    const { screen, calls, config, returned } = fixture({ stamp })
+    screen.take()
+    await settle()
+    await screen.close()
+    screen.update({ ...config, active: false })
+    screen.update({ ...config, origin: "desktop" })
+    await settle()
+    screen.resume()
+    await settle()
+    const state = screen.snapshot()
+    expect(state).toMatchObject({ origin: "chat", held: true, driving: true })
+    const inputs = { bubbles, lastHandoff: 0, outcome, held: state.held, fromChat: state.origin === "chat" }
+    const policy = screenHoldActions(inputs)
+    expect(policy).toEqual({ detachedHold: true, notifyOnReturn: false })
+    expect(screenHoldActions({ ...inputs, bubbles: bubbles.slice(0, 1), outcome: "none" }).notifyOnReturn).toBe(true)
+    expect(await screen.release(policy.notifyOnReturn)).toBe(true)
+    expect(calls.filter(call => call.startsWith("DELETE"))).toEqual(["DELETE ses_root"])
+    expect(returned).toEqual([[false, "id:login", "chat"]])
   })
 
   test("a stale release never notifies a newer chat marker", async () => {

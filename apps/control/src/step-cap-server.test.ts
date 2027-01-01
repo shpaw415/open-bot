@@ -12,6 +12,7 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Db, openDatabase, type User } from "@open-bot/db"
+import { DIAGNOSTICS, EXPORT_HEADER, TRANSCRIPT } from "../../../packages/message-sync/export"
 import { HarnessSteps } from "./harness-steps"
 import { hashPassword } from "./passwords"
 
@@ -218,7 +219,7 @@ beforeEach(() => {
 
 async function call(
   path: string,
-  init: { method?: string; body?: unknown; cookie?: string; approval?: string } = {},
+  init: { method?: string; body?: unknown; cookie?: string; approval?: string; exportMode?: string } = {},
 ) {
   return fetch(`${base}${path}`, {
     method: init.method ?? "GET",
@@ -226,6 +227,7 @@ async function call(
       "content-type": "application/json",
       ...(init.cookie ? { cookie: init.cookie } : {}),
       ...(init.approval ? { "x-open-bot-message-approval": init.approval } : {}),
+      ...(init.exportMode ? { [EXPORT_HEADER]: init.exportMode } : {}),
     },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   })
@@ -244,11 +246,14 @@ async function login() {
   return cookie
 }
 
-test("export downloads an authenticated, unpaged conversation with complete tool results", async () => {
+test("export downloads the unpaged history and requires explicit diagnostics for full tool results", async () => {
   const path = "/api/opencode/session/ses_publish/export"
   expect((await call(path)).status).toBe(401)
   expect(reads).toHaveLength(0)
   const cookie = await login()
+  expect((await call(path + "?passive=1", { cookie })).status).toBe(400)
+  expect((await call(path, { cookie, exportMode: "raw" })).status).toBe(400)
+  expect(reads).toHaveLength(0)
   const tool = {
     type: "tool",
     state: {
@@ -270,15 +275,22 @@ test("export downloads an authenticated, unpaged conversation with complete tool
   expect(response.status).toBe(200)
   expect(reads).toEqual([new URL("/session/ses_publish/message", upstream.url).href])
   expect(response.headers.get("cache-control")).toBe("no-store")
+  expect(response.headers.get(EXPORT_HEADER)).toBe(TRANSCRIPT)
   expect(response.headers.get("content-disposition")).toBe(
     'attachment; filename="conversation-ses_publish.json"',
   )
   const snapshot = await response.json()
   expect(snapshot.sessionId).toBe("ses_publish")
   expect(snapshot.messages.slice(0, -1)).toEqual(history)
-  expect(snapshot.messages.at(-1).parts[1]).toEqual(tool)
+  expect(snapshot.messages.at(-1).parts[1]).toEqual({ type: "tool", tool: "tool", state: {} })
   expect(snapshot.messages.at(-1).parts[0].type).toBe("harness-steps")
   expect(JSON.stringify(snapshot)).not.toContain("private command")
+  const full = await call(path, { cookie, exportMode: DIAGNOSTICS })
+  expect(full.headers.get(EXPORT_HEADER)).toBe(DIAGNOSTICS)
+  expect(full.headers.get("content-disposition")).toContain("-diagnostics.json")
+  const diagnostic = await full.json()
+  expect(diagnostic.messages.at(-1).parts[1]).toEqual(tool)
+  expect(JSON.stringify(diagnostic)).not.toContain("private command")
   const page = await call("/api/opencode/session/ses_publish/message?limit=1", { cookie })
   expect((await page.json()).messages[0].parts[1].state.output).toContain("[truncated")
 })

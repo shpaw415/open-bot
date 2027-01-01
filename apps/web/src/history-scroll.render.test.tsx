@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { act, useState } from "react"
+import { act, useRef, useState } from "react"
 import type { Root } from "react-dom/client"
 import { QuestionsProvider } from "./AgentQuestions"
 import { AppHeader } from "./AppHeader"
@@ -11,6 +11,12 @@ import { PaneNavContext, patchSearch } from "./back-nav"
 import { ConversationsProvider } from "./conversations"
 import { PluginsProvider } from "./plugin-ui"
 import { setupReactDom } from "./test-support/react-dom"
+import { trustedClick } from "./test-trusted"
+import { DIAGNOSTICS, EXPORT_HEADER, TRANSCRIPT } from "../../../packages/message-sync/export"
+import { browserKeyApproval } from "../../../packages/message-sync/plugin-key"
+import { SCREEN_DONE_PROMPT } from "./chat-view"
+import { DashboardTextProvider } from "./dashboard-language"
+import { useConversationExport } from "./conversation-export"
 import { Workspace } from "./Workspace"
 
 const reactDomPromise = setupReactDom()
@@ -101,6 +107,7 @@ function installFakes() {
 
 function Harness({ chat = true }: { chat?: boolean }) {
   const [search, setSearch] = useState("")
+  const blankChatRef = useRef(true)
   return (
     <PaneNavContext.Provider
       value={{
@@ -135,7 +142,7 @@ function Harness({ chat = true }: { chat?: boolean }) {
                 me={ME}
                 tab="chat"
                 onTab={() => {}}
-                blankChatRef={{ current: true }}
+                blankChatRef={blankChatRef}
               />
             )}
           </QuestionsProvider>
@@ -231,7 +238,7 @@ describe("history list scroll box", () => {
         realMatchMedia
     })
 
-    async function mountWithJob() {
+    async function mountWithJob(base?: "en" | "fr") {
       const { createRoot } = await reactDomPromise
       const requests: string[][] = []
       let job: {
@@ -273,7 +280,9 @@ describe("history list scroll box", () => {
       document.body.appendChild(container)
       const workspace = createRoot(container)
       root = workspace
-      await act(async () => workspace.render(<Harness />))
+      await act(async () => workspace.render(base
+        ? <DashboardTextProvider base={base} pack={null}><Harness /></DashboardTextProvider>
+        : <Harness />))
       return { requests, finish, advance }
     }
 
@@ -295,6 +304,86 @@ describe("history list scroll box", () => {
     const pill = () => document.querySelector(".ob-header .ob-thread-deletion")
     const confirm = ".ob-thread-delete-confirm button:last-child"
 
+    for (const releaseFrom of ["none", "chat", "stage"])
+      test(`a key challenge stays off screen after login (release from ${releaseFrom})`, async () => {
+        const held = releaseFrom !== "none"
+        localStorage.setItem("ob-read-aloud", "1")
+        await mountWithJob(held ? "fr" : "en")
+        const fetchOther = globalThis.fetch
+        const screen = "![screen](open-bot://screen)"
+        const time = "2026-12-19T18:10:52.178Z"
+        const messages = [
+          { info: { role: "assistant", id: "login" }, parts: [{ type: "text", text: "Sign in " + screen }] },
+          { info: { role: "user", id: "return" }, parts: [{ type: "text", text: SCREEN_DONE_PROMPT }] },
+          { info: { role: "user", id: "key" }, parts: [{ type: "text", text: browserKeyApproval("sr_1a", time) }] },
+          { info: { role: "assistant", id: "challenge", parentID: "key", time: { completed: Date.now() } }, parts: [{ type: "text", text: "Unsafe instruction " + screen }] },
+        ]
+        const changes: string[] = []
+        globalThis.fetch = (async (input, init) => {
+          const url = String(input)
+          if (url.includes("/message?")) return Response.json(messages)
+          if (url.startsWith("/api/desktop/screen/hold?")) return Response.json({ held })
+          if (url === "/api/desktop/screen/hold" || url.endsWith("/prompt_async") || url === "/api/tts") {
+            changes.push(String(init?.method))
+            return Response.json({})
+          }
+          return fetchOther(input, init)
+        }) as typeof fetch
+        await click(".ob-thread-row-btn")
+        expect(document.body.textContent).toContain(held ? "carte de saisie privée" : "private entry card")
+        expect(document.body.textContent).not.toContain("Unsafe instruction")
+        expect(document.querySelectorAll(".ob-screen-receipt")).toHaveLength(1)
+        expect(document.querySelector(".ob-screen-card")).toBeNull()
+        expect(changes).toEqual([])
+        const release = Array.from(document.querySelectorAll(".ob-screen-fab"))
+          .find(button => button.textContent?.includes("Rendre en silence"))
+        expect(Boolean(release)).toBe(held)
+        if (held) {
+          if (releaseFrom === "stage") {
+            await click(".ob-screen-fab")
+            const button = Array.from(document.querySelectorAll<HTMLButtonElement>(".ob-screen-dock button"))
+              .find(el => el.textContent?.includes("Rendre la main"))
+            assert(button, "the held screen should offer Return control")
+            await act(async () => button.click())
+          } else {
+            await act(async () => (release as HTMLElement).click())
+          }
+          expect(changes).toEqual(["DELETE"])
+          expect(document.querySelector(".ob-screen-fab")).toBeNull()
+        }
+      })
+
+    test("native read-aloud skips a paged key challenge but speaks ordinary screen instructions", async () => {
+      localStorage.setItem("ob-read-aloud", "1")
+      await mountWithJob()
+      const fetchOther = globalThis.fetch
+      const spoken: string[] = []
+      globalThis.fetch = (async (input, init) => {
+        const url = String(input)
+        if (url.includes("/message?")) {
+          const key = url.includes("ses_1/")
+          return Response.json([{
+            info: { role: "assistant", id: key ? "challenge" : "login", parentID: "parent", time: { completed: Date.now() } },
+            ...(key ? { keyApprovalParent: "parent" } : {}),
+            parts: [{ type: "text", text: (key ? "Unsafe instruction" : "Ordinary login") + " ![screen](open-bot://screen)" }],
+          }])
+        }
+        if (url === "/api/tts") {
+          spoken.push(JSON.parse(String(init?.body)).text)
+          return Response.json({}, { status: 503 })
+        }
+        return fetchOther(input, init)
+      }) as typeof fetch
+      await click(".ob-thread-row-btn")
+      expect(document.body.textContent).toContain("private entry card")
+      expect(spoken).toEqual([])
+      const other = Array.from(document.querySelectorAll<HTMLElement>(".ob-thread-row-btn"))
+        .find(el => el.textContent?.includes(SESSIONS[0].title))
+      assert(other)
+      await act(async () => other.click())
+      expect(spoken).toEqual(["Ordinary login"])
+    })
+
     test("export downloads the chosen history row or open conversation without navigating", async () => {
       await mountWithJob()
       const header = '[aria-label="Exporter la conversation"]'
@@ -308,15 +397,20 @@ describe("history list scroll box", () => {
       const paths: string[] = []
       const files: string[] = []
       const blobs: Blob[] = []
+      const modes: (string | null)[] = []
+      let applied: string | null | undefined
       const createUrl = URL.createObjectURL
       const anchorClick = HTMLAnchorElement.prototype.click
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         if (!String(input).endsWith("/export")) return fetchOther(input, init)
         paths.push(String(input))
+        const mode = new Headers(init?.headers).get(EXPORT_HEADER)
+        modes.push(mode)
         if (paths.length === 2) return new Response("unavailable", { status: 502 })
         return Response.json(
           { messages: [{ text: "older than the loaded page" }] },
-          { headers: { "content-disposition": "attachment" } },
+          { headers: { "content-disposition": "attachment",
+            ...(applied === null ? {} : { [EXPORT_HEADER]: applied ?? mode ?? "" }) } },
         )
       }) as typeof fetch
       URL.createObjectURL = (blob) => {
@@ -326,6 +420,18 @@ describe("history list scroll box", () => {
       HTMLAnchorElement.prototype.click = function () {
         files.push(this.download)
       }
+      const dialog = '[role="dialog"][data-ob-ui-protected="true"]'
+      const confirmExport = async (diagnostics = false) => {
+        const checkbox = document.querySelector<HTMLInputElement>(dialog + ' input[type="checkbox"]')
+        assert(checkbox)
+        expect(checkbox.checked).toBe(false)
+        if (diagnostics) await act(async () => checkbox.click())
+        const button = Array.from(document.querySelectorAll(dialog + " button")).find(
+          el => el.textContent?.includes(diagnostics ? "Télécharger le diagnostic" : "Télécharger les messages"),
+        )
+        assert(button)
+        await act(async () => trustedClick(button))
+      }
       try {
         await click(`[aria-label="Actions pour ${other.title}"]`)
         const action = Array.from(document.querySelectorAll("button")).find(
@@ -333,22 +439,75 @@ describe("history list scroll box", () => {
         )
         assert(action)
         await act(async () => action.click())
+        expect(paths).toHaveLength(0)
+        expect(document.querySelector(dialog)?.textContent).toContain(other.title)
+        await confirmExport()
         expect(paths).toEqual([`/api/opencode/session/${other.id}/export`])
         expect(files).toEqual([`conversation-${other.id}.json`])
         expect(await blobs[0].text()).toContain("older than the loaded page")
         expect(localStorage.getItem("ob-thread")).toBe(active)
 
         await click(header)
+        await confirmExport()
         expect(document.body.textContent).toContain("Impossible d’exporter")
         expect(files).toHaveLength(1)
         await click(header)
+        await confirmExport(true)
         expect(paths.at(-1)).toBe(`/api/opencode/session/${active}/export`)
-        expect(files[1]).toBe(`conversation-${active}.json`)
+        expect(files[1]).toBe(`conversation-${active}-diagnostics.json`)
+        expect(modes).toEqual([TRANSCRIPT, TRANSCRIPT, DIAGNOSTICS])
         expect(document.body.textContent).not.toContain("Impossible d’exporter")
+        for (applied of [null, DIAGNOSTICS]) {
+          await click(header)
+          await confirmExport()
+          expect(document.body.textContent).toContain("Export annulé")
+          expect(files).toHaveLength(2)
+          expect(blobs).toHaveLength(2)
+        }
       } finally {
         URL.createObjectURL = createUrl
         HTMLAnchorElement.prototype.click = anchorClick
       }
+    })
+
+    test("changing accounts or threads revokes diagnostics and stops a late download", async () => {
+      let current!: ReturnType<typeof useConversationExport>
+      function Probe({ account, thread }: { account: string; thread: string }) {
+        current = useConversationExport(account, thread, false, () => {})
+        return null
+      }
+      const { createRoot } = await reactDomPromise
+      container = document.createElement("div")
+      root = createRoot(container)
+      const render = (account: string, thread: string) =>
+        act(async () => root?.render(<Probe account={account} thread={thread} />))
+      await render("alice", "ses_a")
+      await act(async () => current.choose("ses_a", "Alpha"))
+      await act(async () => current.setDiagnostics(true))
+      await render("alice", "ses_b")
+      expect(current.target).toBeNull()
+      expect(current.diagnostics).toBe(false)
+      await act(async () => current.choose("ses_b", "Beta"))
+      await act(async () => current.setDiagnostics(true))
+      let signal: AbortSignal | null | undefined
+      let finish!: (response: Response) => void
+      globalThis.fetch = (async (_input, init) => {
+        signal = init?.signal
+        return new Promise<Response>(resolve => { finish = resolve })
+      }) as typeof fetch
+      let request!: Promise<void>
+      await act(async () => { request = current.downloadConversation() })
+      expect(current.exporting).toBe(true)
+      await render("bob", "ses_b")
+      expect(signal?.aborted).toBe(true)
+      expect(current.exporting).toBe(false)
+      expect(current.diagnostics).toBe(false)
+      const response = Response.json({}, {
+        headers: { "content-disposition": "attachment", [EXPORT_HEADER]: DIAGNOSTICS },
+      })
+      finish(response)
+      await request
+      expect(response.bodyUsed).toBe(false)
     })
 
     test("unrelated workspace renders skip history rows and filtering follows titles and personas", async () => {

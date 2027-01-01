@@ -1,3 +1,4 @@
+import { isBrowserKeyApproval } from "../../../packages/message-sync/plugin-key"
 import { type ChatMessage, visibleText } from "./chat-view"
 
 export type Lesson = { name: string; description: string; body: string }
@@ -24,9 +25,10 @@ export function chatLesson(
       message.info?.summary === true
     )
       continue
-    const text = visibleText(message)
+    const text = visibleText(message, "fr", messages)
       .trim()
       .replace(/data:[^\s]+;base64,[^\s]+/gi, "[attachment]")
+    if (role === "user" && isBrowserKeyApproval(text)) continue
     if (role === "user" && text) turns++
     const tools = (message.parts ?? []).flatMap((p) =>
       p.type === "tool" &&

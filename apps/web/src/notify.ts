@@ -166,7 +166,7 @@ export function freshReply(
   for (const message of messages) {
     const completed = completedAt(message)
     if (completed == null || completed < armedAt - skewMs) continue
-    const text = notificationPreview(visibleText(message))
+    const text = notificationPreview(visibleText(message, "fr", messages))
     if (!text) continue
     const id = messageId(message)
     if (!id) continue

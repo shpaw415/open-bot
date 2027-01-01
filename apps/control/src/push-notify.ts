@@ -1,4 +1,6 @@
 import type { Db } from "@open-bot/db"
+import { hasScreenHandoff, visibleTextParts } from "../../../packages/message-sync/chat-text"
+import { isKeyReply, keyApprovalIds } from "../../../packages/message-sync/plugin-key"
 import type { NotifyChannel } from "../../../packages/notify-policy"
 import type { HubEvent, Upstream } from "./events"
 import { nativeNotificationAllowed } from "./notify-policy"
@@ -98,6 +100,7 @@ type OpencodeMessage = {
     id?: unknown
     sessionID?: unknown
     role?: unknown
+    parentID?: unknown
     summary?: unknown
     time?: { created?: unknown; completed?: unknown }
   }
@@ -109,23 +112,7 @@ type OpencodeMessage = {
   }[]
 }
 
-function visibleAssistantText(message: OpencodeMessage): string {
-  if (message.info?.summary === true) return ""
-  const parts = Array.isArray(message.parts) ? message.parts : []
-  return parts
-    .filter(
-      (part) =>
-        !part.synthetic &&
-        !part.ignored &&
-        (!part.type || part.type === "text") &&
-        typeof part.text === "string" &&
-        part.text.length > 0,
-    )
-    .map((part) => part.text as string)
-    .join("\n\n")
-}
-
-function pickFreshReply(
+export function pickFreshReply(
   messages: unknown,
   armedAt: number,
   sessionId: string,
@@ -155,7 +142,18 @@ function pickFreshReply(
     ) {
       continue
     }
-    const text = preview(visibleAssistantText(msg))
+    const parts = visibleTextParts(msg.parts)
+    let text = preview(parts.join("\n\n"))
+    if (hasScreenHandoff(parts)) {
+      const parents = messages.filter(row => row?.info?.role === "user" &&
+        (row.info.sessionID === undefined || row.info.sessionID === sessionId))
+      if (isKeyReply(msg, keyApprovalIds(parents))) continue
+      // Web Push reads the daemon's last five messages directly. If the
+      // parent is outside that window, let Chat resolve the handoff.
+      const parent = msg.info.parentID
+      if (parent && !parents.some(row => row.info.id === parent))
+        text = "Open the conversation to view this reply."
+    }
     if (!text) continue
     const id = typeof msg.info.id === "string" ? msg.info.id : ""
     if (!id) continue

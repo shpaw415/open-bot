@@ -3,11 +3,13 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
+import { browserKeyApproval } from "../../../packages/message-sync/plugin-key"
 import type { NotifyChannel } from "../../../packages/notify-policy"
 import { EventHub } from "./events"
 import { patchNotifyPolicy } from "./notify-policy"
 import {
   notifyChannelForEvent,
+  pickFreshReply,
   PushNotifier,
   pushPayloadFromEvent,
 } from "./push-notify"
@@ -480,6 +482,33 @@ describe("web-push crypto and validation", () => {
 })
 
 describe("PushNotifier event & reply dispatch", () => {
+  test("push previews never repeat a key challenge or guess an absent screen parent", () => {
+    const time = "2026-12-19T18:10:52.178Z"
+    const parent = (text: string) => ({
+      info: { id: "parent", role: "user" },
+      parts: [{ type: "text", text }],
+    })
+    const key = parent(browserKeyApproval("sr_a1", time))
+    const text = "Sign in ![screen](open-bot://screen)"
+    const reply = {
+      info: { id: "reply", role: "assistant", parentID: "parent", time: { completed: 1000 } },
+      parts: [{ type: "text", text }],
+    }
+    const pick = (...messages: unknown[]) => pickFreshReply(messages, 1000, "ses_x")
+    expect(pick(key, reply)).toBeNull()
+    expect(pick({ ...reply, keyApprovalParent: "parent" })).toBeNull()
+    const split = { ...reply, parts: ["Sign in ![screen](open-bot:", "//screen)"].map(text => ({ type: "text", text })) }
+    expect(pick(key, split)).toBeNull()
+    expect(pick({ ...split, keyApprovalParent: "parent" })).toBeNull()
+    expect(pick(split)?.text).toBe("Open the conversation to view this reply.")
+    const bare = { ...reply, parts: ["Sign in", "open-bot:", "//screen"].map(text => ({ type: "text", text })) }
+    expect(pick(key, bare)).toBeNull()
+    expect(pick(bare)?.text).toBe("Open the conversation to view this reply.")
+    expect(pick(reply)?.text).toBe("Open the conversation to view this reply.")
+    expect(pick(parent("Ordinary login"), reply)?.text).toBe(text)
+    expect(pick(key, { ...reply, parts: [{ type: "text", text: "Saved" }] })?.text).toBe("Saved")
+  })
+
   test("ignores bare cron.notices, matches client tags, and maps guard/question events", () => {
     // Bare cron.notices (no id) must NOT synthesize a fake notification
     expect(pushPayloadFromEvent({ type: "cron.notices" })).toBeNull()

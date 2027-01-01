@@ -90,6 +90,8 @@ test("only interactive foreground prompts offer Passwords and help-mode guidance
   expect(setupPrompt).not.toContain("login --list")
   expect(setupPrompt).toContain("Ask only for a missing email or sign-up service")
   expect(setupPrompt).toContain("shared Chrome is less secure and wait for browser-approved")
+  expect(setupPrompt).toContain("already signed in before offering --key-site")
+  expect(setupPrompt).toContain("fresh plugin.store card without --key-site")
   expect(await system("Help me configure this plugin")).toContain(
     "skip for plugin configuration help",
   )
