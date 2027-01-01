@@ -8,7 +8,7 @@ import {
   questionTtlMs,
   threadContinuation,
 } from "./agent-questions"
-import { handleDelegationIdle } from "./delegations"
+import { detachStandalone, handleDelegationIdle, recordDelegation } from "./delegations"
 import * as docker from "./docker"
 import * as middleware from "./message-middleware"
 import { patchNotifyPolicy, readNotifyPolicy } from "./notify-policy"
@@ -1037,6 +1037,72 @@ test("a send whose answer was lost is read back from the transcript, never repea
   }
 })
 
+test("#671 detach cancels only the standalone relay and its unanswered question resumes in place", async () => {
+  const w = world()
+  const { db, daemon, hub, send } = w
+  const parent = "ses_creator"
+  const now = Date.now()
+  const thread = (action: string) => w.ask(
+    [action, SESSION], "agent", join(import.meta.dir, "../../../scripts/ob-thread.sh"),
+  )
+  try {
+    recordDelegation(db, "u", "persona", parent, SESSION, null)
+    recordDelegation(db, "other", "persona", "ses_private", SESSION, null)
+    expect((await thread("parent")).stdout.trim()).toBe(parent)
+    daemon.others.set(parent, { info: { id: parent, title: "Original" }, status: "busy" })
+    daemon.tail = [said("msg_u", now - 5000), step("msg_a1", now - 1000)]
+    expect((await w.ask()).code).toBe(0)
+    const q = db.threadQuestion("u", SESSION)!
+    daemon.busy = false
+    daemon.tail = [
+      said("msg_u", now - 5000), step("msg_a1", now - 1000, "tool-calls"),
+      step("msg_a2", now, "stop"),
+    ]
+    await handleDelegationIdle(db, "u", SESSION)
+    const queue = () => db.threadQueue("u", parent)
+    expect(queue()[0]?.text).toContain("waiting for the user's answer")
+    for (const [id, kind, subject] of [
+      ["user", "", SESSION], ["keep", "holder", "other-subject"], ["fact", "notice", SESSION],
+      ["progress", "interim", SESSION], ["done", "delegation", SESSION],
+    ] as const) {
+      db.enqueueThreadMessage({
+        id, userId: "u", sessionId: parent, text: id, files: "[]",
+        meta: kind ? JSON.stringify({ kind, subject, emittedAt: now }) : null, createdAt: now,
+      })
+    }
+    expect(JSON.parse((await thread("detach")).stdout)).toEqual({ id: SESSION, detached: true, parent: null })
+    expect(JSON.parse((await thread("detach")).stdout).detached).toBe(false)
+    expect((await thread("parent")).code).toBe(1)
+    expect(db.delegationWatchesBySubject("other", SESSION)).toHaveLength(1)
+    expect(queue().map((r) => r.id)).toEqual(["user", "keep", "fact"])
+    expect(db.questionInbox("u", false).questions).toMatchObject([
+      { id: q.id, threadId: SESSION },
+    ])
+    expect(db.threadQuestion("u", SESSION)?.state).toBe("pending")
+    expect((await w.post(`/api/questions/${q.id}/answer`, "phone", { action: "approve" })).status).toBe(202)
+    await until(() => db.userQuestion(q.id, "u")?.state === "resumed")
+    expect(send.mock.calls.map((c) => c[4])).toEqual([SESSION])
+    daemon.busy = true
+    daemon.tail = [said("msg_again", now), step("msg_next", now + 100)]
+    expect((await w.ask()).code).toBe(0)
+    daemon.busy = false
+    daemon.tail.push(step("msg_wait", now + 200, "stop"))
+    await handleDelegationIdle(db, "u", SESSION, hub)
+    expect(db.questionInbox("u", false).questions).toMatchObject([{ threadId: SESSION }])
+    expect(db.threadQuestion("u", SESSION)?.state).toBe("pending")
+    expect(queue().map((r) => r.id)).toEqual(["user", "keep", "fact"])
+    expect(send).toHaveBeenCalledTimes(1)
+    // A sweep that already read the watch must also respect a racing detach.
+    recordDelegation(db, "u", "persona", parent, SESSION, null)
+    const flight = handleDelegationIdle(db, "u", SESSION)
+    expect(detachStandalone(db, "u", SESSION)).toBe(true)
+    await flight
+    expect(queue().map((r) => r.id)).toEqual(["user", "keep", "fact"])
+  } finally {
+    await w.close()
+  }
+})
+
 test("a council member asks the user directly; its coordinator is only told it waits, and nothing says the council finished", async () => {
   const w = world()
   const { db, daemon, hub, send } = w
@@ -1080,6 +1146,8 @@ test("a council member asks the user directly; its coordinator is only told it w
       wokenAt: null,
       pending: false,
     })
+    expect((await w.post(`/api/threads/${MEMBER}/detach`, "phone", {})).status).toBe(409)
+    expect(db.delegationWatchesBySubject("u", MEMBER)).toHaveLength(1)
     const midTurn = [
       said("msg_b", now - 9000, "Review the plugin"),
       step("msg_m1", now - 800),

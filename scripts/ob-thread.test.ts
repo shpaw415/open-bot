@@ -326,6 +326,24 @@ test("a loose helper start is refused; --standalone sends the bypass", async () 
   }
 })
 
+test("#671 --no-wake needs a standalone start without an explicit creator", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurl(home)
+    for (const args of [["--council", "team"], ["--sandbox", "job"], ["--standalone", "--from", "ses_a"]])
+      expect((await run(home, ["start", "--no-wake", ...args])).code).toBe(2)
+    const result = await run(home, ["start", "--standalone", "--display", "--no-wake"], {
+      OPEN_BOT_SESSION_ID: "ses_a",
+    })
+    expect(result.code).toBe(0)
+    expect(await bodyOf(home)).toEqual({
+      display: true, standalone: true, callerSessionId: "ses_a", noWake: true,
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("--standalone cannot combine with --council or --sandbox", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
   try {

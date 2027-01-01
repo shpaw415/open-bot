@@ -28,7 +28,15 @@ Never use `--standalone` to work around a council refusal.
 ```sh
 ob-thread start --standalone --title "Nightly sync" --display
 ob-thread start --standalone --title "Scratch pad"
+ob-thread start --standalone --no-wake --display --persona "Software manager" --message "Review the backlog"
 ```
+
+An independent persona thread can otherwise wake the original chat on each
+question and on completion. Use `--no-wake` without `--from` to keep it separate.
+`ob-thread parent ID` prints the current coordinator for visible and hidden threads.
+Use `ob-thread detach ID` on an existing standalone thread to cancel its unsent
+updates and stop future wakes. Work continues and requests stay in the thread
+and **À traiter**. Council members stay linked to their coordinator.
 
 Rules:
 

@@ -21,6 +21,7 @@ import { TAIL_MESSAGES } from "./stale-wake"
 import { forkFamily } from "./thread-handover"
 import {
   enqueueDelegationMessage,
+  parseQueueMeta,
   type QueueMeta,
   queuedMetaExists,
 } from "./thread-queue-enqueue"
@@ -371,6 +372,40 @@ export function recordDelegation(
     wokenAt: null,
     pending: false,
   })
+}
+
+// A standalone watch is the only link to the coordinator. Keep the subject,
+// its questions and the creator's own messages intact. Removing unsent rows
+// also revokes the queue sender's permit while it prepares a prompt.
+export function detachStandalone(db: Db, userId: string, id: string, hub?: EventHub) {
+  const changed = new Set<string>()
+  const detached = db.atomic(() => {
+    const watches = db.delegationWatchesBySubject(userId, id)
+    if (
+      db.councilMemberBySession(userId, id) ||
+      db.sandboxBySession(id)?.userId === userId ||
+      watches.some((row) => row.kind !== "persona" || row.councilId !== null)
+    )
+      return null
+    if (!watches.length) return false
+    for (const creator of new Set(watches.map((row) => row.creatorSessionId))) {
+      for (const row of db.threadQueue(userId, creator, { internalOnly: true })) {
+        const meta = parseQueueMeta(row.meta)
+        if (meta?.subject !== id || meta.councilId || meta.kind === "notice") continue
+        db.deleteThreadQueueItem(userId, row.id)
+        changed.add(creator)
+      }
+    }
+    db.deleteDelegationWatches(userId, id)
+    return true
+  })
+  if (detached) {
+    holderWoken.delete(`${userId}\0${id}`)
+    for (const sessionId of changed)
+      hub?.emit(userId, { type: "queue.changed", properties: { sessionId } })
+    hub?.emit(userId, { type: "threads.changed" })
+  }
+  return detached
 }
 
 // Dashboard read for the thread list's delegated-busy indicator: every
@@ -1220,6 +1255,10 @@ async function waitingWake(
   for (const row of idleRows) {
     const question = waitingQuestion(db, userId, row.subjectSessionId)
     if (!question) continue
+    // A detach or fork can finish while we verify idle status.
+    if (!db.delegationWatchesBySubject(userId, row.subjectSessionId)
+      .some((live) => live.id === row.id && live.creatorSessionId === creator))
+      continue
     waiting = true
     const key = `${userId}\0${row.subjectSessionId}`
     if (holderWoken.has(key)) continue
