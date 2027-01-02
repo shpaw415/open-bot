@@ -11,6 +11,21 @@
 - **Declare companion plugins.** When calling another plugin's CLI (`ob-plugin-<other>-*`), include its ID and compatible version in [the manifest](manifest.md). Use `dependencies` for a required command and `optionalDependencies` only with a working fallback. Check availability first (`command -v` or `Bun.which`). If missing, explain how to install the required provider or use the optional fallback. `Bun.spawnSync` **throws ENOENT** on a missing binary. Test with the companion absent.
 - Prefer the desktop's built-in `ob-*` CLIs (`ob-media`, `ob-report`, `ob-system1`, `ob-api-key`, `ob-db` for Team Pack shared SQLite DBs, and `ob-plugin modal|fab|presence|notify`) over bundling equivalent code or keys; handle their error JSON gracefully and never print tokens.
 
+## Owner approval for CLI calls and automations
+
+Use one approval path for a desktop plugin's CLI, scheduled jobs and lifecycle hooks. For example, a command and a nightly job that prepare the same customer reply should produce one review card. Keep installation, configuration, secret access and marketplace release consent separate.
+
+**Check support before submitting.** Default to the shared `actionRequests` API when the installed schema, server SDK and host support the declared action. Desktop API 1.13.0 lacks this capability. Never invent manifest fields, SDK calls or CLI flags.
+
+**Older hosts.** Only when support is known to be absent, keep explicit owner confirmation of the exact draft inside the plugin. A CLI can obtain an owner token, so a token alone cannot prove that decision. If the plugin cannot verify owner confirmation, support is uncertain or permission was denied, keep the draft blocked. Never switch flows after submitting a request.
+
+1. **Prepare once.** Persist a stable operation ID before submission. Route the command or automation through the installed plugin's private server. Bind the request to the exact account, action, targets, revision, full values and any media bytes. Reuse the ID for the same operation across triggers. After a lost response, read status by that ID. If status is unknown, stop without resubmitting.
+2. **Return pending.** After registration, a CLI can return `{"ok":true,"status":"pending"}`. Teach the calling skill to point the user to the card and report that approval is pending. Finish the job without polling or waking an agent for approval. Keep unchanged `auto` runs silent. Never expose private inputs, tokens or grants in output.
+3. **Execute once.** Only the owner's explicit action on the protected **Notifications → Agent Requests** card can authorize the native flow. A schedule, `--yes`, an owner token, `ob-ask confirm`, a cron `[ob-ask]` answer, chat, voice or UI automation cannot. Only the reserved server handler may atomically verify and consume the matching unexpired grant immediately before execution. Report completion only after verifying the result.
+4. **Stop safely.** Invalidate before every edit, even if undone. Refusal or expiry ends the request. If execution may have succeeded, keep the outcome uncertain and reconcile it with the provider before any retry. Require proof the original attempt cannot still take effect and fresh owner approval before trying again.
+
+Test both entry points with a fake provider. Cover duplicate and overlapping runs, a lost registration reply followed by another tick, edit and undo, refusal, expiry, and lost execution receipts. Verify zero effects before approval and exactly one for the approved revision.
+
 ## Cron: script over prompt, always
 
 A prompt job pays a full agent turn on every fire — tokens *and* steps, including every "nothing happened" run. The script does the checking, looping, and extracting (curl/jq/CLIs); the agent is woken only for judgment. Declare `{name, everySeconds}` (60–31,536,000) or `{name, cronExpr}` (5-field, **UTC**); `message` is required for `prompt`, `both`, and `auto` (optional when `run: "script"`). Job names are stable identifiers — keep them short and prefixed by purpose.
