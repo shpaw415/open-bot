@@ -7,6 +7,8 @@ description: Create, extend or publish OpenBot plugins under ~/plugins-create/<s
 
 For setup alone, including “help me configure it” after a build, go straight to [plugin configuration](../plugin/configure.md). Skip the build workflow. For a one-time dialog load `ui`. For a modal inside a plugin see the shell surfaces guide below.
 
+**CLI calls and automations.** For desktop plugin actions that need user approval, default to the [owner approval API](tools-cron.md#owner-approval-for-cli-calls-and-automations) (`actionRequests` where supported). A CLI command, cron job or lifecycle hook prepares the action. The owner confirms it in **Notifications → Agent Requests**. Keep routine reads and draft preparation unattended. Check the linked guide for older hosts before choosing a plugin shape.
+
 ## From the user's request to first use
 
 1. **Understand the task.** Read [directive.md](directive.md) first for new builds, including Workers. Check the user's OpenViking preferences. In their language, reflect what they'll be able to do in one sentence. Search with `ob-plugin search <keywords>` and `ob-plugin info <id>`. Offer [reuse](../plugin/install.md) when it fits. Honor explicit requests to build.
