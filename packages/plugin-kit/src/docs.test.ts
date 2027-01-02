@@ -1098,7 +1098,7 @@ describe("docs drift", () => {
     cites(personas, "review council")
     cites(personas, "review.md")
     cites(personas, "Before executing any plugin code")
-    cites(personas, "UI/UX for any dashboard or textbox buttons/renderers")
+    cites(personas, "exactly one Security and one UI/UX reviewer")
     for (const [doc, name] of [
       [creatorIndex, "plugin-creator/SKILL.md"],
       [review, "plugin-creator/review.md"],
@@ -1108,10 +1108,9 @@ describe("docs drift", () => {
     ] as const) {
       if (name !== "plugin-creator/review.md")
         expect(doc, name).toContain("review.md")
-      expect(doc, name).toContain("Security")
-      expect(doc, name).toContain("Good practices")
-      expect(doc, name).toContain("UI/UX")
-      expect(doc, name).toContain("dashboard")
+      expect(doc, name).toContain("exactly one Security and one UI/UX reviewer")
+      expect(doc, name).not.toContain("Good practices")
+      expect(doc, name).not.toContain("Directive reviewer")
     }
     cites(stress, "review.md")
     for (const action of ["start", "finish", "check"]) {

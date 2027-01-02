@@ -138,14 +138,14 @@ describe("plugin-creator seed skill", () => {
     expect(read("testing.md")).toContain("Exercise a real interaction")
   })
 
-  test("creators and Good practices reviewers consider scoped, consented context sharing", () => {
+  test("creators and Security reviewers consider scoped, consented context sharing", () => {
     const read = (file: string) => readFileSync(join(skillDir, file), "utf8")
-    const practices = read("review.md").split("### 2. Good practices")[1]!.split("### 3.")[0]!
-    for (const guide of [index, read("shape.md"), practices, read("testing.md")]) {
+    const security = read("review.md").split("### 1. Security")[1]!.split("### 2.")[0]!
+    for (const guide of [index, read("shape.md"), security, read("testing.md")]) {
       expect(guide).toContain("../intent/SKILL.md")
     }
-    expect(practices).toContain("broken requested handoff")
-    expect(practices).toContain("Leave unrelated capabilities out of the score")
+    expect(security).toContain("broken requested handoff")
+    expect(security).toContain("Leave unrelated capabilities out of the score")
     const intents = read("../intent/SKILL.md")
     for (const topic of ["low-stock.ts", "apps.listIntents", "apps.request", "apps.handle",
       "Declining the return", "../plugin/configure.md"]) {
@@ -296,13 +296,11 @@ describe("plugin-creator seed skill", () => {
     expect(read("pages-theme.md")).toContain("testing.md#test-a-theme-before-installation")
     expect(read("testing.md")).toContain('mode: "theme"')
     expect(read("pages-theme.md")).toContain("x-open-bot-page-token")
-    // review council: security, good practices, conditional UI/UX before using or publishing
+    // The same two reviewers cover every plugin shape.
     const review = read("review.md")
     expect(review).toContain("before installing it onto the desktop for use")
-    expect(review).toContain('--role "Security"')
-    expect(review).toContain('--role "Good practices"')
-    expect(review).toContain('--role "UI/UX"')
-    expect(review).toContain("Whenever the plugin has a dashboard")
+    expect(review.match(/--role "[^"]+"/g)).toEqual(['--role "Security"', '--role "UI/UX"'])
+    expect(review).toContain("without a dashboard, check commands, inputs, outputs and automation")
     expect(review).toContain("read-only")
     expect(review).toContain("Score: 8.5/10")
     expect(review).toContain("Change:")
@@ -359,9 +357,8 @@ describe("plugin-creator seed skill", () => {
     expect(directive).toContain("there is no `slug` field")
     expect(read("testing.md")).toContain("Gate D — Guided tour")
     expect(review).toContain("Guided tour (enforced")
-    // Directive reviewer role in review.md
-    expect(review).toContain('--role "Directive"')
-    expect(review).toContain("DIRECTIVE.md")
+    expect(review).toContain("UI/UX must read `DIRECTIVE.md` whenever present")
+    expect(directive).toContain("UI/UX reads `DIRECTIVE.md`")
     expect(review).toContain("In-dashboard navigation")
     // Cross-plugin app handoff, "Open with...", and inline iframe embedding card
     const handoff = read("apps-handoff.md")
