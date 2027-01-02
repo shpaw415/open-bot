@@ -19,7 +19,15 @@ import Table, {
   TableRow,
 } from "@shpaw415/mui-lite/Table"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import "./plugins.css"
 import AccessibleDialog, { DialogActions } from "./AccessibleDialog"
 import { api } from "./api"
@@ -29,6 +37,8 @@ import { useDirtyFlag } from "./dirty-form"
 import { useMobile } from "./hooks"
 import {
   BugReportIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   DeleteIcon,
   RefreshIcon,
   SearchIcon,
@@ -641,6 +651,74 @@ function InstallDialog({
   )
 }
 
+function InstalledPluginRow({
+  plugin,
+  fr,
+  actions,
+  children,
+}: {
+  plugin: InstalledPluginInfo
+  fr: boolean
+  actions: ReactNode
+  children: ReactNode
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const detailsId = useId()
+  const label = fr ? "Détails" : "Details"
+  const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon
+
+  return (
+    <>
+      <TableRow hover>
+        <TableCell>
+          <PluginHeader plugin={plugin} fr={fr} />
+          <Button
+            type="button"
+            size="small"
+            variant="text"
+            aria-label={`${label} – ${plugin.name}`}
+            aria-expanded={expanded}
+            aria-controls={expanded ? detailsId : undefined}
+            startIcon={<Chevron width={16} height={16} aria-hidden="true" />}
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {label}
+          </Button>
+          {actions}
+        </TableCell>
+        {children}
+      </TableRow>
+      {expanded ? (
+        <TableRow>
+          <TableCell colSpan={5}>
+            <Stack id={detailsId} className="ob-installed-details" spacing={1}>
+              {plugin.description ? <div>{plugin.description}</div> : null}
+              <Typography variant="body2" color="textSecondary">
+                {plugin.author} · {plugin.localPath || plugin.repo}
+              </Typography>
+              <PluginBadges permissions={plugin.permissions} />
+              {plugin.warnings?.length ? (
+                <Alert severity="warning">{plugin.warnings.join(" · ")}</Alert>
+              ) : null}
+              {plugin.setupCommands?.length ? (
+                <pre style={{ whiteSpace: "pre-wrap" }}>
+                  {plugin.setupCommands.join("\n")}
+                </pre>
+              ) : null}
+              {plugin.readme ? (
+                <details>
+                  <summary>README</summary>
+                  <div style={{ whiteSpace: "pre-wrap" }}>{plugin.readme}</div>
+                </details>
+              ) : null}
+            </Stack>
+          </TableCell>
+        </TableRow>
+      ) : null}
+    </>
+  )
+}
+
 function InstalledTable({
   blocked,
   updates,
@@ -719,7 +797,7 @@ function InstalledTable({
         </Stack>
       ) : null}
       <TableContainer sx={{ overflowX: "auto" }}>
-        <Table size="small" stickyHeader>
+        <Table className="ob-installed-table" size="small" stickyHeader>
           <TableHead>
             <TableRow>
               <TableCell>{fr ? "Extension" : "Plugin"}</TableCell>
@@ -780,71 +858,50 @@ function InstalledTable({
                 const rowBusy = blocked || !!actionId
                 const pack = packInstall(plugin, fr)
                 return (
-                  <TableRow key={plugin.id} hover>
-                    <TableCell>
-                      <PluginHeader plugin={plugin} fr={fr} />
-                      <details>
-                        <summary>{fr ? "Détails" : "Details"}</summary>
-                        <p>{plugin.description}</p>
-                        <p>
-                          {plugin.author} · {plugin.localPath || plugin.repo}
-                        </p>
-                        <PluginBadges permissions={plugin.permissions} />
-                        {plugin.warnings?.length ? (
-                          <Alert severity="warning">
-                            {plugin.warnings.join(" · ")}
-                          </Alert>
-                        ) : null}
-                        {plugin.setupCommands?.length ? (
-                          <pre style={{ whiteSpace: "pre-wrap" }}>
-                            {plugin.setupCommands.join("\n")}
-                          </pre>
-                        ) : null}
-                        {plugin.readme ? (
-                          <details>
-                            <summary>README</summary>
-                            <div style={{ whiteSpace: "pre-wrap" }}>
-                              {plugin.readme}
-                            </div>
-                          </details>
-                        ) : null}
-                      </details>
-                      {pluginHasSettings(plugin) ? (
-                        <Button
-                          size="small"
-                          variant="text"
-                          disabled={rowBusy}
-                          data-ob-tour="plugin.settings"
-                          data-tour-owner={plugin.pluginId}
-                          onClick={() => onSettings(plugin)}
-                        >
-                          {fr ? "Paramètres" : "Settings"}
-                        </Button>
-                      ) : null}
-                      {plugin.updateAvailable ? (
-                        <Tip
-                          title={
-                            pack?.updateTitle ??
-                            (fr
-                              ? `Nouvelle version stable disponible — met à jour vers v${plugin.updateAvailable} (relance la configuration et réapplique chaque surface)`
-                              : `New stable version available — updates to v${plugin.updateAvailable} (re-runs setup and re-applies every surface)`)
-                          }
-                        >
+                  <InstalledPluginRow
+                    key={plugin.id}
+                    plugin={plugin}
+                    fr={fr}
+                    actions={
+                      <>
+                        {pluginHasSettings(plugin) ? (
                           <Button
                             size="small"
-                            variant="outlined"
-                            color="primary"
-                            disabled={rowBusy || !!pack}
-                            onClick={() => onUpdate(plugin)}
-                            sx={{ ml: 1 }}
+                            variant="text"
+                            disabled={rowBusy}
+                            data-ob-tour="plugin.settings"
+                            data-tour-owner={plugin.pluginId}
+                            onClick={() => onSettings(plugin)}
                           >
-                            {fr
-                              ? `mettre à jour vers v${plugin.updateAvailable}`
-                              : `update to v${plugin.updateAvailable}`}
+                            {fr ? "Paramètres" : "Settings"}
                           </Button>
-                        </Tip>
-                      ) : null}
-                    </TableCell>
+                        ) : null}
+                        {plugin.updateAvailable ? (
+                          <Tip
+                            title={
+                              pack?.updateTitle ??
+                              (fr
+                                ? `Nouvelle version stable disponible — met à jour vers v${plugin.updateAvailable} (relance la configuration et réapplique chaque surface)`
+                                : `New stable version available — updates to v${plugin.updateAvailable} (re-runs setup and re-applies every surface)`)
+                            }
+                          >
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              color="primary"
+                              disabled={rowBusy || !!pack}
+                              onClick={() => onUpdate(plugin)}
+                              sx={{ ml: 1 }}
+                            >
+                              {fr
+                                ? `mettre à jour vers v${plugin.updateAvailable}`
+                                : `update to v${plugin.updateAvailable}`}
+                            </Button>
+                          </Tip>
+                        ) : null}
+                      </>
+                    }
+                  >
                     <TableCell>
                       <Tip title={plugin.description || plugin.pluginId}>
                         <Typography
@@ -1178,7 +1235,7 @@ function InstalledTable({
                         </Tip>
                       </Stack>
                     </TableCell>
-                  </TableRow>
+                  </InstalledPluginRow>
                 )
               })
             )}
