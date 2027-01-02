@@ -1,6 +1,7 @@
+import { pluginDeliveryId } from "../../../packages/message-sync/plugin-delivery"
 import { isBrowserKeyApproval } from "../../../packages/message-sync/plugin-key"
 
-export type CouncilReceiptTone = "success" | "warning" | "danger"
+export type CouncilReceiptTone = "success" | "warning" | "danger" | "info"
 
 export type CouncilReceiptInfo = {
   title: string
@@ -211,13 +212,21 @@ function parseDeferredRelaunch(
   }
 }
 
-// Automatic council and teammate prompts use the user role. Match the
-// generated wording as well as the header and closing anchor so a user
-// mention, quoted example, or pasted log with commentary stays readable.
+// Automatic prompts use the user role. Match the generated wording as
+// well as the header and closing anchor so a user mention, quoted example,
+// or pasted log with commentary stays readable.
 export function parseCouncilReceipt(
   text: string,
   lang: "en" | "fr" = "fr",
 ): CouncilReceiptInfo | null {
+  const plugin = pluginDeliveryId(text)
+  if (plugin) {
+    return {
+      title: plugin,
+      label: lang === "en" ? "Plugin setup" : "Configuration du plugin",
+      tone: "info",
+    }
+  }
   const { body, staleSnapshot } = stripWakeBanners(text)
   const notice = STALE_NOTICE.exec(body)
   if (notice || body === "[stale snapshot]") {

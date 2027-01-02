@@ -7,6 +7,7 @@ import {
   EXPORT_HEADER,
   TRANSCRIPT,
 } from "../../../packages/message-sync/export"
+import { pluginDeliveryId } from "../../../packages/message-sync/plugin-delivery"
 import {
   isKeyReply,
   keyApprovalIds,
@@ -63,7 +64,7 @@ function userText(text: string) {
       )
     return status ? `[secret request] ${status[1]}` : ""
   }
-  return isInternalPrompt(text) ? "" : text
+  return isInternalPrompt(text) || pluginDeliveryId(text) ? "" : text
 }
 
 function attachment(value: unknown) {

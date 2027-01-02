@@ -4,6 +4,7 @@ import {
   splitScreenHandoff,
   visibleTextParts,
 } from "../../../packages/message-sync/chat-text"
+import { pluginDeliveryId } from "../../../packages/message-sync/plugin-delivery"
 import {
   isBrowserKeyApproval,
   isKeyReply,
@@ -99,7 +100,7 @@ function messageText(message: ChatMessage, history?: readonly ChatMessage[]) {
   // would make it look like a human reply to an unrelated handoff.
   if (message.info?.role === "user" && parts.length > 1) {
     const receipt = parts.join("")
-    if (isBrowserKeyApproval(receipt)) return receipt
+    if (isBrowserKeyApproval(receipt) || pluginDeliveryId(receipt)) return receipt
   }
   return parts.join("\n\n")
 }

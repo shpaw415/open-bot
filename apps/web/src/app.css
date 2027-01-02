@@ -3376,6 +3376,9 @@ body.ob-preview-dragging iframe {
   font-size: 12px;
   line-height: 1.5;
 }
+.ob-council-receipt[data-tone="info"] {
+  --receipt-tone: var(--ob-accent);
+}
 .ob-council-receipt[data-warning],
 .ob-council-receipt[data-tone="warning"] {
   --receipt-tone: var(--ob-warning);

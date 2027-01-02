@@ -10,6 +10,7 @@ import { describe, expect, test } from "bun:test"
 import { act, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { renderToStaticMarkup as renderMarkup } from "react-dom/server"
+import { pluginDeliveryPrompt } from "../../../packages/message-sync/plugin-delivery"
 import { QuestionsProvider } from "./AgentQuestions"
 import { patchSearch, searchParam } from "./back-nav"
 import {
@@ -333,6 +334,20 @@ describe("CouncilTimeline — main-thread parity", () => {
     expect(html).toContain("2 étapes")
     // The work row lands after its turn's bubble, like the main log.
     expect(html.indexOf("found it")).toBeLessThan(html.indexOf("ob-work"))
+  })
+
+  test("a fragmented plugin setup notice has no user bubble or copy action", () => {
+    const text = pluginDeliveryPrompt("stock-tracker")
+    const message = userMsg("delivery", text.slice(0, 25), 1_000)
+    message.parts!.push({ type: "text", text: text.slice(25) })
+    const html = renderToStaticMarkup(
+      <CouncilTimeline messages={[message]} startUserCount={0} lang="en" />,
+    )
+    expect(html).toContain("stock-tracker")
+    expect(html).toContain("Plugin setup")
+    expect(html).not.toContain("ob-bubble-user")
+    expect(html).not.toContain("ob-plugin configure")
+    expect(html).not.toContain("button")
   })
 
   test("a tool-only live turn still shows its running work row", () => {

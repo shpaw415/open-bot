@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { pluginDeliveryPrompt } from "../../../packages/message-sync/plugin-delivery"
 import {
   agentFilePath,
   answerReplyText,
@@ -1027,8 +1028,9 @@ test("resolveScreenOutcome marks handoffs done once the user replies, but ignore
     }),
   ).toBe("later")
 
-  // The screen-capacity and secure-request notices are automatic too.
+  // Automatic notices never stand in for the owner's reply.
   for (const text of [
+    pluginDeliveryPrompt("cadcraft"),
     "[screen] Bounded screen wait timed out without a free slot. Emitted at 2026-12-19T18:10:52.178Z. Retry with ob-thread screen ses_1 --ensure --wait 60 once another thread finishes.",
     "[secret request] sr_3f2504e0-4f89-41d3-9a0c-0305e82c3301: accepted. Emitted at 2026-12-19T18:10:52.178Z. Continue the task. Acceptance does not confirm deployment completion.",
   ]) {

@@ -1,5 +1,6 @@
 import type { Db, InstalledPlugin } from "@open-bot/db"
 import type { PluginManifest } from "@open-bot/plugin-kit"
+import { pluginDeliveryPrompt } from "../../../packages/message-sync/plugin-delivery"
 import { waitingForAnswer } from "./agent-questions"
 import type { EventHub } from "./events"
 import { installationState } from "./plugin-install-receipts"
@@ -193,11 +194,7 @@ function queueWake(db: Db, user: string, session: string, run: Delivery, hub?: E
       db,
       user,
       session,
-      "[plugin delivery] Continue the existing authorized setup of " +
-        run.plugin +
-        ". Read ob-plugin configure " +
-        run.plugin +
-        " --plan --json and plugin/configure.md. Check receipts first. Complete and verify the agreed outcomes. This is not user input or approval.",
+      pluginDeliveryPrompt(run.plugin),
       hub,
       { kind: "plugin", subject: run.id, step: run.step, emittedAt: Date.now() },
     )
