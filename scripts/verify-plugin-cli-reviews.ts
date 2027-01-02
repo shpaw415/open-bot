@@ -211,7 +211,7 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
   for (const id in config.provider)
     config.provider[id].options.apiKey = "fixture"
   writeFileSync(`${configDir}/opencode.json`, JSON.stringify(config))
-  let retryDirective = true
+  let retryUiReport = true
   let requestChanges = false
   let invalidCheckpoint = true
   let retryUiPage = true
@@ -232,11 +232,11 @@ test("real CLI plugin councils use only OpenCode reads", async () => {
       calls.push({ claude, body, tools: data.tools })
       if (
         claude &&
-        retryDirective &&
+        retryUiReport &&
         body.includes("directive-marker") &&
         body.includes("last-read-marker")
       ) {
-        retryDirective = false
+        retryUiReport = false
         return fixtureResponse(claude, "invalid report")
       }
       const ui = body.includes("Independent read-only UI/UX source review")
@@ -400,7 +400,7 @@ requires_openai_auth = true
       })
       assert.deepEqual(
         start.members.map((m) => m.role),
-        ["Security", "Good practices", "UI/UX", "Directive"],
+        ["Security", "UI/UX"],
       )
       assert.ok(start.viewDir, "large inventory must materialize a review view")
       async function waitForMembers(members: { sessionId: string }[]) {
@@ -502,7 +502,7 @@ requires_openai_auth = true
         from,
       })
       assert.deepEqual(resumed.resumedRoles, [
-        providerId === "codex" ? "Security" : "Directive",
+        providerId === "codex" ? "Security" : "UI/UX",
       ])
       await waitForMembers(resumed.members)
       if (providerId === "codex")
@@ -515,7 +515,7 @@ requires_openai_auth = true
         )
       const finished = await pluginCouncil(db, user, { action: "finish", path })
       assert.ok(finished.approvedAt)
-      assert.equal(finished.diagnostics.length, 4)
+      assert.equal(finished.diagnostics.length, 2)
       assert.ok(
         finished.diagnostics.every((d: { score: number }) => d.score === 10),
       )
@@ -524,10 +524,10 @@ requires_openai_auth = true
       for (const c of calls) {
         assert.deepEqual(c.tools, [])
         assert.match(c.body, /manifest-marker/)
-        assert.match(c.body, /Review council: security/)
+        assert.match(c.body, /Review council for Security and UI\/UX/)
         assert.doesNotMatch(c.body, /outside-scope-marker/)
         assert.ok(Buffer.byteLength(c.body) < 512 * 1024)
-        if (c.body.includes("Independent read-only Directive source review"))
+        if (c.body.includes("Independent read-only UI/UX source review"))
           assert.match(c.body, /directive-marker/)
         else assert.doesNotMatch(c.body, /directive-marker/)
       }

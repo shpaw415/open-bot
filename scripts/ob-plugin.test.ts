@@ -4120,7 +4120,7 @@ test("an install receipt whose always-on server is not up names the reason, not 
 test("council history leads with each verdict and show selects a role (#391)", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-council-"))
   try {
-    const role = "Good practices"
+    const role = "Security"
     const blocker = `high: sync: a.ts, ${"e".repeat(1500)}, impact, fix`
     const report = {
       role,
@@ -4157,7 +4157,7 @@ test("council history leads with each verdict and show selects a role (#391)", a
     )
     const history = await run(home, ["council", "history", home], bin)
     expect(history.code, history.stderr).toBe(0)
-    expect(history.stdout).toStartWith("Good practices: changes-requested")
+    expect(history.stdout).toStartWith("Security: changes-requested")
     expect(history.stdout.split("\n")[1]).toContain("membership_changed")
     expect(history.stdout).toContain("[Security] invalid_report · turn_not_done")
     expect(history.stdout).toContain(blocker)
@@ -4269,7 +4269,7 @@ test("ob-plugin council start forwards OPEN_BOT_SESSION_ID and surfaces warnings
         revision: "a".repeat(64),
         members: [
           { role: "Security", sessionId: "m1" },
-          { role: "Good practices", sessionId: "m2" },
+          { role: "UI/UX", sessionId: "m2" },
         ],
         warning: "--from ses_orig did not match the running session (ses_fork)",
       }),

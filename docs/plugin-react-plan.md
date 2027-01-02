@@ -101,7 +101,7 @@ Include the toolchain version in the immutable runtime catalog. Keep old builder
 Apply the [creator workflow](../images/opencode/seed/skills/plugin-creator/SKILL.md) to starters and pilots. These plugin checks are separate from the two plan and code reviewers.
 
 1. Search first, record goals in private `DIRECTIVE.md`, choose the smallest shape and include `CONFIG.md` where required. Strip unused parts.
-2. Before executing plugin code, installing or publishing, require unanimous read-only council approval from Security, Good practices, Directive and UI/UX. Finish and check the council result on the exact snapshot. Every edit restarts review and repeats the ladder.
+2. Before executing plugin code, installing or publishing, require unanimous read-only council approval from Security and UI/UX. Finish and check the council result on the exact snapshot. Every edit restarts review and repeats the ladder.
 3. Run sandboxed typecheck and tests, then `ob-plugin` compat-test, test, validate and doctor. All local gates must pass. Check remote release metadata when published.
 4. Run all four [live simulator gates](../images/opencode/seed/skills/plugin-creator/testing.md) in dev. Check landing, framing and request loops (A), navigation, auth and permissions (B), responsive layouts and themes (C), tour targets and surfaces outside frames (D).
 5. Install locally with `ob-plugin install --path`, verify from the user's seat, stress-test, clean up mock data and recheck the installed revision. Follow the existing development tag and stable release process.
