@@ -1,4 +1,5 @@
 import { pauseDeliveryForMessage } from "./plugin-delivery"
+import { forgetCreatorThread } from "./plugin-creator"
 import { type Db, DEFAULT_AGENT_STEP_CAP, type User } from "@open-bot/db"
 import { waitingQuestion } from "./agent-questions"
 import {
@@ -889,6 +890,7 @@ export async function relayTargetError(
   db: Db,
   user: User,
   targetSessionId: string,
+  distinguishUnavailable = false,
 ): Promise<Response | { base: string; headers: Record<string, string> }> {
   if (db.sandboxBySession?.(targetSessionId))
     return json({ error: "relay target must be an ordinary desktop chat" }, 400)
@@ -898,6 +900,8 @@ export async function relayTargetError(
     `${resolved.base}/session/${encodeURIComponent(targetSessionId)}`,
     { headers: resolved.headers, signal: AbortSignal.timeout(10_000) },
   ).catch(() => null)
+  if (distinguishUnavailable && (!res || res.status >= 500))
+    return json({ error: "desktop unavailable" }, 503)
   if (!res || !res.ok) return json({ error: "session not found" }, 404)
   const row = (await res.json().catch(() => null)) as {
     id?: unknown
@@ -1182,6 +1186,7 @@ export async function cleanupDeletedThread(
   db.clearThreadVikingProject?.(userId, sessionId)
   db.clearThreadQueue(userId, sessionId)
   db.clearThreadQuestions(userId, sessionId)
+  forgetCreatorThread(db, userId, sessionId)
   db.clearThreadTitle(userId, sessionId)
   db.clearThreadDir(userId, sessionId)
   clearThreadNotifyRule(db, userId, sessionId)

@@ -35,6 +35,11 @@ export function useProjectChanges(
       }, 350)
     }
     function add(file: unknown) {
+      // Removing or replacing a checkout can invalidate the directory itself.
+      if (file === root) {
+        paths = null
+        return
+      }
       if (
         !paths ||
         typeof file !== "string" ||

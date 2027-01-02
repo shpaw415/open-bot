@@ -327,6 +327,7 @@ import { useViewerChoice } from "./mobile-vnc/choice"
 import { Viewer } from "./mobile-vnc/Viewer"
 import { PasswordRequest } from "./password-manager/PasswordManager"
 import { PluginDelivery } from "./PluginDelivery"
+import { CreatorCapabilities } from "./CreatorCapabilities"
 import { SecretDock } from "./SecretDock"
 import {
   mergeSandboxSessions,
@@ -9373,11 +9374,9 @@ export function Workspace({
                     overflow: chatDocked ? "hidden" : undefined,
                   }}
                 >
-                  {sessionId &&
-                  (!chatMobile ||
-                    personaName(threadPersona[sessionId]) !== "Assistant" ||
-                    Boolean(openThreadProject)) ? (
+                  {sessionId ? (
                     <Stack
+                      className="ob-creator-header"
                       direction="row"
                       spacing={1}
                       alignItems="center"
@@ -9436,6 +9435,17 @@ export function Workspace({
                           ) : null}
                         </button>
                       ) : null}
+                      {(tab === "chat" || chatDocked) && !sandboxThread && (
+                        <CreatorCapabilities
+                          key={`${me.id}:${sessionId}`}
+                          account={me.id}
+                          session={sessionId}
+                          desktop={desktopMode}
+                          live={live}
+                          reconnects={reconnects}
+                          subscribe={subscribe}
+                        />
+                      )}
                     </Stack>
                   ) : null}
                   {/* Saved drafts appear in the sidebar on wide screens; when

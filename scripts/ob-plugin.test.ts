@@ -458,6 +458,56 @@ test("ob-plugin new writes a manifest and README and registers the project", asy
   }
 })
 
+test("creator capabilities link the exact new or existing checkout without blocking offline use", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-draft-"))
+  try {
+    const dir = join(home, "plugins-create/stock")
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        project: { id: "p", path: dir },
+        projects: [{ id: "p", path: dir }],
+      }),
+    )
+    const body = () => JSON.parse(readFileSync(join(home, "curl.body"), "utf8"))
+    const args = () => readFileSync(join(home, "curl.args"), "utf8")
+    const created = await run(
+      home,
+      ["init", "stock", "--template", "plain"],
+      bin,
+      { OPEN_BOT_SESSION_ID: "ses_live" },
+    )
+    expect(created.code).toBe(0)
+    expect(args()).toContain("/api/plugins/creator-capabilities")
+    expect(body()).toEqual({ session: "ses_live", slug: "stock" })
+    expect(
+      (await run(home, ["project", dir, "--from", "ses_edit"], bin)).code,
+    ).toBe(0)
+    expect(body()).toEqual({ session: "ses_edit", slug: "stock" })
+    const conflict = await run(
+      home,
+      ["project", dir, "--from", "ses_other"],
+      bin,
+      { OPEN_BOT_SESSION_ID: "ses_bound" },
+    )
+    expect(conflict.code).toBe(0)
+    expect(conflict.stderr).toContain("conflicting chat sessions")
+    expect(args()).not.toContain("creator-capabilities")
+    const offline = await run(
+      home,
+      ["new", "offline", "--from", "ses_new", "--template", "plain"],
+      fakeCurl(home, "", true),
+    )
+    expect(offline.code).toBe(0)
+    expect(offline.stderr).toContain("Capabilities unavailable")
+    expect(
+      existsSync(join(home, "plugins-create/offline/open-bot.plugin.json")),
+    ).toBe(true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin new keeps the scaffold when the project entry already exists", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-new-"))
   try {

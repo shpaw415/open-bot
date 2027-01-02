@@ -78,6 +78,14 @@ For a manual checkout, a clone or a registration warning, run `ob-plugin project
 
 The project command returns a nonzero status if it cannot verify the link. A registration failure during creation or installation prints a warning and preserves the files and installation result. Retry only the project command when control is reachable.
 
+## See draft capabilities
+
+In the creation chat, open **Capabilities** beside the project name. The summary follows saved edits, highlights changes in access and lets you switch between drafts in the same chat. Expand **Technical names** for intent names and formats. Loading this summary never runs or installs the plugin.
+
+**Found in code** covers direct registrations the inspector recognizes in declared JavaScript and TypeScript files. Unused code can appear and dynamic registrations can be missed. Outgoing requests are listed separately. **Installed copy** shows the running app's own registrations when visible and available, alongside current service and provider authorizations. A request in the draft grants no access.
+
+`ob-plugin new`, `init` and `project` use the current conversation automatically. Without `OPEN_BOT_SESSION_ID`, add `--from SESSION`. Run `ob-plugin project DIR` in the originating conversation to reconnect a checkout after a move, replacement, expired link or offline scaffold.
+
 ## Create a theme
 
 Run `ob-plugin new evening-star --template theme` or `ob-plugin init evening-star --template theme` on a desktop with plugin API 1.6.0 or newer. Open `~/plugins-create/evening-star/open-bot.plugin.json`. The starter provides a light and dark palette, surface colors, a navigation indicator, a chat mascot and an 8×8 star. The Nightfall pack groups those choices by ID. The other two files are the author and installation guides.

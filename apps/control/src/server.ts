@@ -273,6 +273,7 @@ import { isWorkerPath, missingWorker, workerHttp, type WorkerPilot } from "./wor
 import { handlePluginWebhook } from "./plugin-webhooks"
 import { handlePlugins, instancePublicOrigin, isSecureSameOriginDashboard } from "./plugins"
 import { pauseDeliveryForMessage } from "./plugin-delivery"
+import { handleCreatorCapabilities } from "./plugin-creator"
 import { handleConfiguration } from "./plugin-configuration"
 import { handlePluginStacks, isPluginStacksPath } from "./plugin-stacks"
 import {
@@ -3385,6 +3386,44 @@ async function api(
     url.pathname === "/api/experiences/agent" && req.method === "POST"
   const isCouncilsPath = isCouncilPath(url.pathname)
   const isDelegations = isDelegationsPath(url.pathname)
+  if (url.pathname === "/api/plugins/creator-capabilities") {
+    const agent = req.method === "POST"
+    const resolve = () =>
+      agent ? userFromLlmToken(req, db) : userFrom(req, db)
+    const user = resolve()
+    const headers = { "cache-control": "private, no-store" }
+    if (
+      !user ||
+      user.disabled ||
+      user.mustChangePassword ||
+      (!agent && req.headers.get("x-open-bot-account") !== user.id)
+    )
+      return json({ error: "unauthorized" }, 403, headers)
+    if (
+      (agent || url.searchParams.has("draft")) &&
+      !allowPushRate(`creator:${user.id}`, 180, 60000)
+    )
+      return json({ error: "busy" }, 429, headers)
+    return handleCreatorCapabilities(req, {
+      db,
+      user,
+      hub,
+      current: () => {
+        const now = resolve()
+        return (
+          now?.id === user.id &&
+          now.role === user.role &&
+          !now.disabled &&
+          !now.mustChangePassword
+        )
+      },
+      live: async (id) => {
+        const result = await relayTargetError(db, user, id, true)
+        return result instanceof Response ? result.status : 200
+      },
+    })
+  }
+
   const configure = url.pathname.match(/^\/api\/plugins\/installed\/([a-z0-9-]+)\/configuration$/)
   if (configure || url.pathname === "/api/plugins/configuration") {
     const bearer = req.headers.has("authorization")
