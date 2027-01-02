@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react"
+import Button from "@shpaw415/mui-lite/Button"
+import { useEffect, useId, useState } from "react"
 import type { useEventStream } from "./hooks"
+import { LockIcon } from "./icons"
 
 type Card = {
   run: string
@@ -28,12 +30,20 @@ type Card = {
 }
 type Progress = {
   plugin: string
-  state: "syncing" | "work" | "pending" | "paused" | "blocked" | "uncertain" | "failed"
+  state:
+    | "syncing"
+    | "work"
+    | "pending"
+    | "paused"
+    | "blocked"
+    | "uncertain"
+    | "failed"
   code: string
   failures?: string[]
 }
-export function SetupProgress({ progress, fr }: { progress: Progress[]; fr: boolean }) {
-  const labels = fr
+
+function progressLabels(fr: boolean) {
+  return fr
     ? {
         work: "Configuration en cours",
         syncing: "Synchronisation en cours",
@@ -52,26 +62,40 @@ export function SetupProgress({ progress, fr }: { progress: Progress[]; fr: bool
         uncertain: "Result unconfirmed",
         failed: "Verification failed",
       }
+}
+
+export function SetupProgress({
+  progress,
+  fr,
+}: {
+  progress: Progress[]
+  fr: boolean
+}) {
   if (!progress.length) return null
+  const labels = progressLabels(fr)
   return (
-    <div
-      role="status"
+    <output
+      className="ob-plugin-delivery ob-setup-progress"
       data-ob-ui-protected="true"
-      style={{ maxHeight: "12vh", overflow: "auto", overflowWrap: "anywhere" }}
     >
       {progress.map((item) => (
-        <div key={item.plugin}>
+        <span key={item.plugin}>
           <strong>{item.plugin}</strong> · {labels[item.state]}
           {item.failures?.length
-            ? " · " + item.failures.join(", ")
+            ? ` · ${item.failures.join(", ")}`
             : ["work", "pending"].includes(item.state)
               ? ""
-              : " · " + item.code.replaceAll("_", " ")}
-        </div>
+              : ` · ${item.code.replaceAll("_", " ")}`}
+        </span>
       ))}
-    </div>
+    </output>
   )
 }
+
+function secureDashboard() {
+  return window.isSecureContext && window.top === window.self
+}
+
 type Login = { url: string; code?: string; state: string }
 const endpoint = "/api/plugins/configuration"
 const headers = { "x-open-bot-setup": "1", "content-type": "application/json" }
@@ -90,15 +114,20 @@ export function PluginDelivery({
   const [card, setCard] = useState<Card | null>(null)
   const [revision, refresh] = useState(0)
   useEffect(() => {
+    void reconnects
+    void revision
     let n = 0
     async function load() {
       const stamp = ++n
       try {
-        const res = await fetch(endpoint + "?session=" + encodeURIComponent(sessionId), {
-          headers,
-          cache: "no-store",
-          redirect: "error",
-        })
+        const res = await fetch(
+          `${endpoint}?session=${encodeURIComponent(sessionId)}`,
+          {
+            headers,
+            cache: "no-store",
+            redirect: "error",
+          },
+        )
         const data = res.ok ? await res.json() : null
         if (stamp === n) {
           setCard(data?.card ?? null)
@@ -124,14 +153,31 @@ export function PluginDelivery({
       document.removeEventListener("visibilitychange", visible)
     }
   }, [sessionId, subscribe, reconnects, revision])
+
+  // Fold only the plain waiting message into the open card. Keep failure details in the list.
+  const pending =
+    card &&
+    secureDashboard() &&
+    progress.find(
+      (item) =>
+        item.plugin === card.plugin &&
+        item.state === "pending" &&
+        !item.failures?.length,
+    )
   return (
     <>
-      <SetupProgress progress={progress} fr={fr} />
+      <SetupProgress
+        progress={
+          pending ? progress.filter((item) => item !== pending) : progress
+        }
+        fr={fr}
+      />
       {card ? (
         <SetupCard
           key={card.id}
           fr={fr}
           card={card}
+          pending={!!pending}
           sessionId={sessionId}
           done={() => {
             setCard(null)
@@ -145,29 +191,32 @@ export function PluginDelivery({
 
 export function SetupCard({
   card,
+  pending,
   sessionId,
   fr,
   done,
 }: {
   card: Card
+  pending?: boolean
   sessionId: string
   fr: boolean
   done: () => void
 }) {
+  const titleId = useId()
   const [busy, setBusy] = useState(false)
   const [login, setLogin] = useState<Login>()
   const [error, setError] = useState(false)
   const t = card.target
   const needsSecret =
-    (["secret", "vault", "binding"].includes(card.kind) && card.needsSecret !== false) ||
+    (["secret", "vault", "binding"].includes(card.kind) &&
+      card.needsSecret !== false) ||
     !!(t && !t.active && !t.oauth && t.needsKey)
   useEffect(() => {
     const timer = setTimeout(done, Math.max(1, card.expires - Date.now()))
     return () => clearTimeout(timer)
   }, [card.expires, done])
   async function answer(form: HTMLFormElement, approve: boolean) {
-    if (busy || Date.now() >= card.expires || !window.isSecureContext || window.top !== window.self)
-      return
+    if (busy || Date.now() >= card.expires || !secureDashboard()) return
     const data = new FormData(form)
     setBusy(true)
     setError(false)
@@ -186,7 +235,10 @@ export function SetupCard({
             ? {
                 secret: data.get("private"),
                 ...Object.fromEntries(
-                  (card.fields ?? []).map((f) => [f.id, data.get("key-" + f.id)]),
+                  (card.fields ?? []).map((f) => [
+                    f.id,
+                    data.get(`key-${f.id}`),
+                  ]),
                 ),
                 binding: data.get("binding"),
                 destination: data.get("destination"),
@@ -212,9 +264,13 @@ export function SetupCard({
       setBusy(false)
     }
   }
-  if (!window.isSecureContext || window.top !== window.self)
+  if (!secureDashboard())
     return (
-      <div role="alert" data-ob-ui-protected="true">
+      <div
+        className="ob-question ob-plugin-delivery"
+        role="alert"
+        data-ob-ui-protected="true"
+      >
         {fr
           ? "Ouvrez le tableau de bord sécurisé pour continuer."
           : "Open the secure dashboard to continue."}
@@ -222,28 +278,33 @@ export function SetupCard({
     )
   return (
     <form
+      className="ob-question ob-plugin-delivery"
+      lang={fr ? "fr" : "en"}
+      aria-labelledby={titleId}
+      aria-busy={busy}
       data-ob-ui-protected="true"
       autoComplete="off"
       onSubmit={(e) => e.preventDefault()}
-      style={{
-        padding: 12,
-        border: "1px solid currentColor",
-        borderRadius: 12,
-        display: "grid",
-        gap: 8,
-        maxHeight: "40vh",
-        overflow: "auto",
-        overflowWrap: "anywhere",
-      }}
     >
-      <strong>
-        {fr ? "Configuration privée" : "Private setup"} · {card.plugin} · {card.input}
-      </strong>
+      <header>
+        <h3 id={titleId}>
+          <span>
+            <LockIcon width={18} height={18} />
+            {fr ? "Configuration privée" : "Private setup"}
+          </span>
+          <small>
+            {card.plugin} · {card.input}
+          </small>
+        </h3>
+        {pending && <output>{progressLabels(fr).pending}</output>}
+      </header>
       {card.kind === "owner" && (
         <div>
-          {fr
-            ? "Avez-vous observé ce résultat dans le module installé ?"
-            : "Did you observe this result in the installed plugin?"}{" "}
+          <strong>
+            {fr
+              ? "Avez-vous observé ce résultat dans le module installé ?"
+              : "Did you observe this result in the installed plugin?"}
+          </strong>
           <q>{card.outcome}</q>
         </div>
       )}
@@ -258,8 +319,10 @@ export function SetupCard({
       {card.consumers && (
         <div>
           {card.shared && (fr ? "Clé partagée. " : "Shared key. ")}
-          {fr ? "Modules ayant accès à la clé" : "Plugins with access to this key"} ·{" "}
-          {card.consumers.join(", ")}
+          {fr
+            ? "Modules ayant accès à la clé"
+            : "Plugins with access to this key"}{" "}
+          · {card.consumers.join(", ")}
         </div>
       )}
       {t && (
@@ -267,7 +330,8 @@ export function SetupCard({
           {fr
             ? "Autoriser et envoyer un test pouvant entraîner des frais"
             : "Authorize and send a test that may incur charges"}{" "}
-          · {t.protocol} · {t.baseUrl} {t.image} {t.command && JSON.stringify(t.command)}
+          · {t.protocol} · {t.baseUrl} {t.image}{" "}
+          {t.command && JSON.stringify(t.command)}
         </div>
       )}
       {login && (
@@ -281,13 +345,16 @@ export function SetupCard({
       {card.kind === "binding" && (
         <>
           <label>
-            {fr ? "Identifiant" : "Binding ID"} <input name="binding" required />
+            {fr ? "Identifiant" : "Binding ID"}{" "}
+            <input name="binding" required />
           </label>
           <label>
             Destination <input name="destination" required />
           </label>
           <label>
-            {fr ? "Droits séparés par des virgules" : "Comma-separated permissions"}{" "}
+            {fr
+              ? "Droits séparés par des virgules"
+              : "Comma-separated permissions"}{" "}
             <input name="permissions" required />
           </label>
         </>
@@ -301,7 +368,7 @@ export function SetupCard({
         <label key={f.id}>
           {f.label}{" "}
           <input
-            name={"key-" + f.id}
+            name={`key-${f.id}`}
             type={f.secret ? "password" : "text"}
             autoComplete="off"
             maxLength={4096}
@@ -312,7 +379,12 @@ export function SetupCard({
       {card.replaceKey && t?.active && t.needsKey && !t.oauth && (
         <label>
           {fr ? "Nouvelle clé facultative" : "Replacement key (optional)"}{" "}
-          <input name="private" type="password" autoComplete="new-password" maxLength={4096} />
+          <input
+            name="private"
+            type="password"
+            autoComplete="new-password"
+            maxLength={4096}
+          />
         </label>
       )}
       {needsSecret && (
@@ -334,28 +406,38 @@ export function SetupCard({
             : "Result unconfirmed. Check status before retrying."}
         </div>
       )}
-      <div style={{ display: "flex", gap: 12 }}>
-        <button
+      <footer>
+        <Button
           type="button"
+          variant="outlined"
+          color="error"
           disabled={busy}
           onClick={(e) => {
-            const form = e.currentTarget.form
-            if (e.isTrusted && form && form.reportValidity()) void answer(form, true)
-          }}
-        >
-          {login ? (fr ? "Vérifier la connexion" : "Check sign-in") : fr ? "Confirmer" : "Confirm"}
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={(e) => {
-            const form = e.currentTarget.form
+            const form = e.currentTarget.closest("form")
             if (e.isTrusted && form) void answer(form, false)
           }}
         >
           {fr ? "Refuser" : "Decline"}
-        </button>
-      </div>
+        </Button>
+        <Button
+          type="button"
+          variant="contained"
+          disabled={busy}
+          onClick={(e) => {
+            const form = e.currentTarget.closest("form")
+            if (e.isTrusted && form && form.reportValidity())
+              void answer(form, true)
+          }}
+        >
+          {login
+            ? fr
+              ? "Vérifier la connexion"
+              : "Check sign-in"
+            : fr
+              ? "Confirmer"
+              : "Confirm"}
+        </Button>
+      </footer>
     </form>
   )
 }

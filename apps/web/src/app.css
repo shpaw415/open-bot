@@ -3951,13 +3951,13 @@ html[data-theme="light"] .ob-council-receipt-label {
   accent-color: var(--ob-accent);
 }
 
-.ob-question textarea {
+.ob-question textarea,
+.ob-plugin-delivery input {
   display: block;
   box-sizing: border-box;
   margin-top: 6px;
   padding: 10px;
   width: 100%;
-  resize: vertical;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -3966,11 +3966,82 @@ html[data-theme="light"] .ob-council-receipt-label {
   border: 1px solid var(--ob-border);
 }
 
+.ob-question textarea {
+  resize: vertical;
+}
+
 .ob-question footer {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* Protected plugin setup sits above the composer, outside the scrolling log. */
+.ob-plugin-delivery {
+  box-sizing: border-box;
+  margin: 8px auto;
+  /* Leave room for wrapped phone prompts and never take more than half the pane. */
+  max-height: min(50cqh, max(40dvh, 18rem));
+  overflow: auto;
+  scroll-padding-block: 8px;
+  overflow-wrap: anywhere;
+  color: var(--ob-text);
+}
+
+.ob-setup-progress {
+  display: grid;
+  gap: 4px;
+  max-height: min(12dvh, 12cqh);
+}
+
+.ob-plugin-delivery header,
+.ob-plugin-delivery h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.ob-plugin-delivery header {
+  justify-content: space-between;
+}
+
+.ob-plugin-delivery h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.ob-plugin-delivery h3 span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ob-plugin-delivery h3 svg,
+.ob-plugin-delivery a {
+  color: var(--ob-accent);
+}
+
+.ob-setup-progress,
+.ob-plugin-delivery :is(small, output) {
+  color: var(--ob-text-2);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.ob-plugin-delivery q {
+  display: block;
+  margin-top: 4px;
+  white-space: pre-wrap;
+  color: var(--ob-text-2);
+}
+
+.ob-plugin-delivery[role="alert"],
+.ob-plugin-delivery [role="alert"] {
+  color: var(--ob-danger);
 }
 
 .ob-guard-meta {
@@ -5266,8 +5337,11 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   background: color-mix(in srgb,var(--ob-accent) 8%,var(--ob-surface));
   border-color: var(--ob-accent);
 }
+.ob-plugin-delivery,
 .ob-chat-paper:not(.ob-chat-docked) .ob-composer:not(.ob-composer-slim) {
   width: min(var(--ob-chat-column), calc(100% - clamp(16px,5cqw,48px)));
+}
+.ob-chat-paper:not(.ob-chat-docked) .ob-composer:not(.ob-composer-slim) {
   margin-bottom: clamp(8px, 2cqw, 20px);
   box-shadow: 0 3px 14px #14274a0d;
 }
@@ -5295,6 +5369,7 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   .ob-starters { grid-template-columns: 1fr; gap: 8px; width: min(100%, 360px); margin-inline: auto; }
   .ob-starters button { justify-content: space-between; padding-inline: 16px; }
   .ob-welcome:has(.ob-starters) { width: min(100%, 360px); }
+  .ob-plugin-delivery button,
   .ob-chat-paper .ob-composer-row button { min-height: 44px; min-width: 44px; }
   .ob-mobile-model .ob-composer-picker-label { font-size: 14px; }
 }
@@ -5378,6 +5453,7 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
 [role=dialog]:has(.ob-thread-settings) { background: var(--ob-surface) !important; border-radius: 18px; }
 .ob-thread-settings { margin-bottom: 14px; }
 @container (height < 525px) {
+  .ob-question.ob-plugin-delivery { padding-block: 10px; }
   .ob-welcome { gap: 8px; padding: 4px 0; }
   .ob-welcome img, .ob-welcome-logo { width: 38px; height: 38px; }
 }
@@ -5385,6 +5461,7 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   .ob-welcome img, .ob-welcome-logo { display: none; }
 }
 
+.ob-chat-docked .ob-plugin-delivery,
 .ob-chat-docked .ob-composer {
   width: 100%;
 }
@@ -5578,9 +5655,14 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
 .ob-composer-slim {
   border-radius: 999px;
   margin-bottom: 8px;
+}
+
+.ob-plugin-delivery:has(~ .ob-composer-slim),
+.ob-composer-slim {
   width: min(var(--ob-chat-column), calc(100% - 16px));
 }
 
+.ob-chat-docked .ob-plugin-delivery:has(~ .ob-composer-slim),
 .ob-chat-docked .ob-composer-slim {
   width: calc(100% - 16px);
 }
