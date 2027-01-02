@@ -1114,6 +1114,27 @@ html[data-theme="light"] .ob-status-danger {
   }
 }
 
+.ob-installed-table th {
+  white-space: nowrap;
+}
+
+.ob-installed-details {
+  /* Long metadata must not participate in sizing the summary columns. */
+  contain: inline-size;
+  padding-block: 8px;
+}
+
+.ob-installed-details .MUI_Chip_Root._small {
+  height: auto;
+  min-height: 24px;
+  padding-block: 2px;
+  white-space: normal;
+}
+
+.ob-installed-details .MUI_Chip_Content {
+  white-space: normal;
+}
+
 /* Responsive InstalledTable collapse (replaces inline <style> with theme-safe borders) */
 @container (max-width: 740px) {
   .ob-plugin-manager table,

@@ -54,7 +54,15 @@ test("the installed table names the pack state of an install and leaves removal 
     if (url.startsWith("/api/plugins/installed")) {
       return Response.json({
         plugins: [
-          install({ pluginId: "mine", name: "Mine" }),
+          install({
+            pluginId: "mine",
+            name: "Mine",
+            description: "Weather forecasts",
+            permissions: ["Adds vault keys: weather-api-key"],
+            setupCommands: ["weather setup"],
+            warnings: ["Requires setup"],
+            readme: "Weather guide",
+          }),
           // A pack provides this one.
           install({
             pluginId: "held",
@@ -98,6 +106,36 @@ test("the installed table names the pack state of an install and leaves removal 
     // Each state is named on its row, and an ordinary install is not.
     expect(host.textContent).toContain("Pack d’équipe")
     expect(host.textContent).toContain("Pack retiré")
+
+    // Each install expands below its own controls, across the entire table.
+    const mine = labelled("Détails – Mine")
+    const held = labelled("Détails – Held")
+    if (!mine || !held) throw new Error("Missing plugin details buttons")
+    expect(mine.getAttribute("aria-expanded")).toBe("false")
+    await act(async () => mine.click())
+    const row = mine.closest("tr")
+    const details = document.getElementById(
+      mine.getAttribute("aria-controls") ?? "",
+    )
+    if (!details) throw new Error("Missing expanded plugin details")
+    expect(row?.nextElementSibling).toBe(details.closest("tr"))
+    expect(details.closest("td")?.colSpan).toBe(5)
+    expect(details.textContent).toContain("Weather forecasts")
+    expect(details.textContent).toContain("Adds vault keys: weather-api-key")
+    expect(details.textContent).toContain("Requires setup")
+    expect(details.querySelector("pre")?.textContent).toContain("weather setup")
+    expect(details.querySelector("details")?.textContent).toContain(
+      "Weather guide",
+    )
+    expect(toggle("Activer Mine")?.closest("tr")).toBe(row)
+    await act(async () => held.click())
+    expect(mine.getAttribute("aria-expanded")).toBe("true")
+    expect(held.getAttribute("aria-controls")).not.toBe(
+      mine.getAttribute("aria-controls"),
+    )
+    await act(async () => mine.click())
+    expect(details.isConnected).toBe(false)
+    expect(held.getAttribute("aria-expanded")).toBe("true")
 
     // Removing: the pack's while it provides the install, this account's
     // once the pack is gone.
