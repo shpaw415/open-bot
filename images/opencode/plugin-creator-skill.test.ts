@@ -76,6 +76,17 @@ describe("plugin-creator seed skill", () => {
     expect(review).toContain("six correction rounds per request")
     expect(review).toContain("Never request another cycle")
     expect(review).toContain("--new-request")
+    for (const guide of [index, review]) {
+      expect(guide).toContain("ob-plugin council continue DIR --from SESSION")
+      expect(guide).toContain("--until-done")
+    }
+    expect(review).toContain("continue puis installe")
+    expect(review).toContain("fresh, explicit user instruction")
+    expect(review).toContain("Never issue `council continue` on a wake")
+    expect(review).toContain("even at a correction pause")
+    expect(review).toContain("Two consecutive stalls still pause work")
+    for (const file of ["testing.md", "../plugin/configure.md", "../stress-test/SKILL.md"])
+      expect(read(file)).toContain("review.md#continue-a-paused-review")
     expect(index).toContain("Stop on pause")
     expect(read("testing.md")).toContain("before batching corrections")
     expect(read("../stress-test/SKILL.md")).toContain("share the original correction budget")

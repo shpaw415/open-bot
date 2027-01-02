@@ -45,6 +45,9 @@ Usage:
                                       requires a complete CONFIG.md and warns on JavaScript and personal information
    ob-plugin council start DIR --from SESSION [--effort minimal|medium|high] [--new-request]
                                       each role needs 7, 8.5 or 10/10. Use --new-request only for a new dashboard task
+   ob-plugin council continue DIR --from SESSION [--until-done]
+                                      before edits, renew paused corrections on fresh user direction in the original chat
+                                      --until-done allows further rounds with progress only when explicitly requested
    ob-plugin council finish DIR [--rebind ROLE=SESSION] [--resume] [--json]   verify scores before ob-thread council close NAME
    ob-plugin council resume DIR       rerun only missing or unapproved review roles for this revision
    ob-plugin council show DIR [--role ROLE] [--json]   read full reports or the stored receipt
@@ -391,6 +394,8 @@ council_reports() {
 council_progress() {
   jq -r '.progress // empty |
     "Corrections used \(.corrections) · remaining \(.remaining) · consecutive stalls \(.stalled)",
+    (if .continuation then "Continuation: \(.continuation)\(if .renewed then " · ready for corrections" else "" end)" else empty end),
+    (if .renewable and .stop == null then "Finish the approved handoff. Further repairs need user direction and council continue before edits." else empty end),
     (.message // empty),
     (.findings // empty | to_entries[] |
       if .key == "truncated" then (if .value then "Finding list truncated" else empty end)
@@ -1241,7 +1246,7 @@ case "$cmd" in
   council)
     caction="${1:-}"
     case "$caction" in
-      start|finish|show|history)
+      start|continue|finish|show|history)
         [ "$#" -ge 2 ] || { usage; exit 2; }
         ;;
       resume|check|test)
@@ -1257,24 +1262,34 @@ case "$cmd" in
       cfrom=""
       cresume=false
       cnew=false
+      cuntil=false
       crebind='{}'
       crole=""
       cjson=false
       ceffort=""
-      if [ "$caction" = start ]; then
+      if [ "$caction" = start ] || [ "$caction" = continue ]; then
         shift 2
         while [ "$#" -gt 0 ]; do
           if [ "$1" = --new-request ]; then
-            [ "$cnew" = false ] || { usage; exit 2; }
+            [ "$caction" = start ] && [ "$cnew" = false ] || { usage; exit 2; }
             cnew=true
+            shift
+            continue
+          fi
+          if [ "$1" = --until-done ]; then
+            [ "$caction" = continue ] && [ "$cuntil" = false ] || { usage; exit 2; }
+            cuntil=true
             shift
             continue
           fi
           [ "$#" -ge 2 ] && [ -n "$2" ] || { usage; exit 2; }
           case "$1" in
-            --from) [ -z "$cfrom" ] || { usage; exit 2; }; cfrom="$2" ;;
+            --from)
+              [ -z "$cfrom" ] && [ "${2#-}" = "$2" ] || { usage; exit 2; }
+              cfrom="$2"
+              ;;
             --effort)
-              [ -z "$ceffort" ] || { usage; exit 2; }
+              [ "$caction" = start ] && [ -z "$ceffort" ] || { usage; exit 2; }
               case "$2" in
                 minimal|medium|high) ceffort="$2" ;;
                 *) usage; exit 2 ;;
@@ -1284,7 +1299,7 @@ case "$cmd" in
           esac
           shift 2
         done
-        [ -n "$cfrom" ] || [ -n "${OPEN_BOT_SESSION_ID:-}" ] || { usage; exit 2; }
+        [ -n "$cfrom" ] || { [ "$caction" = start ] && [ -n "${OPEN_BOT_SESSION_ID:-}" ]; } || { usage; exit 2; }
       elif [ "$caction" = history ]; then
         if [ "$#" -eq 3 ] && [ "$3" = --json ]; then
           cjson=true
@@ -1338,6 +1353,7 @@ case "$cmd" in
         --arg caller "$caller" \
         --argjson resume "$cresume" \
         --argjson newRequest "$cnew" \
+        --argjson untilDone "$cuntil" \
         --argjson rebind "$crebind" \
         '{action:$action,path:$path,from:$from}
          + (if $effort != "" then {effort:$effort} else {} end)
@@ -1345,6 +1361,7 @@ case "$cmd" in
          + (if $caller != "" then {callerSessionId:$caller} else {} end)
          + (if $resume then {resume:true} else {} end)
          + (if $newRequest then {newRequest:true} else {} end)
+         + (if $untilDone then {untilDone:true} else {} end)
          + (if ($rebind | length) > 0 then {rebind:$rebind} else {} end)')
       out=$(request POST /api/plugins/council "$body" 100)
       if [ "$cjson" = true ] && printf '%s' "$out" | jq -e '.error and .progress' >/dev/null 2>&1; then
@@ -1356,7 +1373,12 @@ case "$cmd" in
       if [ -n "$warning" ]; then
         echo "ob-plugin: $warning" >&2
       fi
-      if [ "$caction" = history ]; then
+      if [ "$caction" = continue ]; then
+        printf '%s\n' "$out" | jq -e --argjson untilDone "$cuntil" \
+          'select(.continued == true and .revision and .effort and .progress.renewed == true and
+            .progress.continuation == (if $untilDone then "until-done" else "once" end))'
+        exit $?
+      elif [ "$caction" = history ]; then
         printf '%s\n' "$out" | jq -e 'select(.rounds|type=="array")' >/dev/null || exit 1
         if [ "$cjson" = true ]; then
           printf '%s\n' "$out" | jq .

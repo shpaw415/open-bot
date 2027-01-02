@@ -4170,6 +4170,43 @@ test("council displays the stop reason and finding IDs, including on a failed fi
   }
 })
 
+test("council continue sends a separate request and requires confirmed renewal at the requested scope", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-continue-"))
+  try {
+    const base = ["council", "continue", home]
+    const args = [...base, "--from", "ses_creator"]
+    const receipt = {
+      revision: "abc", effort: "high", continued: true,
+      progress: { continuation: "once", renewed: true, remaining: 6 },
+    }
+    const bin = fakeCurl(home, JSON.stringify(receipt))
+    const env = { OPEN_BOT_SESSION_ID: "ses_creator" }
+    const payload = () => JSON.parse(readFileSync(join(home, "curl.body"), "utf8"))
+    const body = { action: "continue", path: home, from: "ses_creator", callerSessionId: "ses_creator" }
+    const granted = await run(home, args, bin, env)
+    expect(granted.code).toBe(0)
+    expect(JSON.parse(granted.stdout)).toEqual(receipt)
+    expect(payload()).toEqual(body)
+    const ongoing = [...args, "--until-done"]
+    expect((await run(home, ongoing, bin, env)).code).not.toBe(0)
+    receipt.progress.continuation = "until-done"
+    fakeCurl(home, JSON.stringify(receipt))
+    expect((await run(home, ongoing, bin, env)).code).toBe(0)
+    expect(payload()).toEqual({ ...body, untilDone: true })
+    fakeCurl(home, JSON.stringify({ error: "Fresh user direction required", code: "review_request_required" }))
+    const denied = await run(home, args, bin, env)
+    expect(denied.code).toBe(1)
+    expect(denied.stderr).toContain("Fresh user direction required")
+    for (const invalid of [
+      base, [...base, "--from", "--until-done"], [...args, "--from", "other"],
+      [...args, "--effort", "minimal"], [...args, "--new-request"], [...args, "--resume"],
+      [...ongoing, "--until-done"], ["council", "start", home, "--until-done"],
+    ]) expect((await run(home, invalid, bin, env)).code).toBe(2)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin council start forwards OPEN_BOT_SESSION_ID and surfaces warnings", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-council-"))
   try {

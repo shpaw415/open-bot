@@ -64,6 +64,10 @@ When you ask Plugin Creator to build a plugin, it summarizes the plan and starts
 
 Use the recorded level for each new revision. Each reviewer must reach 7/10 for `minimal`, 8.5/10 for `medium` or 10/10 for `high`. Omitting the flag starts a high-effort review. A required fix always stops approval. Read the requested changes, batch corrections and restart review after edits. Use `--json` on `finish`, `show` or `history` for machine-readable output.
 
+When creation pauses after six corrections or two rounds without progress, reply in the same chat. **Continue** allows six more corrections. **Continue until done** allows further sets of six while reviews keep improving. This can use more AI tokens. Two consecutive rounds without progress still pause work, and you can ask to continue again. Your review target stays the same. Installation and publication keep their own approvals.
+
+On explicit user direction the agent runs `ob-plugin council continue DIR --from SESSION` before editing the closed, reviewed checkout. Add `--until-done` only for an ongoing request. Each new revision needs a fresh review. Use `ob-plugin council resume DIR` for a single targeted recovery on unchanged source before a pause.
+
 For publication, declare other plugins in `dependencies` or, for integrations with a working fallback, `optionalDependencies`. Set `compatibility.minApiVersion` to at least `1.3.0`. Check each provider with `ob-plugin info ID`. An approved listing must have a stable release matching the exact version or range with review status `pass`. Publish missing providers first.
 
 ## Dashboard projects

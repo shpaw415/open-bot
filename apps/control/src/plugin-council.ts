@@ -29,9 +29,12 @@ import { opencodeExec } from "./docker"
 import { stepLimitReached, turnSteps } from "./effort"
 import { HttpError } from "./http-error"
 import {
+  claimReviewRequest,
   findingInstructions,
   nextReviewPolicy,
   recordReviewAttempt,
+  releaseReviewRequest,
+  renewReview,
   type ReviewPolicy,
   reviewProgress,
 } from "./plugin-review-progress"
@@ -896,15 +899,12 @@ async function dispatchReview(
   if (!result.ok) throw new Error("review dispatch refused")
 }
 
-async function start(
+async function reviewCreator(
   db: Db,
   user: User,
-  source: PluginRevision,
   from: string,
   callerSessionId: string,
   daemon: Daemon,
-  effort: ReviewEffort,
-  newRequest: boolean,
 ) {
   const { base, headers } = daemon
   const resolved = await resolveDelegationCreator(base, headers, from, {
@@ -919,15 +919,73 @@ async function start(
         (resolved.creator === from || (!from && Boolean(callerSessionId)))))
   if (!ok || !resolved.creator)
     refusal(resolved.warning ?? "Provide a live coordinating chat session")
-  const creatorId = resolved.creator
+  return { creatorId: resolved.creator, warning: resolved.warning }
+}
+
+// Reviewer sessions are dedicated to one revision. Never use continuation
+// to replace a reviewer stopped by the watchdog, even after a late report.
+function checkReviewStops(db: Db, userId: string, row: Review) {
+  if (row.members.some((m) => db.latestStoppedWatchdogFinding(userId, m.sessionId)))
+    throw new HttpError(409, "Follow the watchdog instructions. Do not retry this review.", "review_watchdog")
+}
+
+async function continueReview(
+  db: Db,
+  user: User,
+  source: PluginRevision,
+  from: string,
+  callerSessionId: string,
+  daemon: Daemon,
+  untilDone: boolean,
+) {
+  const { creatorId, warning } = await reviewCreator(db, user, from, callerSessionId, daemon)
+  if (warning || creatorId !== from || (callerSessionId && callerSessionId !== creatorId))
+    throw new HttpError(409, "Continue in the original coordinating chat.", "review_coordinator")
+  // No reviewer dispatch or source approval. Re-read after resolving the
+  // caller, then persist the claim and permission to edit together.
+  return db.atomic(() => {
+    const row = reviews(db, user.id).find((r) => r.path === source.path)
+    if (!row || row.revision !== source.revision || row.creatorId !== creatorId)
+      throw new HttpError(409, "Continue the reviewed checkout in its original chat before editing.", "review_continuation")
+    if (db.councilById(row.councilId, user.id))
+      throw new HttpError(409, `First run ob-thread council close ${row.name}`, "review_open")
+    checkReviewStops(db, user.id, row)
+    renewReview(db, user.id, row, untilDone)
+    save(db, user.id, row)
+    return {
+      continued: true,
+      path: row.path,
+      revision: row.revision,
+      effort: row.effort,
+      progress: reviewProgress(row),
+    }
+  })
+}
+
+async function start(
+  db: Db,
+  user: User,
+  source: PluginRevision,
+  from: string,
+  callerSessionId: string,
+  daemon: Daemon,
+  effort: ReviewEffort,
+  newRequest: boolean,
+) {
+  const { base, headers } = daemon
+  const { creatorId, warning } = await reviewCreator(db, user, from, callerSessionId, daemon)
   const model = await modelForReview(db, user, creatorId, daemon)
   const previous = reviews(db, user.id).find((r) => r.path === source.path)
   if (previous && db.councilById(previous.councilId, user.id))
     refusal(
       `Review already open: ${previous.name}; inspect its status before starting another`,
     )
-  const policy = nextReviewPolicy(db, user.id, creatorId, previous, newRequest)
-  if (previous?.viewDir) await discardReviewView(user.id, previous.viewDir)
+  const policy = nextReviewPolicy(previous, newRequest)
+  if (policy.continuation && previous) {
+    if (previous.creatorId !== creatorId || previous.effort !== effort)
+      throw new HttpError(409, "Keep the original coordinator and review effort when continuing.", "review_continuation")
+    checkReviewStops(db, user.id, previous)
+  }
   const prior = historyRound(previous)
   // Archive failure codes for display only. A failed turn supplies no
   // findings, prior comparison or authority to a new review.
@@ -965,9 +1023,15 @@ async function start(
     createdAt: Date.now(),
   }
   let viewDir: string | undefined
-  db.createCouncil(council)
+  let reserved: number | undefined
+  let dispatched = false
   const members: Member[] = []
   try {
+    const last = previous?.policy
+    if (newRequest && last)
+      reserved = db.atomic(() => claimReviewRequest(db, user.id, creatorId, last.completedAt ?? last.startedAt))
+    if (previous?.viewDir) await discardReviewView(user.id, previous.viewDir)
+    db.createCouncil(council)
     const view = await materializeCouncilReviewView(user.id, nonce, source)
     viewDir = view.viewDir
     const inventoryPages = view.inventoryPages
@@ -1036,11 +1100,12 @@ async function start(
         ),
       ),
     )
+    dispatched = sent.some((result) => result.status === "fulfilled")
     if (sent.some((result) => result.status === "rejected")) {
       // If at least one reviewer started, save the review record and keep
       // viewDir intact so live reviewers can read it and council close /
       // finish --resume can reconcile cleanly.
-      if (sent.some((result) => result.status === "fulfilled")) {
+      if (dispatched) {
         policy.dispatchFailures = members.filter((_, i) => sent[i].status === "rejected").map(m => m.sessionId)
         save(db, user.id, row)
         throw new HttpError(
@@ -1064,9 +1129,11 @@ async function start(
       previousRounds: history.length,
       progress: reviewProgress(row),
       changed: compare ? changed : null,
-      ...(resolved.warning ? { warning: resolved.warning } : {}),
+      ...(warning ? { warning } : {}),
     }
   } catch (caught) {
+    if (reserved !== undefined && !dispatched)
+      db.atomic(() => releaseReviewRequest(db, user.id, creatorId, reserved!))
     if (caught instanceof HttpError && caught.code === "review_start") throw caught
     discardUnsent(db, user.id, members, council.id)
     await discardReviewView(user.id, viewDir)
@@ -1614,6 +1681,13 @@ async function resumeMissingRoles(
   options?: FinishOptions,
 ) {
   const progress = reviewProgress(row)
+  if (progress?.renewed)
+    throw new HttpError(
+      409,
+      "Corrections are authorized. Fix the outstanding issues, then start a fresh council at the recorded effort.",
+      "review_continued",
+      { progress },
+    )
   if (progress && !progress.canResume)
     throw new HttpError(
       409,
@@ -1631,6 +1705,11 @@ async function resumeMissingRoles(
       db,
       userId: user.id,
     }).catch(() => null)
+    if (row.policy?.continuation) {
+      if (!resolved?.creator || resolved.creator !== row.creatorId)
+        throw new HttpError(409, "Only the original coordinator can recover this review.", "review_coordinator")
+      checkReviewStops(db, user.id, row)
+    }
     if (resolved?.creator) creatorId = resolved.creator
   }
   const model = await modelForReview(db, user, creatorId ?? "", daemon)
@@ -1942,7 +2021,9 @@ async function finish(
     throw new HttpError(
       409,
       `Review council ${row.name} is already closed without complete recorded approvals (${formatDiagnosticSummary(diagnostics)}). ` +
-        (progress?.canResume === false
+        (progress?.renewed
+          ? "Corrections are authorized. Fix the outstanding issues and start a fresh council."
+          : progress?.canResume === false
           ? "Recovery already used. Inspect council history before editing."
           : `Run ob-plugin council finish ${row.path} --resume to rerun only missing roles.`),
       "review_membership_changed",
@@ -2526,6 +2607,15 @@ export async function pluginCouncil(
   body: Record<string, unknown>,
 ) {
   const path = String(body.path ?? "")
+  if (body.untilDone !== undefined &&
+      (body.action !== "continue" || typeof body.untilDone !== "boolean"))
+    throw new HttpError(400, "Only continue accepts untilDone as a boolean", "review_continuation")
+  if (body.action === "continue" && (
+    typeof body.from !== "string" || !body.from.trim() ||
+    (body.callerSessionId !== undefined && typeof body.callerSessionId !== "string") ||
+    body.resume !== undefined || body.rebind !== undefined
+  ))
+    throw new HttpError(400, "Use ob-plugin council continue DIR --from SESSION [--until-done]", "review_continuation")
   if (body.newRequest !== undefined &&
       (body.action !== "start" || typeof body.newRequest !== "boolean"))
     throw new HttpError(400, "Only start accepts a new request", "review_request")
@@ -2636,7 +2726,7 @@ export async function pluginCouncil(
   const daemon = await resolveDesktopDaemon(db, user)
   if (!daemon.ready)
     throw new HttpError(daemon.status, daemon.error, "review_desktop")
-  if (body.action === "start" || body.action === "finish" || body.action === "resume") {
+  if (body.action === "start" || body.action === "continue" || body.action === "finish" || body.action === "resume") {
     const rawRebind =
       body.rebind &&
       typeof body.rebind === "object" &&
@@ -2660,15 +2750,17 @@ export async function pluginCouncil(
       )
     changingReviews.add(lock)
     try {
-      if (body.action === "start")
+      if (body.action === "start" || body.action === "continue") {
+        const from = String(body.from ?? "").trim()
+        const caller = typeof body.callerSessionId === "string" ? body.callerSessionId.trim() : ""
+        if (body.action === "continue")
+          return await continueReview(db, user, source, from, caller, daemon, body.untilDone === true)
         return await start(
-          db, user, source,
-          String(body.from ?? "").trim(),
-          typeof body.callerSessionId === "string" ? body.callerSessionId.trim() : "",
-          daemon,
+          db, user, source, from, caller, daemon,
           isReviewEffort(body.effort) ? body.effort : "high",
           body.newRequest === true,
         )
+      }
       return await finish(db, user, source, daemon, {
         rebind,
         resume: body.action === "resume" || body.resume === true,
@@ -2684,7 +2776,7 @@ export async function pluginCouncil(
   }
   throw new HttpError(
     400,
-    "Expected council start, finish, resume, show, history, test or check",
+    "Expected council start, continue, finish, resume, show, history, test or check",
     "review_action",
   )
 }
