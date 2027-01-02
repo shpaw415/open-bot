@@ -18,7 +18,9 @@ Usage:
                                       inspect declared models or test approved fixtures offline
   ob-plugin new NAME                 create a React dashboard in ~/plugins-create/NAME (use --template plain for plain TypeScript)
                                      (also adds it to the dashboard project list, plugins group)
-  ob-plugin project DIR              verify or add a plugin checkout in the dashboard Projects list
+  ob-plugin project DIR [--from SESSION]   verify or add a plugin checkout in the dashboard Projects list
+                                     new/init and project link Capabilities to the current chat
+                                     (--from SESSION when OPEN_BOT_SESSION_ID is unavailable)
   ob-plugin validate DIR [--json]    validate DIR/open-bot.plugin.json; the last line is the
                                        one outcome: valid | valid with warnings (exit 0) |
                                        rejected for publish: <reason> | unverified: <reason>
@@ -229,6 +231,24 @@ ensure_plugin_project() (
   done
   echo "ob-plugin: project entry not verified ($reason). Retry: ob-plugin project $folder" >&2
   exit 1
+)
+
+# This optional association never changes the thread's project. A failed
+# display update must not fail a scaffold or repeat a project write.
+link_creator_draft() (
+  caller=${OPEN_BOT_SESSION_ID:-}
+  session=${2:-$caller}
+  [ -n "$session" ] || exit 0
+  if [ -n "$caller" ] && [ "$caller" != "$session" ]; then
+    echo "ob-plugin: Capabilities not linked: conflicting chat sessions" >&2
+    exit 0
+  fi
+  folder=$(realpath -e -- "$1") || exit 0
+  [ "${folder%/*}" = "$CREATE_ROOT" ] || exit 0
+  body=$(jq -cn --arg slug "${folder##*/}" --arg session "$session" '{slug:$slug,session:$session}') || exit 0
+  curl -fsS --connect-timeout 2 -m 8 -X POST -H "Authorization: Bearer $TOKEN" \
+    -H "content-type: application/json" -d "$body" "$BASE/api/plugins/creator-capabilities" >/dev/null 2>&1 ||
+    echo "ob-plugin: Capabilities unavailable. Run ob-plugin project DIR in the originating chat to reconnect." >&2
 )
 
 creator_body() {
@@ -1422,15 +1442,27 @@ case "$cmd" in
     fi
     ;;
   project)
-    [ $# -eq 1 ] || { usage; exit 2; }
+    [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$2" = --from ] && [ -n "$3" ]; } || { usage; exit 2; }
     ensure_plugin_project "$1" existing
+    link_creator_draft "$1" "${3:-}"
     ;;
   init|new)
-    template=react-dashboard
-    if [ $# -eq 3 ] && [ "$2" = --template ]; then
-      case "$3" in plain|theme|react-dashboard|react-floating|react-fab|react-full|provider-http|provider-adapter|provider-agent) template=$3 ;; *) usage; exit 2 ;; esac
-    elif [ $# -ne 1 ]; then usage; exit 2; fi
+    [ $# -ge 1 ] || { usage; exit 2; }
     name="$1"
+    shift
+    template=""
+    creator_session=""
+    while [ $# -gt 0 ]; do
+      [ $# -ge 2 ] && [ -n "$2" ] || { usage; exit 2; }
+      case "$1" in
+        --template) [ -z "$template" ] || { usage; exit 2; }; template=$2 ;;
+        --from) [ -z "$creator_session" ] || { usage; exit 2; }; creator_session=$2 ;;
+        *) usage; exit 2 ;;
+      esac
+      shift 2
+    done
+    template=${template:-react-dashboard}
+    case "$template" in plain|theme|react-dashboard|react-floating|react-fab|react-full|provider-http|provider-adapter|provider-agent) ;; *) usage; exit 2 ;; esac
     if ! printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9-]{1,62}$'; then
       echo "ob-plugin: NAME must be 2-63 lowercase letters, digits, hyphens" >&2
       exit 2
@@ -2027,6 +2059,7 @@ EOF
     fi
     # Keep the scaffold usable offline. The explicit project command is strict.
     ensure_plugin_project "$dir" new || :
+    link_creator_draft "$dir" "$creator_session"
     ;;
   validate)
     dir=""

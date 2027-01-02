@@ -1,5 +1,9 @@
 # open-bot
 
+## Draft plugin capabilities in Chat (2027-01-02)
+
+See [draft capabilities](apps/doc/src/pages/docs/ob-plugin.mdx#see-draft-capabilities). Keep the link bound to the originating chat and the exact checkout. Inspect bounded files on a running desktop without executing the plugin. Separate static declarations from installed grants and visible handlers. Run `scripts/plugin-capabilities.test.ts`, `scripts/ob-plugin.test.ts`, the control creator and provider tests and the web creator and intent render tests separately with Bun. Run `TEST_CREATOR_IMAGE=LOCAL_IMAGE bun --no-env-file test apps/control/src/plugin-creator.test.ts` on a disposable Docker host and `node scripts/verify-creator-capabilities.cjs` with Chrome and Playwright. Release control and web first, then refresh the desktop image for the helper, CLI and guide. No migration. Roll back the optional view and link together.
+
 ## CLI configuration for plugin creation (2027-01-01)
 
 See [CLI setup](apps/doc/src/pages/docs/ob-plugin.mdx#configure-and-verify) and [the design](docs/plugin-cli-configuration-plan.md). Desktop API 1.13.0 binds every requested workflow to reviewed inputs and installed checks. Preserve install consent, protected owner entry, per-account revisions, workflow coverage and the Worker hold. Ship marketplace readers and review first, then control, web and plugin-kit together. Refresh the desktop image for the CLI, verification helper, schema and seed. No migration. Test the plugin-kit, CLI, control, marketplace and web suites separately. Run `TEST_CONFIGURATION_IMAGE=LOCAL_IMAGE bun --no-env-file test apps/control/src/plugin-configuration.test.ts` on a disposable Docker host. On rollback retain readers and existing settings. `OPEN_BOT_PLUGIN_LEGACY_AUTHORING=1` temporarily allows older creator councils. Re-verify after restart.

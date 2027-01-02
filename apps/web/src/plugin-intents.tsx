@@ -1,6 +1,7 @@
 import { useDashboardText } from "./dashboard-language"
 import Button from "@shpaw415/mui-lite/Button"
-import { type RefObject, useLayoutEffect, useRef, useState } from "react"
+import { type RefObject, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
+import type { InstalledEvidence, Receiver } from "../../../packages/plugin-kit/src/creator-capabilities"
 import {
   collectPayloadFilepaths,
   descriptorMatchesFilter,
@@ -54,6 +55,8 @@ type Registration = { id: string; spec: NormalizedIntentSpec }
 type Frame = {
   account: string
   pluginId: string
+  installId: string
+  frameRevision?: string
   tabId: string
   app: string
   title: string
@@ -84,6 +87,48 @@ type Exchange = {
 }
 
 const frames = new Set<Frame>()
+// Local, read-only projection for the host. Never expose peer labels,
+// callbacks, arbitrary descriptions or pending exchanges to a draft.
+let registryRevision = 0
+const observers = new Set<() => void>()
+function registrationsChanged() {
+  registryRevision++
+  for (const notify of observers) notify()
+}
+function observeRegistrations(notify: () => void) {
+  observers.add(notify)
+  return () => {
+    observers.delete(notify)
+  }
+}
+export function useInstalledReceivers(
+  account: string,
+  installed: InstalledEvidence | null,
+  desktop: boolean,
+) {
+  useSyncExternalStore(
+    observeRegistrations,
+    () => registryRevision,
+    () => 0,
+  )
+  const receivers: Receiver[] = []
+  if (!installed?.enabled || !installed.frame) return receivers
+  for (const frame of frames) {
+    if (
+      frame.account !== account ||
+      frame.desktop !== desktop ||
+      frame.pluginId !== installed.plugin ||
+      frame.installId !== installed.install ||
+      frame.frameRevision !== installed.frame ||
+      !frame.live()
+    )
+      continue
+    for (const [intent, { spec }] of frame.handlers)
+      receivers.push({ intent, accepts: spec.accepts, produces: spec.produces })
+  }
+  return receivers
+}
+
 // One consent flow per account, including the wait for the handler.
 const pending = new Map<string, Exchange>()
 
@@ -384,14 +429,16 @@ function receive(frame: Frame, data: Record<string, unknown>) {
     if (!validated.ok) return
     if (previous) cancelFor(frame, intent)
     frame.handlers.set(intent, { id, spec: validated.value })
+    registrationsChanged()
   } else if (type === "apps-unregister" && previous && previous.id === data.registration) {
     frame.handlers.delete(intent)
+    registrationsChanged()
     cancelFor(frame, intent)
   }
 }
 
 export function usePluginIntents(
-  { pluginId, installId, title, tabId }: Pick<PluginTab, "pluginId" | "installId" | "title" | "tabId">,
+  { pluginId, installId, frameRevision, title, tabId }: Pick<PluginTab, "pluginId" | "installId" | "frameRevision" | "title" | "tabId">,
   account: string,
   ref: RefObject<HTMLIFrameElement | null>,
   src: string,
@@ -417,6 +464,7 @@ export function usePluginIntents(
     const frame = current.current
     if (frame && (!enabled.current || (!focused &&
       pending.get(account)?.requester === frame))) cancelFor(frame)
+    if (frame?.handlers.size) registrationsChanged()
   }, [shown, focused, account])
 
   useLayoutEffect(() => {
@@ -429,6 +477,8 @@ export function usePluginIntents(
     const frame: Frame = {
       account,
       pluginId,
+      installId,
+      frameRevision,
       tabId,
       app: appId,
       title,
@@ -449,7 +499,9 @@ export function usePluginIntents(
     frames.add(frame)
     function reset() {
       peer = null
+      const hadRegistrations = frame.handlers.size > 0
       frame.handlers.clear()
+      if (hadRegistrations) registrationsChanged()
       cancelFor(frame)
     }
     // The injected bridge can register before its first load event. A new
@@ -487,7 +539,7 @@ export function usePluginIntents(
       frames.delete(frame)
       reset()
     }
-  }, [account, pluginId, installId, tabId, title, ref, src])
+  }, [account, pluginId, installId, frameRevision, tabId, title, ref, src])
 
   if (!review || !review.options.length) return null
   const heading = review.returning ? tr("Partager la réponse ?") : tr("Envoyer ces données ?")

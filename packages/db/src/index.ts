@@ -1344,6 +1344,7 @@ function desktopSettingKeys(userId: string) {
     `plugin_services:${userId}`,
     `plugin_install_receipts:${userId}`,
     `plugin_delivery:${userId}`,
+    `plugin_creator:${userId}`,
     `tour:${userId}`,
     `tour_custom:${userId}`,
     `tour_laya:${userId}`,

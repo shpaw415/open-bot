@@ -356,6 +356,10 @@ export async function inferenceSettings(req: Request, db: Db, user: User, hub?: 
       db.setSetting(d.slot, JSON.stringify([...ids]))
     } catch { return failure(502) }
   }
+  // The grant has changed at the broker, even for non-chat providers
+  // that do not republish inference settings to the desktop.
+  if (["authorize", "revoke", "oauth-finish"].includes(body.action))
+    hub?.emit(user.id, { type: "plugin.grants.changed" })
   if (d.p.kind !== "chat") return status()
   // Authorization and revocation are already effective at the broker.
   try { await sync(db, user.id, undefined, hub) } catch { return status(true) }
