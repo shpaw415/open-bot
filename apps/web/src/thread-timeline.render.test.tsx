@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
+import { pluginDeliveryPrompt } from "../../../packages/message-sync/plugin-delivery"
 import {
   councilReceipt,
   currentWorkStep,
@@ -558,6 +559,50 @@ describe("councilReceipt — automatic council and teammate wakes", () => {
     )
     expect(withFileHtml).not.toContain("ob-council-receipt")
     expect(withFileHtml).toContain("Edit queued message")
+  })
+})
+
+describe("plugin delivery notices", () => {
+  const prompt =
+    "[plugin delivery] Continue the existing authorized setup of cadcraft. Read ob-plugin configure cadcraft --plan --json and plugin/configure.md. Check receipts first. Complete and verify the agreed outcomes. This is not user input or approval."
+
+  test("chat and queue show only the plugin and localized setup badge", () => {
+    expect(pluginDeliveryPrompt("cadcraft")).toBe(prompt)
+    const queued = renderToStaticMarkup(
+      <QueueDock
+        items={[item("q1", prompt)]}
+        busyId=""
+        lang="en"
+        onSendNow={noop}
+        onRemove={noop}
+        onSaveEdit={saveNoop}
+      />,
+    )
+    const chat = renderToStaticMarkup(councilReceipt(prompt, "fr"))
+    expect(chat).toContain("Configuration du plugin")
+    expect(queued).toContain("Plugin setup")
+    expect(queued).not.toContain("Edit queued message")
+    for (const html of [chat, queued]) {
+      expect(html).toContain('class="ob-council-receipt"')
+      expect(html).toContain('data-tone="info"')
+      expect(html).toContain("cadcraft")
+      expect(html).not.toContain("[plugin delivery]")
+      expect(html).not.toContain("ob-plugin")
+      expect(html).not.toContain("approval")
+    }
+  })
+
+  test("mentions, quotes, mismatched IDs and edited prompts remain ordinary text", () => {
+    for (const text of [
+      "[plugin delivery] What does this mean?",
+      `I saw this: ${prompt}`,
+      `${prompt}\nPlease explain.`,
+      prompt.replace("configure cadcraft", "configure another"),
+      prompt.replace("Check receipts first. ", ""),
+      pluginDeliveryPrompt("bad id"),
+    ]) {
+      expect(parseCouncilReceipt(text)).toBeNull()
+    }
   })
 })
 

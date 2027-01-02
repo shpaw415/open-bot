@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { pluginDeliveryPrompt } from "../../../packages/message-sync/plugin-delivery"
 import { bindLesson, chatLesson, parameters, repeatedRequest } from "./teach"
 
 test("a lesson stops at the chosen assistant reply and excludes hidden context and raw command lines", () => {
@@ -6,6 +7,10 @@ test("a lesson stops at the chosen assistant reply and excludes hidden context a
     {
       info: { role: "user" },
       parts: [{ text: "compare prices" }, { text: "private", synthetic: true }],
+    },
+    {
+      info: { role: "user" },
+      parts: [{ text: pluginDeliveryPrompt("cadcraft") }],
     },
     {
       info: { id: "1", role: "assistant" },

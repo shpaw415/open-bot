@@ -4,6 +4,7 @@ import { keyVault } from "./key-vault"
 import { SHARED_VAULT_SLUGS, type PluginConfiguration } from "@open-bot/plugin-kit"
 import appearance from "../../../examples/appearance/open-bot.plugin.json"
 import provider from "../../../examples/inference-provider/open-bot.plugin.json"
+import { pluginDeliveryPrompt } from "../../../packages/message-sync/plugin-delivery"
 import { saveTeamConfig } from "./team"
 import { handlePlugins } from "./plugins"
 import { EventHub } from "./events"
@@ -316,7 +317,9 @@ test("idle coalesces and a new user message invalidates queued work", () => {
   const { db, run } = fixture()
   continueDelivery(db, user.id, session)
   continueDelivery(db, user.id, session)
-  expect(db.threadQueue(user.id, session)).toHaveLength(1)
+  const queue = db.threadQueue(user.id, session)
+  expect(queue).toHaveLength(1)
+  expect(queue[0]?.text).toBe(pluginDeliveryPrompt(id))
   expect(deliveryWakeValid(db, user.id, session, run.id, 1)).toBe(true)
   pauseDeliveryForMessage(db, user.id, session, Date.now())
   expect(deliveryWakeValid(db, user.id, session, run.id, 1)).toBe(false)

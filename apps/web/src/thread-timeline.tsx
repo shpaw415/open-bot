@@ -15,6 +15,7 @@ import {
   CloseIcon,
   EditIcon,
   ErrorIcon,
+  ExtensionIcon,
   WarningIcon,
 } from "./icons"
 import TextField from "./TextField"
@@ -27,7 +28,9 @@ export function councilReceipt(text: string, lang: "en" | "fr" = "fr") {
   const parsed = parseCouncilReceipt(text, lang)
   if (!parsed) return null
   const icon =
-    parsed.tone === "success" ? (
+    parsed.tone === "info" ? (
+      <ExtensionIcon width={15} height={15} />
+    ) : parsed.tone === "success" ? (
       <CheckCircleIcon width={15} height={15} />
     ) : parsed.tone === "danger" ? (
       <ErrorIcon width={15} height={15} />

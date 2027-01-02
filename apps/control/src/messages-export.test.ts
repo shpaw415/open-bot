@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { pluginDeliveryPrompt } from "../../../packages/message-sync/plugin-delivery"
 import { browserKeyApproval } from "../../../packages/message-sync/plugin-key"
 import { reviewReplayErrors } from "./cli-bridge/providers"
 import { exportMessages } from "./messages-export"
@@ -128,6 +129,24 @@ test("both export modes remove hidden context and machine continuations without 
       info: { id: "ask", modelID: "m1", time: { created: 7 } },
     })
     expect(messages).toEqual(before)
+  }
+})
+
+test("exports omit the plugin delivery instruction and preserve commentary", () => {
+  const prompt = pluginDeliveryPrompt("cadcraft")
+  const question = `${prompt}\nWhat does this mean?`
+  const messages = [
+    {
+      info: { id: "wake", role: "user" },
+      parts: [text(prompt.slice(0, 10)), text(prompt.slice(10))],
+    },
+    { info: { id: "ask", role: "user" }, parts: [text(question)] },
+  ]
+  for (const diagnostics of [true, false]) {
+    expect(exportMessages(messages, sid, diagnostics)).toMatchObject([
+      { parts: [] },
+      { parts: [text(question)] },
+    ])
   }
 })
 
